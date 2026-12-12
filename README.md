@@ -8,6 +8,16 @@
 
 ![DarkToneDAW Lite 91 instruments](screenshots/mockup-instruments-91.png)
 
+🦇 I made a FREE music maker app for Android — DarkToneDAW Lite 🦇
+
+Goth, industrial, hellektro, aggrotech, EBM, dark electro, emo metal — block step sequencer, piano roll, wide pop-up keys, make a beat with your mouth and it fills in the blocks, pitch-cluster monster vocal presets, editable loops, load your own sounds and MIDI, export your songs. Vocal tools.
+
+Designed for very low-performance phones: it's only about 1.8 MB, works offline, no account, no subscription, no ads. Free for everybody.
+
+Make something dark with it and tell me what you think! 🖤
+
+#hellektro #aggrotech #industrialmusic #goth #ebm #darkelectro #emometal #musicmaker #beatmaker #freeapp #android #daw #free #music #musicmaking #musicmaker
+
 **Free DAW for Android — a free music maker and free beat maker for goth, industrial, hellektro, aggrotech, EBM, dark electro and emo metal, designed for very low-performance phones.**
 
 Looking for a free FL Studio alternative on Android? DarkToneDAW Lite gives you the block step sequencer, piano roll, playlist, wide pop-up keys and vocal effects workflow — free, tiny and offline. (Not affiliated with Image-Line or FL Studio; name used only for comparison.)
