@@ -6,6 +6,8 @@
 
 **Check back here often — new updates, fixes, and releases land frequently.**
 
+![DarkToneDAW Lite Record My Keys — pick a row, play, row fills in (v2.2)](screenshots/mockup-record-my-keys.png)
+
 ![DarkToneDAW Lite vocal live adjust](screenshots/mockup-vocal-live-adjust.png)
 
 ![DarkToneDAW Lite keys page](screenshots/mockup-keys-page.png)
@@ -39,6 +41,12 @@ Layout mockups from the real proportions (labelled as mockups in the images — 
 Your working screen shrinks and stays visible above the keys, like the Android typing keyboard.
 
 ![Pattern blocks and pop-up keyboard, portrait](screenshots/mockup-portrait-pattern-keyboard.png)
+
+### Record My Keys — play it, the row fills in (v2.2)
+
+Pick the row, tap **● Record My Keys**, play, tap **■ Done** — what you played fills that row as blocks. Add on top or Replace the row, optional count-in, Light timing help by default, Undo Last Take.
+
+![Record My Keys with row picker, Add on top, Quantize Light and wide keys](screenshots/mockup-record-my-keys.png)
 
 ### Keys page — wide pop-up keyboard
 
@@ -98,10 +106,12 @@ Playable WAV/M4A, and editable MIDI / stems ZIP / project file for other music m
 
 ## Free beat maker and music maker — what it does
 
+- **Record My Keys (v2.2)** — pick the row you want to fill (tap its name in the grid or use the Row picker; the chosen row is highlighted and the keys sound like that row), tap the big **● Record My Keys** button on the Pattern tab, Keys tab or pop-up keyboard, play the keys, tap **■ Done** — what you played fills that row of the chart as blocks, ready to press Play. No need to press Play first; timing runs from when you tap Record at the song's BPM (optional one-bar count-in), and it works while the loop is playing too. Choose **Add on top** (keep what's in the row) or **Replace the row** before you record, timing help is Light by default (Off = exactly as played, Full = snap to blocks), and **Undo Last Take** takes the last take back out.
 - **Block step sequencer** — tap blocks in the grid, up to 24 rows/channels, 16/32/64 steps, playhead, step input by block/row/column, layer/overdub recording (keys, pads, beatbox, vocal — each pass adds blocks, undo last layer, mute/solo, quantize)
 - **Piano roll** — add, delete and drag notes, scale tints
 - **Playlist** — arrange pattern blocks into a song, vocal row
 - **Wide pop-up keyboard** — 1/3, 1/2 or full screen, key-width and number-of-keys adjustments, scale-lock, record your playing live into the pattern. Your working screen shrinks and stays visible above the keys, like the Android typing keyboard. Works in portrait and landscape.
+- **Separate music + vocal tracks (v2.2)** — Music and Vocals each have Mute/Solo: Play Both, Just Music, or Just Vocals. Any number of named vocal tracks layer over the music, each with its own volume, pan, effects, Mute/Solo, Play/Stop, timing nudge (ms/beats) and speed % with pitch kept; Sync aligns everything to the bar. Big **● Record Vocal Over Music** button: count-in, music and your other vocal tracks play while you sing a new take onto the chosen track — it lands in the song by itself, adjust after, comp takes with Use This Take or Layer All Takes, keep them in My Vocals (Load All puts every saved vocal in at once, each on its own track, all playing together). The other way too: **Make Music Over Vocal** records keys or beatbox, or taps blocks, while the vocal plays. Export Mix (whole song WAV) and Export Stems (Music, each vocal track by name, each music row — one ZIP, all starting together) are right on the Vocals, Playlist and Mixer tabs.
 - **Beatbox It** — make the beat with your mouth (boom = kick, ka = snare, tss = hat) and DarkToneDAW Lite fills in the blocks. Swap each row's sound, layer takes on top, mute/solo/undo per layer.
 - **91 synthesized instruments** — huge Dark Industrial / Hellektro section (28 pre-shaped sounds) plus drums, bass, leads, pads, plucks, keys, guitar-ish and FX. All synth, no bundled samples, so it stays tiny.
 - **Shape Sound** — main sound per row (7 distortion kinds, pitch, tone, length, volume, pan and more), per-block tweaks with ★ markers, carry a whole sound or one setting and paint it onto other blocks, save your own sounds.
@@ -116,12 +126,12 @@ Playable WAV/M4A, and editable MIDI / stems ZIP / project file for other music m
 
 ## Download — newest version only
 
-**[⬇ Download DarkToneDAW Lite v2.1 (APK, about 1.3 MB)](https://github.com/bunnyxoii/darktonedaw-lite/releases/download/v2.1/DarkToneDAW-Lite-2.1.apk)**
+**[⬇ Download DarkToneDAW Lite v2.2 (APK, about 1.8 MB)](https://github.com/bunnyxoii/darktonedaw-lite/releases/download/v2.2/DarkToneDAW-Lite-2.2.apk)**
 
-v2.1 fix: the Keys page piano keys always show (fixed height, everything else scrolls below them), the pop-up keyboard's Close and Size 1/3–1/2–Full buttons are first and visible without scrolling, and the status message at the bottom is short, two lines max, and can be hidden with ✕. Every sound has its own volume right in its channel rack row (Vol slider), in Shape Sound and in the Mixer, plus a per-block volume tweak — heard live while playing, saved and exported. And the screen stays exactly where you are working: adjusting the grid or opening/closing menus never auto-scrolls back to the top.
+v2.2: **Record My Keys** — pick a row, tap Record, play the keys, tap Done and that row of the chart fills in as blocks (no need to press Play first; Add on top or Replace the row, optional count-in, Light timing help by default, Undo Last Take). **Separate music + vocal tracks** — Play Both / Just Music / Just Vocals, any number of named vocal tracks layered over the music (each with volume, pan, effects, Mute/Solo, Play/Stop, timing nudge and speed % with pitch kept), big **● Record Vocal Over Music** and **Make Music Over Vocal**, Sync, and Export Mix / Export Stems right where you work. Everything from v2.1 stays: Keys piano always shows, pop-up Close/Size first, dismissible status, per-sound volume everywhere, and the screen stays exactly where you are working.
 
 1. Tap the download link above.
-2. Open the downloaded `DarkToneDAW-Lite-2.1.apk` file and tap **Install** (Android may ask you to allow installing from your browser/files app — that is normal for APK downloads).
+2. Open the downloaded `DarkToneDAW-Lite-2.2.apk` file and tap **Install** (Android may ask you to allow installing from your browser/files app — that is normal for APK downloads).
 3. Open **DarkToneDAW Lite** and make something dark. 🦇
 
 Android 7.0 (API 24) or newer. It installs alongside other music apps, keeps your songs when you update, and asks only for microphone permission when you record vocals or beatbox. Older versions are removed on purpose — always download the newest one above. All versions: [Releases](https://github.com/bunnyxoii/darktonedaw-lite/releases).

@@ -31,6 +31,7 @@ import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
 import android.os.ParcelFileDescriptor
+import android.os.SystemClock
 import android.provider.MediaStore
 import android.provider.OpenableColumns
 import android.text.InputType
@@ -77,6 +78,12 @@ import com.bunny.darktonedawlite.engine.Overdub
 import com.bunny.darktonedawlite.engine.SectionLabel
 import com.bunny.darktonedawlite.engine.StudioTools
 import com.bunny.darktonedawlite.engine.QuantizeStrength
+import com.bunny.darktonedawlite.engine.SimpleRecord
+import com.bunny.darktonedawlite.engine.SimpleRecordSession
+import com.bunny.darktonedawlite.engine.TakeMode
+import com.bunny.darktonedawlite.engine.TakeResult
+import com.bunny.darktonedawlite.engine.TrackMix
+import com.bunny.darktonedawlite.engine.VocalTrack
 import com.bunny.darktonedawlite.engine.StepInputMode
 import com.bunny.darktonedawlite.engine.StepInputState
 import com.bunny.darktonedawlite.engine.Pattern
@@ -105,6 +112,7 @@ import java.io.File
 import java.util.zip.ZipEntry
 import java.util.zip.ZipOutputStream
 import kotlin.math.PI
+import kotlin.math.ceil
 import kotlin.math.floor
 import kotlin.math.sin
 import kotlin.math.roundToInt
@@ -200,6 +208,19 @@ object EngineBridge {
         }
         val rowCount = usedPatterns.maxOfOrNull { it.channels.size } ?: 0
         val stems = linkedMapOf<String, FloatArray>()
+        // Separate tracks first, all starting at the same time:
+        // Music together, then each named vocal track on its own.
+        stems["Music"] = Engine.renderMusicStem(
+            project, vocals, clips, samples, bundled)
+        for (track in TrackMix.ensureTracks(project)) {
+            if (project.vocalClips.any { it.trackId == track.id }) {
+                // Two tracks may share a name; never lose a stem.
+                var stemName = "Vocal - ${track.name}"
+                if (stemName in stems) stemName += " (${track.id})"
+                stems[stemName] = Engine.renderVocalTrackStem(
+                    project, track.id, vocals, clips, samples)
+            }
+        }
         for (row in 0 until rowCount) {
             val hasNotes = usedPatterns.any { pattern ->
                 pattern.channels.getOrNull(row)?.notes?.isNotEmpty() == true
@@ -211,7 +232,8 @@ object EngineBridge {
                 project, row, vocals, clips, samples, bundled)
         }
         if (project.vocalClips.isNotEmpty()) {
-            stems["Vocals"] = Engine.renderVocalStem(project, vocals, clips, samples)
+            stems["Vocals (all tracks)"] =
+                Engine.renderVocalStem(project, vocals, clips, samples)
         }
         if (project.audioClips.isNotEmpty()) {
             stems["Imported Audio"] = Engine.renderClipStem(project, vocals, clips, samples)
@@ -292,7 +314,7 @@ class ExportFileProvider : ContentProvider() {
 class MainActivity : Activity() {
 
     companion object {
-        private const val VERSION = "2.0"
+        private const val VERSION = "2.2"
         private const val REQUEST_RECORD_AUDIO = 41
         private const val REQUEST_IMPORT_FILE = 42
         private const val SONG_BARS = 32
@@ -340,13 +362,24 @@ class MainActivity : Activity() {
     private val stepInput = StepInputState()
     private val heldKeys = mutableSetOf<Int>()
     private var stepInputChordPending = false
-    // Overdub layers.
-    private var quantizeStrength = QuantizeStrength.FULL
+    // Overdub layers. Timing help defaults to Light (v2.2): halfway
+    // to the grid, feel kept. Off/Full are in the Timing choice.
+    private var quantizeStrength = SimpleRecord.DEFAULT_QUANTIZE
     private var overdubCountIn = true
     private var overdubMetronome = false
     private var currentPassLayerId: Int? = null
     private var passCount = 0
     private var lastBeatHeard = -1
+    // Record My Keys (v2.2 simple session): tap Record, play keys,
+    // tap Done, the chosen row fills with blocks. No Play needed.
+    private var takeMode = TakeMode.LAYER
+    private var simpleSession: SimpleRecordSession? = null
+    private var lastTake: TakeResult? = null
+    private var takeCount = 0
+    private var lastSimpleBeat = -1
+    /** Live Record My Keys buttons (Pattern/Keys/pop-up), updated in
+     *  place so recording never rebuilds the screen or loses scroll. */
+    private val simpleRecordButtons = mutableListOf<Button>()
     // Undo/redo history (project snapshots).
     private val undoStack = mutableListOf<String>()
     private val redoStack = mutableListOf<String>()
@@ -395,6 +428,15 @@ class MainActivity : Activity() {
     private var lastVocalFile: String? = null
     private var currentUserPresetName: String? = null
     private var vocalStartBar = 0
+    // Vocal tracks (v2.2): chosen track new takes record onto.
+    private var selectedVocalTrackId = 1
+    private var pendingVocalTrackId: Int? = null
+    private var pendingVocalStartBar: Int? = null
+    private var autoAddVocalTake = false
+    private var vocalCountInPending = false
+    private var vocalCountInToken = 0
+    /** Which track's Play button is auditioning ("music", "vocal:<id>"). */
+    private var auditionKey: String? = null
 
     // Recording (mic)
     @Volatile private var recording = false
@@ -430,7 +472,7 @@ class MainActivity : Activity() {
     private var stepChannelButtons: Array<Button?> = emptyArray()
     private var lastPlayheadColumn = -2
     private var songCellButtons: List<List<Button>> = emptyList()
-    private var songVocalButtons: List<Button> = emptyList()
+    private var songVocalRows: List<Pair<Int, List<Button>>> = emptyList()
     private var lastSongBar = -2
     private var pianoView: PianoRollView? = null
     private var keyboardView: KeyboardView? = null
@@ -448,7 +490,6 @@ class MainActivity : Activity() {
     private lateinit var keysToggleButton: Button
     private var panelKeyboard: KeyboardView? = null
     private var panelPlayButton: Button? = null
-    private var panelRecordButton: Button? = null
     private val panelTabButtons = mutableMapOf<Tab, Button>()
 
     private val handler = Handler(Looper.getMainLooper())
@@ -521,6 +562,9 @@ class MainActivity : Activity() {
 
     override fun onPause() {
         super.onPause()
+        // Leaving mid-take: put what was played into the chart now
+        // (quietly, no screen rebuild) instead of losing it.
+        if (simpleSession != null) finishSimpleRecord(quiet = true)
         handler.removeCallbacks(pollRunnable)
         if (recording) stopRecording(save = true)
         stopPreview()
@@ -715,6 +759,24 @@ class MainActivity : Activity() {
             )
             params.setMargins(dp(3), dp(3), dp(3), dp(3))
             layout.addView(view, params)
+        }
+        return layout
+    }
+
+    /** Row of weighted views at a fixed height (big touch targets). */
+    private fun weightedButtonRow(
+        heightDp: Int, vararg weighted: Pair<View, Float>
+    ): LinearLayout {
+        val layout = LinearLayout(this)
+        layout.orientation = LinearLayout.HORIZONTAL
+        layout.gravity = Gravity.CENTER_VERTICAL
+        for ((view, weight) in weighted) {
+            layout.addView(
+                view,
+                LinearLayout.LayoutParams(0, dp(heightDp), weight).apply {
+                    setMargins(dp(3), dp(3), dp(3), dp(3))
+                }
+            )
         }
         return layout
     }
@@ -1194,7 +1256,7 @@ class MainActivity : Activity() {
         stepButtons = emptyArray()
         stepChannelButtons = emptyArray()
         songCellButtons = emptyList()
-        songVocalButtons = emptyList()
+        songVocalRows = emptyList()
         pianoView = null
         keyboardView = null
         recordStatusText = null
@@ -1259,16 +1321,17 @@ class MainActivity : Activity() {
                 styleButton(button, DarkColors.PURPLE, DarkColors.PURPLE_BRIGHT)
             }
         }
-        panelRecordButton?.let { button ->
-            button.text = if (recordArm) "Record: ON" else "Record: Off"
-            setButtonActive(button, recordArm, danger = true)
-        }
+        refreshSimpleRecordButtons()
     }
 
     private fun togglePlay() {
         if (player.playing) {
             player.stopTransport()
             recordingNotes.clear()
+            if (auditionKey != null) {
+                auditionKey = null
+                refreshContent()
+            }
             setStatus("Stopped.")
         } else if (recordArm && overdubCountIn) {
             // One bar of count-in clicks, then the loop starts.
@@ -1313,6 +1376,13 @@ class MainActivity : Activity() {
     }
 
     private fun toggleRecordArm() {
+        if (simpleSession != null) {
+            setStatus(
+                "Record My Keys is recording. Tap Done to put it in the chart " +
+                    "first, then this Record can layer over the loop."
+            )
+            return
+        }
         recordArm = !recordArm
         if (recordArm) {
             beginOverdubPass("Record turned on")
@@ -1323,7 +1393,8 @@ class MainActivity : Activity() {
         setStatus(
             if (recordArm) {
                 "Record is ON. Press Play, go to Keys, and what you play is written into " +
-                    "pattern \"${pattern.name}\" for the ${Names.instrument(channel.instrument)} channel."
+                    "pattern \"${pattern.name}\" for the ${Names.instrument(channel.instrument)} channel. " +
+                    "(Or use the big Record My Keys button — no Play needed.)"
             } else {
                 "Record is off. Keys just play sounds, nothing is written down."
             }
@@ -1353,6 +1424,15 @@ class MainActivity : Activity() {
     }
 
     private fun selectPattern(index: Int) {
+        val session = simpleSession
+        if (session != null && index != session.patternIndex) {
+            setStatus(
+                "Record My Keys is filling pattern " +
+                    "\"${project.patterns.getOrNull(session.patternIndex)?.name ?: ""}\". " +
+                    "Tap Done first, then change pattern."
+            )
+            return
+        }
         currentPatternIndex = index.coerceIn(0, project.patterns.size - 1)
         stepPage = 0
         pianoPage = 0
@@ -1363,10 +1443,11 @@ class MainActivity : Activity() {
 
     private fun showChannelChoice(onPicked: (() -> Unit)? = null) {
         val options = pattern.channels.mapIndexed { index, eachChannel ->
-            "${index + 1}. ${eachChannel.displayName()}" +
+            (if (index == selectedChannelIndex) "▶ " else "") +
+                "${index + 1}. ${eachChannel.displayName()}" +
                 if (index == selectedChannelIndex) "  (chosen now)" else ""
         }
-        showChoice("Choose a channel", options) { index ->
+        showChoice("Choose a row / channel", options) { index ->
             val switched = index != selectedChannelIndex
             selectedChannelIndex = index
             if (switched && recordArm && player.playing) {
@@ -1374,10 +1455,12 @@ class MainActivity : Activity() {
             }
             if (stepInputOn) stepInput.channelIndex = index
             setStatus(
-                "${channelLabel(selectedChannelIndex)} chosen. " +
-                    "Keys, Piano Roll and Mixer now work on this channel."
+                "Row ${channelLabel(selectedChannelIndex)} chosen and highlighted. " +
+                    "Keys sound like this row, Record My Keys fills it, and " +
+                    "Piano Roll and Mixer work on it too."
             )
             if (onPicked != null) onPicked() else refreshContent()
+            if (keyboardPanelOpen) refreshKeyboardPanel()
         }
     }
 
@@ -2386,6 +2469,13 @@ class MainActivity : Activity() {
     }
 
     private fun toggleStepInput() {
+        if (simpleSession != null) {
+            setStatus(
+                "Record My Keys is recording. Tap Done to put it in the " +
+                    "chart first, then Step Input can fill blocks."
+            )
+            return
+        }
         stepInputOn = !stepInputOn
         if (stepInputOn) {
             stepInput.channelIndex = selectedChannelIndex
@@ -2466,6 +2556,337 @@ class MainActivity : Activity() {
         }
     }
 
+    // ---- Record My Keys (v2.2 simple session) ----
+    // Pick a row, tap Record, play keys, tap Done: the row fills with
+    // blocks. Timing runs from the tap (after the optional count-in)
+    // at the project BPM, so Play is not needed first; while the loop
+    // is playing, the playhead position at the start moment is kept
+    // as an offset so notes land where in the loop they were played.
+
+    private fun simpleRecordLabel(): String {
+        val session = simpleSession ?: return "● Record My Keys"
+        val now = SystemClock.uptimeMillis()
+        if (!session.hasStarted(now)) {
+            val beatMs = 60000.0 / session.bpm.coerceIn(40.0, 240.0)
+            val beatsLeft = ceil(session.countInLeftMs(now) / beatMs)
+                .toInt().coerceIn(1, 4)
+            return "Count-in… $beatsLeft (tap to cancel)"
+        }
+        val bar = floor(session.elapsedSteps(now) / 16.0).toInt() + 1
+        val count = session.noteCount()
+        return "■ Done — Put It In The Chart " +
+            "($count ${if (count == 1) "note" else "notes"} · bar $bar)"
+    }
+
+    private fun styleSimpleRecordButton(button: Button) {
+        if (simpleSession != null) {
+            styleButton(button, DarkColors.RED, DarkColors.RED)
+        } else {
+            styleButton(button, DarkColors.RED_DARK, DarkColors.RED)
+        }
+        button.minHeight = dp(68)
+        button.minimumHeight = dp(68)
+    }
+
+    /** The big obvious Record My Keys / Done button (Pattern, Keys, pop-up). */
+    private fun simpleRecordButton(textSizeSp: Float = 20f): Button {
+        val button = btn(simpleRecordLabel(), textSizeSp) { toggleSimpleRecord() }
+        button.setTypeface(button.typeface, Typeface.BOLD)
+        button.contentDescription =
+            "Record My Keys: tap, play the keys, tap Done and the chosen " +
+                "row fills with blocks"
+        styleSimpleRecordButton(button)
+        simpleRecordButtons.add(button)
+        if (simpleRecordButtons.size > 32) {
+            simpleRecordButtons.subList(0, simpleRecordButtons.size - 32).clear()
+        }
+        return button
+    }
+
+    /** Update every live Record My Keys button in place — no rebuild,
+     *  so scroll, selection and held keys are never disturbed. */
+    private fun refreshSimpleRecordButtons() {
+        if (simpleRecordButtons.isEmpty()) return
+        val label = simpleRecordLabel()
+        for (button in simpleRecordButtons) {
+            if (button.text != label) {
+                button.text = label
+                styleSimpleRecordButton(button)
+            }
+        }
+    }
+
+    private fun undoTakeButton(): Button? {
+        val take = lastTake ?: return null
+        val button = btn("Undo Last Take (${take.notesWritten})", 17f) {
+            undoLastTake()
+        }
+        button.contentDescription = "Undo Last Take: take the last " +
+            "Record My Keys take back out of the chart"
+        return button
+    }
+
+    /** Record button + Undo Last Take (when there is one) as one row. */
+    private fun simpleRecordRow(heightDp: Int = 68): LinearLayout {
+        val undo = undoTakeButton()
+        return if (undo != null) {
+            weightedButtonRow(heightDp, simpleRecordButton() to 2f, undo to 1.1f)
+        } else {
+            weightedButtonRow(heightDp, simpleRecordButton() to 1f)
+        }
+    }
+
+    /** Row picker: which grid line Record My Keys fills. */
+    private fun rowPickerButton(): Button {
+        val row = selectedChannelIndex.coerceIn(0, pattern.channels.size - 1)
+        val button = btn(
+            "Row to fill: ${row + 1}. ${pattern.channels[row].displayName()} ▾", 17f
+        ) { showRowPicker() }
+        button.maxLines = 1
+        button.ellipsize = TextUtils.TruncateAt.END
+        return button
+    }
+
+    private fun showRowPicker() {
+        val options = pattern.channels.mapIndexed { index, eachChannel ->
+            (if (index == selectedChannelIndex) "▶ " else "") +
+                "${index + 1}. ${eachChannel.displayName()}" +
+                if (index == selectedChannelIndex) " — chosen now" else ""
+        }
+        showChoice(
+            "Which row should Record My Keys fill? " +
+                "The keys will sound like that row.",
+            options
+        ) { index -> selectRow(index) }
+    }
+
+    private fun selectRow(index: Int) {
+        selectedChannelIndex = index.coerceIn(0, pattern.channels.size - 1)
+        if (stepInputOn) stepInput.channelIndex = selectedChannelIndex
+        // Scroll places are preserved across the rebuild (scroll law);
+        // the chosen row comes back highlighted with ▶.
+        refreshContent()
+        if (keyboardPanelOpen) refreshKeyboardPanel()
+        setStatus(
+            "Row ${channelLabel(selectedChannelIndex)} chosen and highlighted. " +
+                "Record My Keys fills this row, and the keys sound like this row."
+        )
+    }
+
+    /** Plain layer-vs-replace choice, picked before recording. */
+    private fun takeModeButton(): Button = btn("Take: ${takeMode.displayName} ▾", 17f) { button ->
+        showChoice(
+            "When you tap Done, what happens to the row?",
+            TakeMode.values().map { it.plainWords }
+        ) { index ->
+            takeMode = TakeMode.values()[index]
+            (button as? Button)?.text = "Take: ${takeMode.displayName} ▾"
+            savePreferences()
+            setStatus(
+                if (takeMode == TakeMode.LAYER) {
+                    "Take will add on top: what is already in the row stays."
+                } else {
+                    "Take will replace the row: the row(s) you play are " +
+                        "cleared and only this take is put there. " +
+                        "Undo Last Take puts the old notes back."
+                }
+            )
+        }
+    }
+
+    /** Timing help (quantize): Light by default, Off keeps it exact. */
+    private fun timingButton(): Button {
+        fun shortName(strength: QuantizeStrength): String = when (strength) {
+            QuantizeStrength.OFF -> "Off"
+            QuantizeStrength.LIGHT -> "Light"
+            QuantizeStrength.FULL -> "Full"
+        }
+        return btn("Timing: ${shortName(quantizeStrength)} ▾", 17f) { button ->
+            showChoice(
+                "Timing help: how exactly should played notes land on blocks?",
+                QuantizeStrength.values().map { it.displayName }
+            ) { index ->
+                quantizeStrength = QuantizeStrength.values()[index]
+                (button as? Button)?.text =
+                    "Timing: ${shortName(quantizeStrength)} ▾"
+                savePreferences()
+            }
+        }
+    }
+
+    /** Count-in on/off (the existing setting, reachable right here). */
+    private fun countInButton(): Button =
+        btn("Count-in: ${if (overdubCountIn) "Yes" else "No"} ▾", 17f) { button ->
+            showChoice(
+                "Count-in (one bar of clicks before recording starts)?",
+                listOf("Yes — count me in", "No — start straight away")
+            ) { index ->
+                overdubCountIn = index == 0
+                (button as? Button)?.text =
+                    "Count-in: ${if (overdubCountIn) "Yes" else "No"} ▾"
+                savePreferences()
+            }
+        }
+
+    private fun toggleSimpleRecord() {
+        if (simpleSession == null) startSimpleRecord() else finishSimpleRecord()
+    }
+
+    private fun startSimpleRecord() {
+        // One recording way at a time, in plain sight.
+        stepInputOn = false
+        recordArm = false
+        currentPassLayerId = null
+        recordingNotes.clear()
+        val now = SystemClock.uptimeMillis()
+        val countInMs = if (overdubCountIn) SimpleRecord.countInMs(project.bpm) else 0L
+        val session = SimpleRecordSession(
+            bpm = project.bpm,
+            patternIndex = currentPatternIndex,
+            startChannelIndex = selectedChannelIndex
+                .coerceIn(0, pattern.channels.size - 1),
+            tappedAtMs = now,
+            countInMs = countInMs
+        )
+        simpleSession = session
+        lastSimpleBeat = -1
+        if (countInMs > 0) {
+            val beatMs = (60000.0 / project.bpm.coerceIn(40.0, 240.0)).toLong()
+            for (beat in 0 until 4) {
+                handler.postDelayed({
+                    if (simpleSession === session && !session.hasStarted(
+                            SystemClock.uptimeMillis()
+                        )
+                    ) {
+                        previewNote(InstrumentId.RIM, if (beat == 0) 84 else 72)
+                        refreshSimpleRecordButtons()
+                    }
+                }, beat * beatMs)
+            }
+            handler.postDelayed({
+                if (simpleSession === session) {
+                    captureSimpleStartOffset(session)
+                    refreshSimpleRecordButtons()
+                    setStatus(
+                        "Go! Play the keys — they sound like row " +
+                            "${channelLabel(selectedChannelIndex)} and fill it. " +
+                            "Tap Done when you are finished."
+                    )
+                }
+            }, countInMs)
+            setStatus(
+                "Count-in… get ready. Recording into row " +
+                    "${channelLabel(session.startChannelIndex)} of " +
+                    "\"${pattern.name}\" (${takeMode.displayName.lowercase()})."
+            )
+        } else {
+            captureSimpleStartOffset(session)
+            setStatus(
+                "Recording! Play the keys — they sound like row " +
+                    "${channelLabel(selectedChannelIndex)} and fill it in " +
+                    "\"${pattern.name}\" (${takeMode.displayName.lowercase()}). " +
+                    "Tap Done when you are finished."
+            )
+        }
+        updateTransport()
+        // Rebuild once so Step Input / Record labels tell the truth;
+        // scroll places are preserved and no notes are held yet.
+        refreshContent()
+        if (keyboardPanelOpen) refreshKeyboardPanel()
+        refreshSimpleRecordButtons()
+    }
+
+    /** While the loop plays, remember where in it recording started. */
+    private fun captureSimpleStartOffset(session: SimpleRecordSession) {
+        session.startOffsetSteps = if (player.playing) player.currentStep else 0.0
+    }
+
+    private fun finishSimpleRecord(quiet: Boolean = false) {
+        val session = simpleSession ?: return
+        simpleSession = null
+        val played = session.finish(SystemClock.uptimeMillis())
+        if (played.isEmpty()) {
+            if (!quiet) {
+                refreshContent()
+                if (keyboardPanelOpen) refreshKeyboardPanel()
+                setStatus(
+                    "Nothing recorded — no keys were played, so the chart " +
+                        "is unchanged. Tap Record My Keys and play."
+                )
+            }
+            refreshSimpleRecordButtons()
+            return
+        }
+        takeCount++
+        val rows = played.map { it.channelIndex }.distinct()
+        val targetPattern = project.patterns.getOrNull(session.patternIndex)
+        val takeName = if (rows.size == 1 && targetPattern != null) {
+            val rowName = targetPattern.channels.getOrNull(rows[0])
+                ?.displayName() ?: ""
+            "Take $takeCount — row ${rows[0] + 1} $rowName"
+        } else {
+            "Take $takeCount — ${rows.size} rows"
+        }
+        val result = SimpleRecord.applyTake(
+            project, session.patternIndex, played, session.bpm,
+            takeMode, quantizeStrength, session.startOffsetSteps, takeName
+        )
+        if (result == null) {
+            if (!quiet) setStatus("That take could not be put in the chart.")
+            refreshSimpleRecordButtons()
+            return
+        }
+        lastTake = result
+        if (currentPassLayerId != null &&
+            project.beatboxLayers.none { it.id == currentPassLayerId }
+        ) currentPassLayerId = null
+        scheduleAutosave()
+        refreshSimpleRecordButtons()
+        if (quiet) return
+        // Show the filled chart: Pattern tab, scroll place preserved,
+        // pop-up keys stay up if they were up.
+        if (currentTab != Tab.PATTERN) {
+            showTab(Tab.PATTERN)
+        } else {
+            refreshContent()
+        }
+        if (keyboardPanelOpen) refreshKeyboardPanel()
+        val rowWords = result.channelIndices.sorted().joinToString(", ") { row ->
+            "row ${row + 1} " +
+                (targetPattern?.channels?.getOrNull(row)?.displayName() ?: "")
+        }
+        setStatus(
+            "Done! ${result.notesWritten} " +
+                "${if (result.notesWritten == 1) "note" else "notes"} put into " +
+                "$rowWords of \"${targetPattern?.name ?: ""}\" " +
+                "(${result.mode.displayName.lowercase()}). " +
+                "Press Play to hear it from the chart. " +
+                "Undo Last Take removes it."
+        )
+    }
+
+    private fun undoLastTake() {
+        val take = lastTake ?: run {
+            setStatus("No take to undo yet. Record My Keys first.")
+            return
+        }
+        lastTake = null
+        SimpleRecord.undoTake(project, take)
+        if (currentPassLayerId != null &&
+            project.beatboxLayers.none { it.id == currentPassLayerId }
+        ) currentPassLayerId = null
+        scheduleAutosave()
+        refreshContent()
+        if (keyboardPanelOpen) refreshKeyboardPanel()
+        setStatus(
+            if (take.mode == TakeMode.REPLACE) {
+                "Undid \"${take.layerName}\". The row is back exactly how it was."
+            } else {
+                "Undid \"${take.layerName}\". Earlier notes are untouched."
+            }
+        )
+    }
+
     // ---- Overdub layers ----
 
     private fun beginOverdubPass(reason: String) {
@@ -2487,9 +2908,11 @@ class MainActivity : Activity() {
         column.addView(label("Layers — play over it, layer upon layer", 20f, bold = true))
         column.addView(
             hint(
-                "Turn Record ON, press Play, and play keys or pads over the loop. " +
-                    "Each pass is a layer. Switch instrument between passes to layer " +
-                    "different sounds. Vocal takes live on the Vocals tab the same way."
+                "Easiest: pick a row, tap the big Record My Keys button, play " +
+                    "the keys, tap Done — the row fills with blocks, no Play needed. " +
+                    "Or turn Record ON, press Play, and play over the loop. " +
+                    "Each take/pass is a layer here. Switch row or sound between " +
+                    "takes to layer different sounds."
             )
         )
         val controls = LinearLayout(this)
@@ -2501,6 +2924,7 @@ class MainActivity : Activity() {
             ) { index ->
                 quantizeStrength = QuantizeStrength.values()[index]
                 (button as? Button)?.text = "Quantize: ${quantizeStrength.displayName} ▾"
+                savePreferences()
             }
         })
         controls.addView(btn("Count-in before recording: ${if (overdubCountIn) "Yes" else "No"} ▾", 17f) { button ->
@@ -2509,6 +2933,7 @@ class MainActivity : Activity() {
                 overdubCountIn = index == 0
                 (button as? Button)?.text =
                     "Count-in before recording: ${if (overdubCountIn) "Yes" else "No"} ▾"
+                savePreferences()
             }
         })
         controls.addView(btn("Metronome clicks while recording: ${if (overdubMetronome) "On" else "Off"} ▾", 17f) { button ->
@@ -2517,6 +2942,7 @@ class MainActivity : Activity() {
                 overdubMetronome = index == 0
                 (button as? Button)?.text =
                     "Metronome clicks while recording: ${if (overdubMetronome) "On" else "Off"} ▾"
+                savePreferences()
             }
         })
         controls.addView(btn("Undo Last Pass", 17f) {
@@ -2527,6 +2953,9 @@ class MainActivity : Activity() {
                 if (currentPassLayerId != null &&
                     project.beatboxLayers.none { it.id == currentPassLayerId }
                 ) currentPassLayerId = null
+                if (lastTake != null &&
+                    project.beatboxLayers.none { it.id == lastTake!!.layerId }
+                ) lastTake = null
                 scheduleAutosave()
                 dialog.dismiss()
                 refreshContent()
@@ -2586,6 +3015,8 @@ class MainActivity : Activity() {
 
 
     private fun undoEdit() {
+        simpleSession = null
+        lastTake = null
         if (undoStack.size < 2) {
             setStatus("Nothing to undo yet.")
             return
@@ -2611,6 +3042,8 @@ class MainActivity : Activity() {
     }
 
     private fun redoEdit() {
+        simpleSession = null
+        lastTake = null
         val snapshot = redoStack.removeLastOrNull() ?: run {
             setStatus("Nothing to redo.")
             return
@@ -2751,7 +3184,7 @@ class MainActivity : Activity() {
 
     private fun showGuidedTour(step: Int) {
         val steps = listOf(
-            "1 of 5: Press Play (top) to hear the pattern. Tap squares on the Pattern tab to change the beat.",
+            "1 of 5: Press Play (top) to hear the pattern. Tap squares to change the beat — or pick a row, tap Record My Keys, play the keys, tap Done, and the row fills itself.",
             "2 of 5: Tap Sound on a row to pick from 90 sounds. Dark Industrial / Hellektro is first. Tap Shape to change distortion, pitch and tone.",
             "3 of 5: Hold a block to tweak just that block. Carry paints that sound onto other blocks.",
             "4 of 5: Beatbox It turns your mouth beat into blocks. Vocals tab has the hellektro voice presets.",
@@ -3397,6 +3830,7 @@ class MainActivity : Activity() {
     // =====================================================================
 
     private fun normalizeProject(target: Project) {
+        TrackMix.ensureTracks(target)
         if (target.patterns.isEmpty()) {
             target.patterns.add(ProjectFactory.emptyPattern("Pattern 1", 16))
         }
@@ -3494,6 +3928,8 @@ class MainActivity : Activity() {
     }
 
     private fun replaceProject(newProject: Project, message: String) {
+        simpleSession = null
+        lastTake = null
         if (player.playing) player.stopTransport()
         project = newProject
         currentPatternIndex = 0
@@ -3594,6 +4030,15 @@ class MainActivity : Activity() {
             }
         }
         DarkColors.applyTheme(prefs.getString("theme", "Violet Dark") ?: "Violet Dark")
+        quantizeStrength = QuantizeStrength.values().firstOrNull {
+            it.name == prefs.getString("quantizeStrength", null)
+        } ?: SimpleRecord.DEFAULT_QUANTIZE
+        overdubCountIn = prefs.getBoolean("overdubCountIn", true)
+        overdubMetronome = prefs.getBoolean("overdubMetronome", false)
+        takeMode = TakeMode.values().firstOrNull {
+            it.name == prefs.getString("takeMode", null)
+        } ?: TakeMode.LAYER
+        selectedVocalTrackId = prefs.getInt("selectedVocalTrackId", 1)
         currentPatternIndex = prefs.getInt("currentPattern", 0).coerceAtLeast(0)
         modeSong = prefs.getBoolean("modeSong", false)
         vocalStartBar = prefs.getInt("vocalStartBar", 0).coerceIn(0, 31)
@@ -3638,6 +4083,11 @@ class MainActivity : Activity() {
                         "${it.key}=${it.value.x},${it.value.y}"
                     }
                 )
+                .putString("quantizeStrength", quantizeStrength.name)
+                .putBoolean("overdubCountIn", overdubCountIn)
+                .putBoolean("overdubMetronome", overdubMetronome)
+                .putString("takeMode", takeMode.name)
+                .putInt("selectedVocalTrackId", selectedVocalTrackId)
                 .putInt("currentPattern", currentPatternIndex)
                 .putBoolean("modeSong", modeSong)
                 .putInt("vocalStartBar", vocalStartBar)
@@ -3662,6 +4112,20 @@ class MainActivity : Activity() {
     // =====================================================================
 
     private fun pollPlayhead() {
+        // Record My Keys runs on its own clock (Play not needed):
+        // keep the Done button's count/bar current, click the
+        // metronome if it is on, in both rotations, playing or not.
+        simpleSession?.let { session ->
+            val now = SystemClock.uptimeMillis()
+            if (session.hasStarted(now) && overdubMetronome) {
+                val beat = floor(session.elapsedSteps(now) / 4.0).toInt()
+                if (beat != lastSimpleBeat) {
+                    lastSimpleBeat = beat
+                    previewNote(InstrumentId.RIM, if (beat % 4 == 0) 84 else 72)
+                }
+            }
+            refreshSimpleRecordButtons()
+        }
         if (recording) {
             val seconds = (System.currentTimeMillis() - recordStartedAt) / 1000
             val peak = synchronized(recordedChunks) {
@@ -3858,6 +4322,12 @@ class MainActivity : Activity() {
             val gridRow = LinearLayout(this)
             gridRow.orientation = LinearLayout.HORIZONTAL
             gridRow.gravity = Gravity.CENTER_VERTICAL
+            if (rowIndex == selectedChannelIndex) {
+                // The chosen row, highlighted across its whole grid
+                // line: this is the row Record My Keys fills and the
+                // row the keys sound like.
+                gridRow.setBackgroundColor(DarkColors.ACCENT_SOFT)
+            }
 
             val nameButton = btn(
                 (if (rowIndex == selectedChannelIndex) "▶ " else "") +
@@ -3865,10 +4335,13 @@ class MainActivity : Activity() {
                 16f
             ) {
                 selectedChannelIndex = rowIndex
+                if (stepInputOn) stepInput.channelIndex = rowIndex
                 refreshContent()
+                if (keyboardPanelOpen) refreshKeyboardPanel()
                 setStatus(
-                    "${channelLabel(rowIndex)} chosen. " +
-                        "Keys, Piano Roll and Mixer now work on this channel."
+                    "Row ${channelLabel(rowIndex)} chosen and highlighted. " +
+                        "Record My Keys fills this row, and the keys sound " +
+                        "like this row."
                 )
             }
             nameButton.gravity = Gravity.CENTER_VERTICAL or Gravity.START
@@ -4035,6 +4508,29 @@ class MainActivity : Activity() {
             "＋ Add Channel (${currentPattern.channels.size} of $MAX_CHANNELS)", 17f
         ) { showAddChannel() }
         val view = scrollColumn(
+            simpleRecordRow(),
+            weightedButtonRow(
+                60, rowPickerButton() to 1.5f, takeModeButton() to 1.1f
+            ),
+            weightedButtonRow(
+                60, timingButton() to 1f, countInButton() to 1f
+            ),
+            weightedButtonRow(
+                60,
+                btn("▶ Play Vocals + Music", 17f) {
+                    playMusicVocals(true, true, vocalStartBar)
+                } to 1.2f,
+                btn("● Record Vocal Over Music", 17f) {
+                    showRecordVocalOverMusic()
+                } to 1.3f
+            ),
+            hint(
+                "Record My Keys: tap a row name in the grid (or Row to fill) " +
+                    "to choose the row — it is highlighted and the keys sound " +
+                    "like it. Tap ● Record My Keys, play the keys (Keys tab or " +
+                    "pop-up Keys ▲), tap ■ Done, and this row fills with " +
+                    "blocks. No Play needed first."
+            ),
             stretchRow(patternChoiceButton, addPatternButton),
             row(beatboxButton, loadButton),
             addChannelButton,
@@ -4345,8 +4841,10 @@ class MainActivity : Activity() {
             return layout
         }
 
-        val channelButton = btn("Channel: ${channelLabel(selectedChannelIndex)} ▾", 17f) {
-            showChannelChoice()
+        val channelButton = btn(
+            "Row to fill: ${channelLabel(selectedChannelIndex)} ▾", 17f
+        ) {
+            showRowPicker()
         }
         channelButton.maxLines = 1
         channelButton.ellipsize = TextUtils.TruncateAt.END
@@ -4438,6 +4936,25 @@ class MainActivity : Activity() {
         restColumn.addView(
             weightedRow(
                 56,
+                takeModeButton() to 1.2f, timingButton() to 1f,
+                countInButton() to 1f
+            )
+        )
+        restColumn.addView(
+            weightedRow(
+                56,
+                btn("▶ Vocals + Music, Record Keys Over It", 16f) {
+                    playMusicVocals(true, true, vocalStartBar)
+                    if (simpleSession == null) startSimpleRecord()
+                } to 1.6f,
+                btn("● Record Vocal Over Music", 16f) {
+                    showRecordVocalOverMusic()
+                } to 1.2f
+            )
+        )
+        restColumn.addView(
+            weightedRow(
+                56,
                 scaleLockButton to 1.2f, rootButton to 1f,
                 scaleButton to 1.2f, sustainButton to 1f
             )
@@ -4466,7 +4983,10 @@ class MainActivity : Activity() {
                 val midi = eachChannel.instrument.defaultMidi
                 keysNoteOn(midi, 0.95f)
                 handler.postDelayed({ keysNoteOff(midi) }, 220)
-                setStatus("${channelLabel(index)} pad.")
+                setStatus(
+                    "Row ${channelLabel(index)} chosen. Keys sound like " +
+                        "this row and Record My Keys fills it."
+                )
             }
             styleButton(pad, DarkColors.PANEL, DarkColors.channelColor(index))
             padsRow.addView(
@@ -4484,12 +5004,18 @@ class MainActivity : Activity() {
         restColumn.addView(
             hint(
                 "Play low on a key for louder, high on a key for softer. " +
-                    if (recordArm) {
-                        "Record is ON: press Play and what you play is written into " +
-                            "pattern \"${pattern.name}\"."
-                    } else {
-                        "Turn Record ON (top bar) and press Play to write what you play " +
-                            "into the pattern."
+                    when {
+                        simpleSession != null ->
+                            "Recording into row ${channelLabel(selectedChannelIndex)} " +
+                                "of \"${pattern.name}\". Tap ■ Done and the row " +
+                                "fills with blocks."
+                        recordArm ->
+                            "Record is ON: press Play and what you play is " +
+                                "written into pattern \"${pattern.name}\"."
+                        else ->
+                            "Tap ● Record My Keys above, play, tap ■ Done — " +
+                                "row ${channelLabel(selectedChannelIndex)} fills " +
+                                "with blocks. No Play needed first."
                     }
             )
         )
@@ -4514,6 +5040,9 @@ class MainActivity : Activity() {
                 octaveUp to 1f, keySizeButton to 1.5f
             )
         )
+        // Big obvious Record My Keys / Done, always above the keys in
+        // both rotations (the rest below scrolls, keys stay fixed).
+        column.addView(simpleRecordRow(if (landscape) 56 else 68))
         // Fixed height, never weighted: the keys always show.
         column.addView(
             keyboard,
@@ -4535,7 +5064,20 @@ class MainActivity : Activity() {
     private fun keysNoteOn(midi: Int, velocity: Float) {
         sustainedNotes.remove(midi)
         heldKeys.add(midi)
+        // The chosen row's instrument is what sounds while playing.
         player.liveNoteOn(channel.instrument, midi, velocity, selectedChannelIndex)
+        val session = simpleSession
+        if (session != null) {
+            // Record My Keys: capture into the row chosen right now.
+            // Works with nothing playing, and while the loop plays.
+            session.noteOn(
+                midi, velocity,
+                selectedChannelIndex.coerceIn(0, pattern.channels.size - 1),
+                SystemClock.uptimeMillis()
+            )
+            refreshSimpleRecordButtons()
+            return
+        }
         if (stepInputOn) {
             stepInputKey(midi, velocity)
             return
@@ -4547,7 +5089,10 @@ class MainActivity : Activity() {
                 selectedChannelIndex, startStep, player.currentStep, velocity
             )
         } else if (recordArm && !player.playing) {
-            setStatus("Record is ON, but nothing is playing yet. Press Play, then play the keys.")
+            setStatus(
+                "Record is ON, but nothing is playing yet. Press Play, then " +
+                    "play the keys — or tap ● Record My Keys, which needs no Play."
+            )
         }
     }
 
@@ -4564,10 +5109,16 @@ class MainActivity : Activity() {
             setStatus(stepInputStatus())
         }
         if (sustainOn) {
+            // Note keeps ringing; a Record My Keys note stays open
+            // until sustain lifts (or Done closes it).
             sustainedNotes.add(midi)
             return
         }
         player.liveNoteOff(channel.instrument, midi)
+        if (simpleSession != null) {
+            simpleSession?.noteOff(midi, SystemClock.uptimeMillis())
+            refreshSimpleRecordButtons()
+        }
         finishRecordingNote(midi)
     }
 
@@ -4627,9 +5178,11 @@ class MainActivity : Activity() {
         if (!sustainOn) {
             for (midi in sustainedNotes) {
                 player.liveNoteOff(channel.instrument, midi)
+                simpleSession?.noteOff(midi, SystemClock.uptimeMillis())
                 finishRecordingNote(midi)
             }
             sustainedNotes.clear()
+            refreshSimpleRecordButtons()
         }
         savePreferences()
         setStatus(
@@ -4842,11 +5395,10 @@ class MainActivity : Activity() {
         val playBtn = btn(if (player.playing) "Stop" else "Play", 17f) { togglePlay() }
         panelPlayButton = playBtn
         controlsRow.addView(control(playBtn))
-        val recordBtn = btn(
-            if (recordArm) "Record: ON" else "Record: Off", 16f
-        ) { toggleRecordArm() }
-        panelRecordButton = recordBtn
-        controlsRow.addView(control(recordBtn))
+        // Pop-up keys get the simple flow: ● Record My Keys / ■ Done.
+        // (The top-bar Record still layers over the playing loop.)
+        controlsRow.addView(control(simpleRecordButton(17f)))
+        controlsRow.addView(control(takeModeButton()))
         val bpmBtn = btn("${project.bpm.roundToInt()} BPM", 16f) {
             showTextInput(
                 "Tempo in BPM (40 to 240)", project.bpm.roundToInt().toString(), true
@@ -4861,8 +5413,10 @@ class MainActivity : Activity() {
             }
         }
         controlsRow.addView(control(bpmBtn))
-        val channelBtn = btn("Channel: ${channelLabel(selectedChannelIndex)} ▾", 16f) {
-            showChannelChoice()
+        val channelBtn = btn(
+            "Row to fill: ${channelLabel(selectedChannelIndex)} ▾", 16f
+        ) {
+            showRowPicker()
         }
         controlsRow.addView(control(channelBtn))
         val soundBtn = btn("Sound ▾", 16f) {
@@ -5191,32 +5745,41 @@ class MainActivity : Activity() {
         }
         songCellButtons = allRows
 
-        // Vocal row.
-        val vocalRow = LinearLayout(this)
-        vocalRow.orientation = LinearLayout.HORIZONTAL
-        vocalRow.gravity = Gravity.CENTER_VERTICAL
-        val vocalNameButton = btn("Vocals", 16f) { showTab(Tab.VOCAL) }
-        vocalNameButton.gravity = Gravity.CENTER_VERTICAL or Gravity.START
-        styleButton(vocalNameButton, DarkColors.RED_DARK, DarkColors.RED)
-        vocalRow.addView(
-            vocalNameButton,
-            LinearLayout.LayoutParams(dp(186), dp(56)).apply {
-                setMargins(dp(2), dp(2), dp(2), dp(2))
+        // One row per named vocal track, layered over the music rows.
+        val vocalRows = mutableListOf<Pair<Int, List<Button>>>()
+        for (track in TrackMix.ensureTracks(project).toList()) {
+            val vocalRow = LinearLayout(this)
+            vocalRow.orientation = LinearLayout.HORIZONTAL
+            vocalRow.gravity = Gravity.CENTER_VERTICAL
+            val vocalNameButton = btn("🎤 ${track.name}", 16f) {
+                selectVocalTrack(track, announce = false)
+                showTab(Tab.VOCAL)
             }
-        )
-        val vocalCells = mutableListOf<Button>()
-        for (bar in 0 until SONG_BARS) {
-            val cell = btn("", 17f) { tapVocalBar(bar) }
-            vocalCells.add(cell)
+            vocalNameButton.gravity = Gravity.CENTER_VERTICAL or Gravity.START
+            vocalNameButton.maxLines = 1
+            vocalNameButton.ellipsize = TextUtils.TruncateAt.END
+            styleButton(vocalNameButton, DarkColors.RED_DARK, DarkColors.RED)
             vocalRow.addView(
-                cell,
-                LinearLayout.LayoutParams(dp(56), dp(56)).apply {
+                vocalNameButton,
+                LinearLayout.LayoutParams(dp(186), dp(56)).apply {
                     setMargins(dp(2), dp(2), dp(2), dp(2))
                 }
             )
+            val vocalCells = mutableListOf<Button>()
+            for (bar in 0 until SONG_BARS) {
+                val cell = btn("", 17f) { tapVocalBar(bar, track.id) }
+                vocalCells.add(cell)
+                vocalRow.addView(
+                    cell,
+                    LinearLayout.LayoutParams(dp(56), dp(56)).apply {
+                        setMargins(dp(2), dp(2), dp(2), dp(2))
+                    }
+                )
+            }
+            vocalRows.add(track.id to vocalCells)
+            grid.addView(vocalRow)
         }
-        songVocalButtons = vocalCells
-        grid.addView(vocalRow)
+        songVocalRows = vocalRows
 
         // Imported audio clips row.
         val audioRow = LinearLayout(this)
@@ -5262,16 +5825,33 @@ class MainActivity : Activity() {
 
         val songViews = mutableListOf<View>(
             row(playSongButton, playPatternButton),
-            row(addPatternButton, clearSongButton),
+            row(addPatternButton, clearSongButton)
+        )
+        songViews.addAll(musicVocalMixViews(0))
+        songViews.add(
+            weightedButtonRow(
+                64,
+                btn(
+                    if (recording) "■ Stop — Keep This Take"
+                    else "● Record Vocal Over Music", 18f
+                ) { showRecordVocalOverMusic() } to 1.3f,
+                btn("🎹 Make Music Over Vocal ▾", 17f) {
+                    showMakeMusicOverVocal()
+                } to 1.2f
+            )
+        )
+        songViews.addAll(listOf(
             hint(
                 "Tap a square to place that pattern at that bar; tap again to take it out. " +
                     "Long patterns cover more than one bar. Tap a pattern name to edit it. " +
-                    "Tap the Vocals row to move your vocal clip to that bar. " +
+                    "Tap a vocal track row to move a take to that bar. " +
                     "The Audio Clips row holds sounds loaded from other places. " +
-                    "Song length now: $songBars bars. Scroll sideways for more bars."
+                    "Song length now: $songBars bars. Each vocal track has " +
+                    "its own row — tap a square to move a take on that track. " +
+                    "Scroll sideways for more bars."
             ),
             gridScroll
-        )
+        ))
         if (project.audioClips.isNotEmpty()) {
             songViews.add(label("Loaded audio clips", 18f, bold = true))
             for (clip in project.audioClips.toList()) {
@@ -5333,33 +5913,44 @@ class MainActivity : Activity() {
         scheduleAutosave()
     }
 
-    private fun tapVocalBar(bar: Int) {
-        val clips = project.vocalClips
+    private fun tapVocalBar(bar: Int, trackId: Int) {
+        val track = project.vocalTracks.firstOrNull { it.id == trackId }
+        if (track != null) selectVocalTrack(track, announce = false)
+        vocalStartBar = bar
+        val clips = TrackMix.takesOn(project, trackId)
         when {
             clips.isEmpty() -> {
                 showChoice(
-                    "No vocal in the song yet",
-                    listOf("Go to the Vocal tab to record one")
-                ) { showTab(Tab.VOCAL) }
+                    "No takes on \"${track?.name ?: "Vocal"}\" yet",
+                    listOf(
+                        "Record a take over the music from bar ${bar + 1}",
+                        "Go to the Vocals tab"
+                    )
+                ) { index ->
+                    if (index == 0) startVocalTake(overMusic = true, punchIn = false)
+                    else showTab(Tab.VOCAL)
+                }
             }
             clips.size == 1 -> {
                 clips[0].startBar = bar
                 refreshSongCells(lastSongBar)
-                setStatus("Vocal moved to bar ${bar + 1}.")
+                setStatus(
+                    "Take on \"${track?.name ?: "Vocal"}\" moved to bar ${bar + 1}."
+                )
                 scheduleAutosave()
             }
             else -> {
                 showChoice(
-                    "Move which vocal to bar ${bar + 1}?",
+                    "Move which take on \"${track?.name ?: "Vocal"}\" to bar ${bar + 1}?",
                     clips.map { clip ->
-                        "${clip.fileName} (bar ${clip.startBar + 1}, " +
-                            "${Names.vocalPreset(clip.preset)})"
+                        "${clip.fileName} (bar ${clip.startBar + 1}" +
+                            (if (clip.mute) ", muted" else "") + ")"
                     }
                 ) { index ->
                     clips[index].startBar = bar
                     refreshSongCells(lastSongBar)
-                    setStatus("Vocal moved to bar ${bar + 1}.")
-                scheduleAutosave()
+                    setStatus("Take moved to bar ${bar + 1}.")
+                    scheduleAutosave()
                 }
             }
         }
@@ -5423,9 +6014,13 @@ class MainActivity : Activity() {
                 cell.textSize = 17f
             }
         }
-        for ((bar, cell) in songVocalButtons.withIndex()) {
-            val clipCount = project.vocalClips.count { it.startBar == bar }
-            cell.text = if (clipCount > 0) "V" else ""
+        for ((trackId, cells) in songVocalRows) {
+          for ((bar, cell) in cells.withIndex()) {
+            val clipCount = project.vocalClips.count {
+                it.trackId == trackId && it.startBar == bar
+            }
+            cell.text = if (clipCount > 1) clipCount.toString()
+                else if (clipCount > 0) "V" else ""
             val fill = when {
                 clipCount > 0 && bar == playheadBar -> DarkColors.RED
                 clipCount > 0 -> DarkColors.RED_DARK
@@ -5436,6 +6031,7 @@ class MainActivity : Activity() {
             val stroke = if (bar == playheadBar) DarkColors.PLAYHEAD else DarkColors.RED_DARK
             styleButton(cell, fill, stroke)
             cell.textSize = 17f
+          }
         }
     }
 
@@ -5443,19 +6039,639 @@ class MainActivity : Activity() {
     // Vocal tab: presets, macro sliders, mic recording, chain playback
     // =====================================================================
 
+    // ---- Music track vs vocal tracks (v2.2) ----
+    // Music (pattern blocks + loaded audio) and vocals are separate
+    // sides with their own Mute/Solo. Vocals are any number of named
+    // tracks layered over the music, each with its own volume, pan,
+    // effects and Mute/Solo; takes comp inside a track. Either side
+    // can be made while the other plays: record a vocal over the
+    // music, or record keys / beatbox / tap blocks over the vocal.
+
+    private fun selectedVocalTrack(): VocalTrack {
+        val tracks = TrackMix.ensureTracks(project)
+        return tracks.firstOrNull { it.id == selectedVocalTrackId }
+            ?: tracks.first().also { selectedVocalTrackId = it.id }
+    }
+
+    private fun selectVocalTrack(track: VocalTrack, announce: Boolean = true) {
+        selectedVocalTrackId = track.id
+        vocalPreset = track.preset
+        vocalParams = track.params.copy()
+        currentUserPresetName = null
+        savePreferences()
+        if (announce) {
+            val takes = TrackMix.takesOn(project, track.id).size
+            setStatus(
+                "\"${track.name}\" chosen ($takes " +
+                    "${if (takes == 1) "take" else "takes"}). New vocal takes " +
+                    "record onto this track; the sliders shape this track's sound."
+            )
+        }
+    }
+
+    /** Play both sides, just the music, or just the vocals. */
+    private fun playMusicVocals(music: Boolean, vocals: Boolean, fromBar: Int) {
+        auditionKey = null
+        project.musicMute = !music
+        project.vocalMute = !vocals
+        project.musicSolo = false
+        project.vocalSolo = false
+        modeSong = true
+        player.playFromBar(fromBar, project.stepsPerBar)
+        updateTransport()
+        scheduleAutosave()
+        setStatus(
+            when {
+                music && vocals ->
+                    "Playing music + vocals together from bar ${fromBar + 1}."
+                music ->
+                    "Playing just the music from bar ${fromBar + 1}. " +
+                        "Vocals are muted, not deleted."
+                else ->
+                    "Playing just the vocals from bar ${fromBar + 1}. " +
+                        "Music is muted, not deleted."
+            }
+        )
+    }
+
+    private fun muteSoloButtons(
+        isMuted: () -> Boolean, setMuted: (Boolean) -> Unit,
+        isSolo: () -> Boolean, setSolo: (Boolean) -> Unit,
+        what: String
+    ): Pair<Button, Button> {
+        val muteButton = btn(if (isMuted()) "Muted" else "Mute", 16f) { button ->
+            setMuted(!isMuted())
+            (button as? Button)?.text = if (isMuted()) "Muted" else "Mute"
+            setButtonActive(button as Button, isMuted(), danger = true)
+            scheduleAutosave()
+            setStatus(
+                if (isMuted()) "$what muted. Nothing is deleted."
+                else "$what back on."
+            )
+        }
+        setButtonActive(muteButton, isMuted(), danger = true)
+        val soloButton = btn(if (isSolo()) "Solo ON" else "Solo", 16f) { button ->
+            setSolo(!isSolo())
+            (button as? Button)?.text = if (isSolo()) "Solo ON" else "Solo"
+            setButtonActive(button as Button, isSolo())
+            scheduleAutosave()
+            setStatus(
+                if (isSolo()) "$what solo: only this side plays."
+                else "$what solo off."
+            )
+        }
+        setButtonActive(soloButton, isSolo())
+        return muteButton to soloButton
+    }
+
+    /** Music / Vocals master rows + Play Both / Just Music / Just Vocals. */
+    private fun musicVocalMixViews(fromBar: Int): List<View> {
+        val views = mutableListOf<View>()
+        val (musicMute, musicSolo) = muteSoloButtons(
+            { project.musicMute }, { project.musicMute = it },
+            { project.musicSolo }, { project.musicSolo = it },
+            "Music track"
+        )
+        views.add(
+            weightedButtonRow(
+                56,
+                label("🎵 Music track", 17f, bold = true) to 1.4f,
+                musicMute to 1f, musicSolo to 1f
+            )
+        )
+        val (vocalMute, vocalSolo) = muteSoloButtons(
+            { project.vocalMute }, { project.vocalMute = it },
+            { project.vocalSolo }, { project.vocalSolo = it },
+            "Vocals"
+        )
+        val trackCount = TrackMix.ensureTracks(project).size
+        views.add(
+            weightedButtonRow(
+                56,
+                label(
+                    "🎤 Vocals ($trackCount " +
+                        "${if (trackCount == 1) "track" else "tracks"})",
+                    17f, bold = true
+                ) to 1.4f,
+                vocalMute to 1f, vocalSolo to 1f
+            )
+        )
+        views.add(
+            weightedButtonRow(
+                60,
+                btn("▶ Play Both", 17f) { playMusicVocals(true, true, fromBar) } to 1f,
+                btn("▶ Just Music", 17f) { playMusicVocals(true, false, fromBar) } to 1f,
+                btn("▶ Just Vocals", 17f) { playMusicVocals(false, true, fromBar) } to 1f
+            )
+        )
+        return views
+    }
+
+    /**
+     * Record a new vocal take onto the chosen track while the music
+     * (and the other vocal tracks) play. Plain choices, count-in from
+     * the shared setting, take auto-added to the song on that track.
+     */
+    private fun showRecordVocalOverMusic() {
+        if (recording) {
+            stopRecording(save = true)
+            if (currentTab == Tab.VOCAL) refreshContent()
+            return
+        }
+        if (vocalCountInPending) {
+            vocalCountInToken++
+            vocalCountInPending = false
+            autoAddVocalTake = false
+            refreshContent()
+            setStatus("Count-in cancelled. Nothing recorded.")
+            return
+        }
+        val track = selectedVocalTrack()
+        showChoice(
+            "Record a new take onto \"${track.name}\" — how?",
+            listOf(
+                "Over the music from bar ${vocalStartBar + 1} " +
+                    "(count-in, then music + other vocals play)",
+                "Over the music right where it is playing now (punch in)",
+                "Just my voice, no music"
+            )
+        ) { index ->
+            when (index) {
+                0 -> startVocalTake(overMusic = true, punchIn = false)
+                1 -> startVocalTake(overMusic = true, punchIn = true)
+                else -> startVocalTake(overMusic = false, punchIn = false)
+            }
+        }
+    }
+
+    private fun startVocalTake(overMusic: Boolean, punchIn: Boolean) {
+        if (recording || beatboxRecording) {
+            setStatus("Already recording. Stop that first.")
+            return
+        }
+        if (simpleSession != null) {
+            setStatus(
+                "Record My Keys is recording. Tap Done first, then record vocals."
+            )
+            return
+        }
+        val track = selectedVocalTrack()
+        pendingVocalTrackId = track.id
+        autoAddVocalTake = true
+        if (overMusic) {
+            // She must hear the music and the other vocal tracks.
+            project.musicMute = false
+            project.vocalMute = false
+            project.musicSolo = false
+            project.vocalSolo = false
+        }
+        requestMicThen({
+            beginVocalTakeRecording(overMusic, punchIn, track)
+        }, "your voice")
+    }
+
+    private fun beginVocalTakeRecording(
+        overMusic: Boolean, punchIn: Boolean, track: VocalTrack
+    ) {
+        val beatMs = (60000.0 / project.bpm.coerceIn(40.0, 240.0)).toLong()
+        val stepsPerBar = project.stepsPerBar.coerceIn(4, 32)
+        fun go(startBar: Int, playMusic: Boolean) {
+            pendingVocalStartBar = startBar
+            vocalStartBar = startBar
+            if (playMusic) {
+                modeSong = true
+                player.playFromBar(startBar, stepsPerBar)
+                updateTransport()
+            }
+            startRecording()
+            if (currentTab == Tab.VOCAL) refreshContent()
+            setStatus(
+                "Recording a new take onto \"${track.name}\" at bar " +
+                    "${startBar + 1}. " +
+                    if (playMusic) {
+                        "Music and the other vocal tracks keep playing — " +
+                            "headphones on! Tap Stop when you are done."
+                    } else {
+                        "Just your voice. Tap Stop when you are done."
+                    }
+            )
+        }
+        when {
+            overMusic && punchIn && player.playing && modeSong -> {
+                // Punch in where the song is: with count-in, wait for
+                // the next bar (clicks on the beats left in this bar).
+                val currentBar = floor(player.currentStep / stepsPerBar).toInt()
+                if (!overdubCountIn) {
+                    go(currentBar, playMusic = false)
+                } else {
+                    val stepsLeft = (currentBar + 1) * stepsPerBar -
+                        player.currentStep
+                    val msLeft = (stepsLeft * beatMs * 4.0 / stepsPerBar).toLong()
+                    val delayMs = if (msLeft < 250) msLeft + 4 * beatMs else msLeft
+                    val startBar = currentBar + if (msLeft < 250) 2 else 1
+                    countInThen(delayMs, beatMs) { go(startBar, playMusic = false) }
+                }
+            }
+            overMusic -> {
+                if (overdubCountIn) {
+                    countInThen(4 * beatMs, beatMs) {
+                        go(vocalStartBar, playMusic = true)
+                    }
+                } else {
+                    go(vocalStartBar, playMusic = true)
+                }
+            }
+            else -> {
+                if (player.playing) {
+                    player.stopTransport()
+                    updateTransport()
+                }
+                if (overdubCountIn) {
+                    countInThen(4 * beatMs, beatMs) {
+                        go(vocalStartBar, playMusic = false)
+                    }
+                } else {
+                    go(vocalStartBar, playMusic = false)
+                }
+            }
+        }
+    }
+
+    /** Count-in clicks, then [go]. Tapping the record button cancels. */
+    private fun countInThen(totalMs: Long, beatMs: Long, go: () -> Unit) {
+        val token = ++vocalCountInToken
+        vocalCountInPending = true
+        if (currentTab == Tab.VOCAL) refreshContent()
+        setStatus("Count-in… get ready. Headphones on!")
+        var at = 0L
+        var beat = 0
+        while (at < totalMs) {
+            val delay = at
+            val accent = beat % 4 == 0
+            handler.postDelayed({
+                if (vocalCountInPending && token == vocalCountInToken) {
+                    previewNote(InstrumentId.RIM, if (accent) 84 else 72)
+                }
+            }, delay)
+            at += beatMs
+            beat++
+        }
+        handler.postDelayed({
+            if (vocalCountInPending && token == vocalCountInToken) {
+                vocalCountInPending = false
+                go()
+            }
+        }, totalMs)
+    }
+
+    /** Make music over the vocal: keys, beatbox, or tapping blocks. */
+    private fun showMakeMusicOverVocal() {
+        showChoice(
+            "Make music over the vocal — how?",
+            listOf(
+                "Record My Keys over vocals + music",
+                "Beatbox over vocals + music",
+                "Tap blocks while vocals + music play"
+            )
+        ) { index ->
+            when (index) {
+                0 -> {
+                    playMusicVocals(true, true, vocalStartBar)
+                    showTab(Tab.KEYS)
+                    if (simpleSession == null) startSimpleRecord()
+                }
+                1 -> {
+                    showBeatboxDialog(overSong = true)
+                }
+                else -> {
+                    playMusicVocals(true, true, vocalStartBar)
+                    showTab(Tab.PATTERN)
+                    setStatus(
+                        "Vocals + music playing. Tap blocks to build the " +
+                            "music over the vocal — every tap is heard in place."
+                    )
+                }
+            }
+        }
+    }
+
     private fun buildVocalTab(): View {
         val views = mutableListOf<View>()
-        views.add(label("Vocal — the hellektro voice", 20f, bold = true))
+        views.add(label("Vocals — separate tracks over the music", 20f, bold = true))
         val headphones = label(
             "Use headphones when you record, so the music does not leak into the microphone.",
             17f, bold = true
         )
         headphones.setTextColor(DarkColors.RED)
         views.add(headphones)
+        // Separate tracks, obvious first: Music vs Vocals, play one
+        // over the other, just one, or both. Then the named vocal
+        // tracks layered over the music, then the big record button.
+        views.add(label("Separate tracks — music and vocals", 18f, bold = true))
+        views.addAll(musicVocalMixViews(vocalStartBar))
+        views.add(hint(
+            "Music and vocals are separate tracks. Mute/Solo each side, " +
+                "or Play Both / Just Music / Just Vocals. Nothing is " +
+                "deleted by muting. Export Mix and Export Stems are below " +
+                "the vocal tracks."
+        ))
+        views.add(
+            weightedButtonRow(
+                56,
+                btn(
+                    if (player.playing && auditionKey == "music") {
+                        "■ Stop Music"
+                    } else {
+                        "▶ Play Music"
+                    }, 17f
+                ) {
+                    if (player.playing && auditionKey == "music") {
+                        player.stopTransport(); auditionKey = null
+                        updateTransport(); refreshContent()
+                    } else {
+                        playMusicVocals(true, false, vocalStartBar)
+                        auditionKey = "music"
+                        refreshContent()
+                    }
+                } to 1f,
+                btn("Sync / Align All To Bar", 17f) {
+                    val count = TrackMix.alignAll(project)
+                    scheduleAutosave()
+                    refreshContent()
+                    setStatus(
+                        "Synced: music and $count vocal " +
+                            "${if (count == 1) "track" else "tracks"} aligned " +
+                            "exactly to the bar (timing nudges back to 0)."
+                    )
+                } to 1.2f
+            )
+        )
+        views.add(label(
+            "Music timing: ${project.musicOffsetMs.roundToInt()} ms " +
+                "(speed is the BPM, ${project.bpm.roundToInt()})",
+            16f, bold = true
+        ))
+        views.add(
+            weightedButtonRow(
+                52,
+                btn("−1 beat", 16f) {
+                    project.musicOffsetMs -= TrackMix.beatMs(project.bpm)
+                    scheduleAutosave(); refreshContent()
+                } to 1f,
+                btn("−10 ms", 16f) {
+                    project.musicOffsetMs -= 10.0
+                    scheduleAutosave(); refreshContent()
+                } to 1f,
+                btn("+10 ms", 16f) {
+                    project.musicOffsetMs += 10.0
+                    scheduleAutosave(); refreshContent()
+                } to 1f,
+                btn("+1 beat", 16f) {
+                    project.musicOffsetMs += TrackMix.beatMs(project.bpm)
+                    scheduleAutosave(); refreshContent()
+                } to 1f
+            )
+        )
+
+        views.add(label("Vocal tracks — layered over the music", 18f, bold = true))
+        val chosenTrack = selectedVocalTrack()
+        for (track in TrackMix.ensureTracks(project).toList()) {
+            val takes = TrackMix.takesOn(project, track.id)
+            val isChosen = track.id == chosenTrack.id
+            val selectButton = btn(
+                (if (isChosen) "▶ " else "") +
+                    "${track.name} (${takes.size} " +
+                    "${if (takes.size == 1) "take" else "takes"})",
+                17f
+            ) {
+                selectVocalTrack(track)
+                refreshContent()
+            }
+            selectButton.gravity = Gravity.CENTER_VERTICAL or Gravity.START
+            setButtonActive(selectButton, isChosen)
+            val playKey = "vocal:${track.id}"
+            val playButton = btn(
+                if (player.playing && auditionKey == playKey) "■ Stop" else "▶ Play",
+                16f
+            ) {
+                if (player.playing && auditionKey == playKey) {
+                    player.stopTransport(); auditionKey = null
+                    updateTransport(); refreshContent()
+                    setStatus("Stopped.")
+                } else {
+                    // Hear just this vocal track, from the start bar.
+                    auditionKey = playKey
+                    project.musicMute = true
+                    project.vocalMute = false
+                    project.musicSolo = false
+                    project.vocalSolo = false
+                    for (other in project.vocalTracks) {
+                        other.solo = other.id == track.id
+                    }
+                    modeSong = true
+                    player.playFromBar(vocalStartBar, project.stepsPerBar)
+                    updateTransport(); scheduleAutosave(); refreshContent()
+                    setStatus(
+                        "Playing just \"${track.name}\" from bar " +
+                            "${vocalStartBar + 1}. Play Both brings everything back."
+                    )
+                }
+            }
+            val (trackMute, trackSolo) = muteSoloButtons(
+                { track.mute }, { track.mute = it },
+                { track.solo }, { track.solo = it },
+                "\"${track.name}\""
+            )
+            views.add(
+                weightedButtonRow(
+                    60, selectButton to 1.8f, playButton to 0.9f,
+                    trackMute to 0.9f, trackSolo to 0.9f
+                )
+            )
+        }
+        views.add(
+            weightedButtonRow(
+                56,
+                btn("＋ Add Vocal Track", 17f) {
+                    val track = TrackMix.addTrack(project)
+                    selectVocalTrack(track, announce = false)
+                    scheduleAutosave()
+                    refreshContent()
+                    setStatus(
+                        "\"${track.name}\" added and chosen. Record a take " +
+                            "onto it while the music and other vocal tracks play."
+                    )
+                } to 1.2f,
+                btn("Rename Track", 17f) {
+                    val track = selectedVocalTrack()
+                    showTextInput("Vocal track name", track.name, false) { name ->
+                        track.name = name
+                        scheduleAutosave()
+                        refreshContent()
+                        setStatus("Track renamed to \"$name\".")
+                    }
+                } to 1f,
+                btn("Delete Track", 17f) {
+                    val track = selectedVocalTrack()
+                    if (project.vocalTracks.size <= 1) {
+                        setStatus("There is only one vocal track, so it stays.")
+                    } else {
+                        showConfirm(
+                            "Delete vocal track?",
+                            "Delete \"${track.name}\"? Its takes are not " +
+                                "deleted — they move to the first track.",
+                            "Yes, delete track"
+                        ) {
+                            TrackMix.deleteTrack(project, track.id)
+                            selectedVocalTrackId =
+                                project.vocalTracks.first().id
+                            selectVocalTrack(selectedVocalTrack(), announce = false)
+                            scheduleAutosave()
+                            refreshContent()
+                            setStatus("\"${track.name}\" deleted. Its takes moved.")
+                        }
+                    }
+                } to 1f
+            )
+        )
+        // Chosen track's own volume / pan / timing / speed.
+        views.add(label(
+            "\"${chosenTrack.name}\" — its own volume, pan, timing, speed",
+            17f, bold = true
+        ))
+        views.add(
+            sliderRow(
+                "Track volume",
+                (chosenTrack.volume * 100).roundToInt(), { "$it%" }
+            ) {
+                chosenTrack.volume = it / 100f
+                scheduleAutosave()
+            }
+        )
+        views.add(
+            sliderRow(
+                "Track pan",
+                ((chosenTrack.pan + 1f) * 50f).roundToInt(),
+                { percent ->
+                    when {
+                        percent < 45 -> "Left ${50 - percent}"
+                        percent > 55 -> "Right ${percent - 50}"
+                        else -> "Centre"
+                    }
+                }
+            ) { percent ->
+                chosenTrack.pan = (percent / 50f - 1f).coerceIn(-1f, 1f)
+                scheduleAutosave()
+            }
+        )
+        views.add(label(
+            "Timing offset: ${chosenTrack.offsetMs.roundToInt()} ms " +
+                "(+ later, − earlier) · Speed: " +
+                "${(chosenTrack.speed * 100).roundToInt()}% (pitch kept)",
+            16f, bold = true
+        ))
+        views.add(
+            weightedButtonRow(
+                52,
+                btn("−1 beat", 16f) {
+                    chosenTrack.offsetMs -= TrackMix.beatMs(project.bpm)
+                    scheduleAutosave(); refreshContent()
+                } to 1f,
+                btn("−10 ms", 16f) {
+                    chosenTrack.offsetMs -= 10.0
+                    scheduleAutosave(); refreshContent()
+                } to 1f,
+                btn("+10 ms", 16f) {
+                    chosenTrack.offsetMs += 10.0
+                    scheduleAutosave(); refreshContent()
+                } to 1f,
+                btn("+1 beat", 16f) {
+                    chosenTrack.offsetMs += TrackMix.beatMs(project.bpm)
+                    scheduleAutosave(); refreshContent()
+                } to 1f,
+                btn("Align", 16f) {
+                    chosenTrack.offsetMs = 0.0
+                    scheduleAutosave(); refreshContent()
+                    setStatus("\"${chosenTrack.name}\" aligned to the bar.")
+                } to 0.9f
+            )
+        )
+        views.add(
+            // Slider 0..100 maps to speed 50%..150%, shown honestly.
+            sliderRow(
+                "Speed % (50 slow — 100 normal — 150 fast)",
+                ((chosenTrack.speed * 100) - 50).roundToInt()
+                    .coerceIn(0, 100),
+                { percent -> "${percent + 50}%" }
+            ) { percent ->
+                chosenTrack.speed = ((percent + 50) / 100.0)
+                    .coerceIn(0.5, 1.5)
+                scheduleAutosave()
+            }
+        )
+        views.add(hint(
+            "Speed keeps the pitch the same (granular stretch). Far from " +
+                "100% can sound grainy — that is honest, not a bug. Timing " +
+                "and speed apply from the next Play."
+        ))
+        views.add(
+            weightedButtonRow(
+                56,
+                btn("Layer All Takes", 17f) {
+                    val count = TrackMix.layerAllTakes(project, chosenTrack.id)
+                    scheduleAutosave(); refreshContent()
+                    setStatus(
+                        "All $count takes on \"${chosenTrack.name}\" layered together."
+                    )
+                } to 1f,
+                btn("Export Mix (WAV)", 17f) { exportWav() } to 1f,
+                btn("Export Stems ZIP", 17f) { exportStems() } to 1f
+            )
+        )
+        views.add(hint(
+            "Export Mix is the whole song as you hear it. Export Stems is " +
+                "one WAV per track — Music, each vocal track by name, each " +
+                "music row — zipped, all starting at the same time so they " +
+                "line up anywhere."
+        ))
+
+        // The big obvious record workflow.
+        val recordOverButton = btn(
+            when {
+                recording -> "■ Stop — Keep This Take"
+                vocalCountInPending -> "Count-in… tap to cancel"
+                else -> "● Record Vocal Over Music"
+            }, 20f
+        ) { showRecordVocalOverMusic() }
+        recordOverButton.setTypeface(recordOverButton.typeface, Typeface.BOLD)
+        styleButton(recordOverButton, DarkColors.RED_DARK, DarkColors.RED)
+        recordOverButton.minHeight = dp(72)
+        recordOverButton.minimumHeight = dp(72)
+        views.add(recordOverButton)
+        views.add(
+            weightedButtonRow(
+                60,
+                btn("🎹 Make Music Over Vocal ▾", 17f) {
+                    showMakeMusicOverVocal()
+                } to 1.3f,
+                countInButton() to 1f
+            )
+        )
+        views.add(hint(
+            "Record Vocal Over Music: count-in, then the music and your " +
+                "other vocal tracks play while you sing a new take onto " +
+                "\"${chosenTrack.name}\". It lands in the song by itself — " +
+                "adjust it after with the sliders, or find it in My Vocals. " +
+                "Make Music Over Vocal does it the other way: keys, " +
+                "beatbox or blocks while the vocal plays."
+        ))
+
 
         val presetDisplayName = currentUserPresetName
             ?: Names.vocalPreset(vocalPreset)
-        val presetButton = btn("Vocal preset: $presetDisplayName ▾", 18f) {
+        val presetButton = btn(
+            "\"${selectedVocalTrack().name}\" effects: $presetDisplayName ▾", 18f
+        ) {
             captureVoiceUndo()
             showVocalPresetChoice { preset, params, userName ->
                 vocalPreset = preset
@@ -5495,7 +6711,9 @@ class MainActivity : Activity() {
         })
         views.add(hint(
             "Input meter shows while recording: aim for Good level, never TOO LOUD. " +
-                "Takes: every recording is kept; pick the best on the Playlist vocal row."
+                "Takes: every recording is kept on its track below — comp with " +
+                "Use This Take, or layer them all. Latency calibration nudges " +
+                "every vocal earlier if recordings land late."
         ))
         val saveVersionButton = btn("Save My Version", 18f) { saveMyVocalVersion() }
         views.add(row(adjustButton, saveVersionButton))
@@ -5583,13 +6801,14 @@ class MainActivity : Activity() {
         )
 
         val recordButton = btn(
-            if (recording) "Stop Recording" else "Record My Voice", 19f
+            if (recording) "■ Stop — Keep This Take"
+            else "● Record Just My Voice (no music)", 19f
         ) {
             if (recording) {
                 stopRecording(save = true)
                 refreshContent()
             } else {
-                requestRecording()
+                startVocalTake(overMusic = false, punchIn = false)
             }
         }
         styleButton(recordButton, DarkColors.RED_DARK, DarkColors.RED)
@@ -5610,8 +6829,8 @@ class MainActivity : Activity() {
             when {
                 recording -> "Recording your voice..."
                 lastVocalFile != null -> "Last recording: $lastVocalFile"
-                else -> "No vocal recorded yet. Press Play first if you want to sing " +
-                    "over the music, then tap Record My Voice."
+                else -> "No vocal recorded yet. Tap ● Record Vocal Over Music " +
+                    "at the top — count-in, music plays, you sing."
             },
             17f
         )
@@ -5676,29 +6895,41 @@ class MainActivity : Activity() {
         views.add(stretchRow(addToSongButton, barButton))
         views.add(
             hint(
-                "Tip: press Play (Song mode) and record while the song plays, " +
-                    "so your vocal lands in time. Then Add Vocal to Song."
+                "New takes land in the song by themselves on the chosen " +
+                    "track. Add Vocal to Song puts the last recording on " +
+                    "\"${selectedVocalTrack().name}\" at the chosen bar."
             )
         )
 
-        views.add(label("Vocals in this song", 18f, bold = true))
+        views.add(label("Takes in this song — comp and layer", 18f, bold = true))
         if (project.vocalClips.isEmpty()) {
-            views.add(hint("None yet. Record, then tap Add Vocal to Song."))
+            views.add(hint(
+                "None yet. Tap ● Record Vocal Over Music at the top."
+            ))
         }
         for ((clipIndex, clip) in project.vocalClips.withIndex()) {
+            val clipTrack = TrackMix.trackFor(project, clip)
             views.add(
                 label(
                     "${clipIndex + 1}. ${clip.fileName}\n" +
-                        "Starts at bar ${clip.startBar + 1} · ${Names.vocalPreset(clip.preset)}",
+                        "Track \"${clipTrack?.name ?: "Vocal"}\" · bar " +
+                        "${clip.startBar + 1} · " +
+                        Names.vocalPreset(clipTrack?.preset ?: clip.preset) +
+                        when {
+                            clip.mute -> " · MUTED (comped out)"
+                            clip.solo -> " · SOLO"
+                            else -> ""
+                        },
                     17f
                 )
             )
-            val clipPlay = btn("Play", 17f) {
-                // Sliders shape this clip; preview hears tweaks live.
+            val clipPlay = btn("▶ Play", 17f) {
+                // Preview this take; sliders shape its track live.
                 captureVoiceUndo()
                 lastVocalFile = clip.fileName
-                vocalPreset = clip.preset
-                vocalParams = clip.params.copy()
+                clipTrack?.let { selectVocalTrack(it, announce = false) }
+                vocalPreset = clipTrack?.preset ?: clip.preset
+                vocalParams = (clipTrack?.params ?: clip.params).copy()
                 playVocalWithChain(clip.fileName, { vocalPreset }, { vocalParams })
             }
             val clipMove = btn("Move ▾", 17f) {
@@ -5712,19 +6943,33 @@ class MainActivity : Activity() {
                     scheduleAutosave()
                 }
             }
-            val clipPreset = btn("Preset ▾", 17f) {
-                showVocalPresetChoice { preset, params, userName ->
-                    clip.preset = preset
-                    try {
-                        EngineBridge.setClipParams(clip, params.copy())
-                    } catch (e: Exception) {
-                        // ignore
+            val (takeMute, takeSolo) = muteSoloButtons(
+                { clip.mute }, { clip.mute = it },
+                { clip.solo }, { clip.solo = it },
+                "This take"
+            )
+            val useThisButton = btn("Use This Take", 16f) {
+                val muted = TrackMix.useThisTake(project, clip)
+                scheduleAutosave()
+                refreshContent()
+                setStatus(
+                    "Using this take on \"${clipTrack?.name ?: "Vocal"}\". " +
+                        "$muted other ${if (muted == 1) "take" else "takes"} " +
+                        "muted, kept safe. Layer All Takes brings them back."
+                )
+            }
+            val moveTrackButton = btn("Track ▾", 16f) {
+                val tracks = TrackMix.ensureTracks(project)
+                showChoice(
+                    "Move this take to which vocal track?",
+                    tracks.map { track ->
+                        (if (track.id == clip.trackId) "▶ " else "") + track.name
                     }
+                ) { index ->
+                    clip.trackId = tracks[index].id
                     scheduleAutosave()
                     refreshContent()
-                    setStatus(
-                        "Clip preset: ${userName ?: Names.vocalPreset(preset)}. Saved ✓"
-                    )
+                    setStatus("Take moved to \"${tracks[index].name}\".")
                 }
             }
             val clipDelete = btn("Delete", 17f) {
@@ -5739,10 +6984,20 @@ class MainActivity : Activity() {
                     setStatus("Vocal taken out of the song.")
                 }
             }
-            views.add(row(clipPlay, clipMove, clipPreset, clipDelete))
+            views.add(
+                weightedButtonRow(
+                    56, clipPlay to 1f, clipMove to 1f, moveTrackButton to 1f,
+                    clipDelete to 1f
+                )
+            )
+            views.add(
+                weightedButtonRow(
+                    56, useThisButton to 1.3f, takeMute to 1f, takeSolo to 1f
+                )
+            )
             views.add(
                 sliderRow(
-                    "Vocal volume",
+                    "Take volume",
                     (clip.volume * 100).roundToInt(),
                     { "$it%" }
                 ) { clip.volume = it / 100f }
@@ -5758,19 +7013,26 @@ class MainActivity : Activity() {
             setStatus("Record your voice first, then add it to the song.")
             return
         }
+        val track = selectedVocalTrack()
         val existing = project.vocalClips.firstOrNull { it.fileName == fileName }
         if (existing != null) {
             existing.startBar = vocalStartBar
-            existing.preset = vocalPreset
+            existing.trackId = track.id
+            existing.mute = false
             setStatus(
-                "Vocal updated in the song: starts at bar ${vocalStartBar + 1}, " +
-                    "${Names.vocalPreset(vocalPreset)} preset."
+                "Vocal on \"${track.name}\" at bar ${vocalStartBar + 1}. " +
+                    "Play Both to hear it in place."
             )
         } else {
-            project.vocalClips.add(VocalClip(fileName, vocalStartBar, vocalPreset, 0.9f))
+            project.vocalClips.add(
+                VocalClip(
+                    fileName, vocalStartBar, track.preset, 0.9f,
+                    track.params.copy(), trackId = track.id
+                )
+            )
             setStatus(
-                "Vocal added to the song at bar ${vocalStartBar + 1} with the " +
-                    "${Names.vocalPreset(vocalPreset)} preset. Play the Song to hear it in place."
+                "Vocal added to \"${track.name}\" at bar ${vocalStartBar + 1}. " +
+                    "Play Both to hear it in place."
             )
         }
         applyVocalTweaksToClip()
@@ -5823,12 +7085,19 @@ class MainActivity : Activity() {
      * the song as well as in preview. Original recording untouched.
      */
     private fun applyVocalTweaksToClip() {
-        val clip = currentVocalClip() ?: return
-        clip.preset = vocalPreset
-        try {
-            EngineBridge.setClipParams(clip, vocalParams.copy())
-        } catch (e: Exception) {
-            // ignore
+        // Sliders shape the chosen vocal track's own effects; a take
+        // on that track stays in sync so preview and song agree.
+        val track = selectedVocalTrack()
+        track.preset = vocalPreset
+        track.params = vocalParams.copy()
+        val clip = currentVocalClip()
+        if (clip != null && clip.trackId == track.id) {
+            clip.preset = vocalPreset
+            try {
+                EngineBridge.setClipParams(clip, vocalParams.copy())
+            } catch (e: Exception) {
+                // ignore
+            }
         }
         scheduleAutosave()
     }
@@ -6024,6 +7293,20 @@ class MainActivity : Activity() {
                 dialog.dismiss()
                 pickImportFile(ImportPurpose.VOCAL_AUDIO)
             })
+            if (myVocalFiles().isNotEmpty()) {
+                controls.addView(
+                    btn("Load ALL Into Song — Play Together", 18f) {
+                        dialog.dismiss()
+                        loadAllMyVocalsIntoSong()
+                    }
+                )
+                controls.addView(hint(
+                    "Load All puts every saved vocal in the song at bar " +
+                        "${vocalStartBar + 1}, each on its own named track, " +
+                        "so they all play at the same time and each can be " +
+                        "muted, soloed, nudged and shaped separately."
+                ))
+            }
             val files = myVocalFiles()
             if (files.isEmpty()) {
                 controls.addView(hint("No vocals saved yet. Record one first."))
@@ -6119,16 +7402,24 @@ class MainActivity : Activity() {
             vocalPreset = saved.first
             vocalParams = saved.second
         }
+        val track = selectedVocalTrack()
         val existing = project.vocalClips.firstOrNull { it.fileName == fileName }
         if (existing != null) {
             existing.startBar = vocalStartBar
+            existing.trackId = track.id
+            existing.mute = false
             existing.preset = vocalPreset
             existing.params = vocalParams.copy()
         } else {
             project.vocalClips.add(
-                VocalClip(fileName, vocalStartBar, vocalPreset, 0.9f, vocalParams.copy())
+                VocalClip(
+                    fileName, vocalStartBar, vocalPreset, 0.9f,
+                    vocalParams.copy(), trackId = track.id
+                )
             )
         }
+        track.preset = vocalPreset
+        track.params = vocalParams.copy()
         refreshPlayerMedia()
         scheduleAutosave()
         showTab(Tab.VOCAL)
@@ -6136,6 +7427,53 @@ class MainActivity : Activity() {
             "\"${fileName.removeSuffix(".wav")}\" is in the song at bar " +
                 "${vocalStartBar + 1} with its saved adjustments. " +
                 "Tweak the sliders while it plays to change it live."
+        )
+    }
+
+    /** Every saved vocal into the song at once, each its own track. */
+    private fun loadAllMyVocalsIntoSong() {
+        val files = myVocalFiles()
+        if (files.isEmpty()) {
+            setStatus("No vocals saved yet. Record one first.")
+            return
+        }
+        loadVocalCache()
+        var added = 0
+        for (file in files) {
+            val saved = loadVocalSidecar(file.name)
+            val preset = saved?.first ?: vocalPreset
+            val params = saved?.second ?: vocalParams.copy()
+            val track = TrackMix.addTrack(
+                project, file.name.removeSuffix(".wav")
+            )
+            track.preset = preset
+            track.params = params.copy()
+            val existing = project.vocalClips.firstOrNull {
+                it.fileName == file.name
+            }
+            if (existing != null) {
+                existing.startBar = vocalStartBar
+                existing.trackId = track.id
+                existing.mute = false
+                existing.solo = false
+            } else {
+                project.vocalClips.add(
+                    VocalClip(
+                        file.name, vocalStartBar, preset, 0.9f,
+                        params.copy(), trackId = track.id
+                    )
+                )
+            }
+            added++
+        }
+        refreshPlayerMedia()
+        scheduleAutosave()
+        showTab(Tab.VOCAL)
+        playMusicVocals(true, true, vocalStartBar)
+        setStatus(
+            "$added vocals loaded, each on its own track at bar " +
+                "${vocalStartBar + 1}, all playing together with the music. " +
+                "Mute/Solo/nudge each track separately."
         )
     }
 
@@ -6546,12 +7884,37 @@ class MainActivity : Activity() {
             file.writeBytes(EngineBridge.writeWav(samples, 1))
             vocalAudio[fileName] = samples
             lastVocalFile = fileName
-            player.refreshVocals(vocalAudio)
             val seconds = total / AudioPlayer.SAMPLE_RATE
-            setStatus(
-                "Vocal saved ($seconds seconds). Tap Play Vocal With Effect to hear it, " +
-                    "or Add Vocal to Song."
-            )
+            if (autoAddVocalTake) {
+                // New take lands in the song by itself, on its track.
+                autoAddVocalTake = false
+                val track = project.vocalTracks.firstOrNull {
+                    it.id == pendingVocalTrackId
+                } ?: selectedVocalTrack()
+                val startBar = pendingVocalStartBar ?: vocalStartBar
+                project.vocalClips.add(
+                    VocalClip(
+                        fileName, startBar, track.preset, 0.9f,
+                        track.params.copy(), trackId = track.id
+                    )
+                )
+                pendingVocalTrackId = null
+                pendingVocalStartBar = null
+                player.refreshVocals(vocalAudio)
+                scheduleAutosave()
+                if (currentTab == Tab.VOCAL) refreshContent()
+                setStatus(
+                    "Take kept ($seconds seconds) on \"${track.name}\" at " +
+                        "bar ${startBar + 1}. Adjust it with the sliders, " +
+                        "record another take over it, or find it in My Vocals."
+                )
+            } else {
+                player.refreshVocals(vocalAudio)
+                setStatus(
+                    "Vocal saved ($seconds seconds). Tap Play Vocal With " +
+                        "Effect to hear it, or Add Vocal to Song."
+                )
+            }
         } catch (e: Exception) {
             setStatus("The vocal could not be saved: ${e.message}")
         }
@@ -6979,6 +8342,20 @@ class MainActivity : Activity() {
         )
         views.add(hint("Master volume is the loudness of the whole song."))
         views.add(hint(cpuHintText()))
+        views.add(label("Separate tracks — music and vocals", 18f, bold = true))
+        views.addAll(musicVocalMixViews(vocalStartBar))
+        views.add(
+            weightedButtonRow(
+                56,
+                btn("Export Mix (WAV)", 17f) { exportWav() } to 1f,
+                btn("Export Stems ZIP", 17f) { exportStems() } to 1f,
+                btn("Sync / Align All", 17f) {
+                    TrackMix.alignAll(project)
+                    scheduleAutosave(); refreshContent()
+                    setStatus("Synced: music and vocal tracks aligned to the bar.")
+                } to 1f
+            )
+        )
         views.add(btn("Mastering + loudness check ▾", 17f) { showMasteringDialog() })
         for (busName in listOf("Drums", "Bass", "Music", "Vocals")) {
             val level = project.busLevels[busName] ?: 1f
@@ -7177,7 +8554,7 @@ class MainActivity : Activity() {
         views.add(newEmptyButton)
 
         views.add(label("Export — play anywhere", 19f, bold = true))
-        val exportWavButton = btn("Export WAV", 18f) { exportWav() }
+        val exportWavButton = btn("Export Mix — Whole Song WAV", 18f) { exportWav() }
         views.add(exportWavButton)
         views.add(hint("WAV: best quality, big file. Plays everywhere."))
         val exportM4aButton = btn("Export M4A", 18f) { exportM4a() }
@@ -7225,12 +8602,13 @@ class MainActivity : Activity() {
         ) { exportMidiPattern() }
         views.add(exportMidiPatternButton)
         views.add(hint("MIDI pattern: just the current pattern's notes."))
-        val exportStemsButton = btn("Export Stems (ZIP of WAVs)", 18f) { exportStems() }
+        val exportStemsButton = btn("Export Stems — Music + Each Vocal Track (ZIP)", 18f) { exportStems() }
         views.add(exportStemsButton)
         views.add(
             hint(
-                "Stems: one WAV file per track (kick, bass, vocals and so on), " +
-                    "zipped together, for mixing in other music makers."
+                "Stems: Music together, each named vocal track, vocals " +
+                    "all together, and one WAV per music row — zipped, all " +
+                    "starting at the same time so they line up anywhere."
             )
         )
         val exportProjectButton = btn("Export Project File (ZIP, with audio)", 18f) {
@@ -7908,7 +9286,10 @@ class MainActivity : Activity() {
         val existing = project.vocalClips.firstOrNull { it.fileName == fileName }
         if (existing == null) {
             project.vocalClips.add(
-                VocalClip(fileName, vocalStartBar, vocalPreset, 0.9f, vocalParams.copy())
+                VocalClip(
+                    fileName, vocalStartBar, vocalPreset, 0.9f,
+                    vocalParams.copy(), trackId = selectedVocalTrack().id
+                )
             )
         }
         refreshPlayerMedia()
@@ -8652,7 +10033,7 @@ class MainActivity : Activity() {
     // Beatbox it: mouth beat -> sequencer blocks, layered takes, undo.
     // =====================================================================
 
-    private fun showBeatboxDialog() {
+    private fun showBeatboxDialog(overSong: Boolean = false) {
         val dialog = Dialog(this)
         val column = LinearLayout(this)
         column.orientation = LinearLayout.VERTICAL
@@ -8793,9 +10174,12 @@ class MainActivity : Activity() {
             scroll,
             LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f)
         )
-        val recordButton = btn("Record My Beatbox", 20f) {
+        val recordButton = btn(
+            if (overSong) "● Beatbox Over Vocals + Music" else "Record My Beatbox",
+            20f
+        ) {
             dialog.dismiss()
-            requestMicThen { recordBeatbox() }
+            requestMicThen({ recordBeatbox(overSong) }, "your beatboxing")
         }
         styleButton(recordButton, DarkColors.RED_DARK, DarkColors.RED)
         column.addView(
@@ -8817,7 +10201,7 @@ class MainActivity : Activity() {
         dialog.show()
     }
 
-    private fun requestMicThen(action: () -> Unit) {
+    private fun requestMicThen(action: () -> Unit, what: String = "your beatboxing") {
         val granted = checkSelfPermission(Manifest.permission.RECORD_AUDIO) ==
             PackageManager.PERMISSION_GRANTED
         if (granted) {
@@ -8833,7 +10217,7 @@ class MainActivity : Activity() {
         column.addView(label("Using the microphone", 20f, bold = true))
         column.addView(
             label(
-                "DarkToneDAW Lite needs the microphone to hear your beatboxing. " +
+                "DarkToneDAW Lite needs the microphone to hear $what. " +
                     "The recording stays on this phone. Nothing is sent anywhere.\n\n" +
                     "Use headphones so the music and clicks do not leak in.\n\n" +
                     "Next, Android will ask if the app may use the microphone. Tap Allow.",
@@ -8869,8 +10253,12 @@ class MainActivity : Activity() {
         dialog.show()
     }
 
-    /** Count-in clicks (4 beats), then record exactly the chosen bars. */
-    private fun recordBeatbox() {
+    /**
+     * Count-in clicks (4 beats), then record exactly the chosen bars.
+     * With [overSong], vocals + music start playing the moment
+     * recording starts, so the beatbox lands over the vocal in time.
+     */
+    private fun recordBeatbox(overSong: Boolean = false) {
         if (beatboxRecording) return
         val bars = beatboxBars
         val bpm = project.bpm
@@ -8886,8 +10274,24 @@ class MainActivity : Activity() {
                 if (beatboxMetronome) {
                     playClicks(4, bpm, accentFirst = true)
                 }
+                if (overSong) {
+                    project.musicMute = false
+                    project.vocalMute = false
+                    project.musicSolo = false
+                    project.vocalSolo = false
+                    modeSong = true
+                    player.playFromBar(vocalStartBar, project.stepsPerBar)
+                    handler.post { updateTransport(); scheduleAutosave() }
+                }
                 handler.post {
-                    setStatus("Beatbox now! Recording $bars bar(s)...")
+                    setStatus(
+                        if (overSong) {
+                            "Beatbox now! Vocals + music playing, recording " +
+                                "$bars bar(s) over them..."
+                        } else {
+                            "Beatbox now! Recording $bars bar(s)..."
+                        }
+                    )
                 }
                 val mono = recordMonoSeconds(recordSeconds, metronome = beatboxMetronome, bpm = bpm)
                 handler.post {

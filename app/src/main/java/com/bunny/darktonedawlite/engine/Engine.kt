@@ -38,9 +38,11 @@ private class ScheduledNote(
 private class VocalPlayback(
     val clip: VocalClip,
     val raw: FloatArray,         // mono original recording, untouched
-    var posSamples: Int
+    var posSamples: Int,
+    /** The named vocal track this take sits on (own vol/pan/effects). */
+    val track: VocalTrack? = null
 ) {
-    val processor = LiveVocalProcessor(clip.preset).apply {
+    val processor = LiveVocalProcessor(track?.preset ?: clip.preset).apply {
         rawPeak = raw.maxOfOrNull { abs(it) } ?: 0f
     }
 }
@@ -86,6 +88,57 @@ class RenderSession(
     var includeAudioClips: Boolean = true
     /** Stem mode: skip master volume + master compressor (limiter stays). */
     var bypassMaster: Boolean = false
+    /**
+     * Music/Vocals track mute+solo (v2.2). Live playback and the full
+     * song render respect it (what you hear is what you export);
+     * stem renders turn it off so each stem always contains its part.
+     * Live keys are never silenced by it — playing is playing.
+     */
+    var respectTrackMix: Boolean = true
+    /** Stem rendering: only this vocal track sounds (null = all). */
+    var onlyVocalTrackId: Int? = null
+    private val stretchedVocalCache = HashMap<String, FloatArray>()
+
+    /**
+     * A take's audio at its track speed, pitch kept by granular
+     * stretch (cached). Speed 110% = 10% shorter, same pitch; far
+     * from 100% can sound grainy — the UI says so plainly.
+     */
+    private fun vocalAudioFor(clip: VocalClip, track: VocalTrack?): FloatArray? {
+        val raw = vocalAudio[clip.fileName] ?: return null
+        val speed = (track?.speed ?: 1.0).coerceIn(0.5, 1.5)
+        if (kotlin.math.abs(speed - 1.0) < 0.001) return raw
+        val key = clip.fileName + "|" + speed + "|" +
+            System.identityHashCode(raw) + "|" + raw.size
+        return stretchedVocalCache.getOrPut(key) {
+            StudioTools.timeStretch(raw, 1.0 / speed)
+        }
+    }
+
+    private fun clipStartStep(clip: VocalClip, track: VocalTrack?): Double =
+        clip.startBar * project.stepsPerBar.coerceIn(4, 32).toDouble() +
+            TrackMix.offsetSteps(
+                (track?.offsetMs ?: 0.0) - project.vocalLatencyMs, project.bpm
+            )
+
+    private fun musicAudible(): Boolean =
+        !respectTrackMix || TrackMix.audible(project).music
+
+    private fun vocalsAudible(): Boolean =
+        !respectTrackMix || TrackMix.audible(project).vocals
+
+    private fun clipAudible(clip: VocalClip): Boolean {
+        if (onlyVocalTrackId != null) {
+            // One track's stem: comp choices (take mute/solo) still
+            // count, master/track mute does not silence the stem.
+            if (clip.trackId != onlyVocalTrackId || clip.mute) return false
+            val anySolo = project.vocalClips.any {
+                it.trackId == clip.trackId && it.solo
+            }
+            return !anySolo || clip.solo
+        }
+        return !respectTrackMix || TrackMix.clipAudible(project, clip)
+    }
 
     var vocalAudio: Map<String, FloatArray> = vocalAudio
 
@@ -147,20 +200,26 @@ class RenderSession(
         clipPlaybacks.clear()
         duckEnv = 0f
         // If seeking into the middle of a vocal clip, start it mid-clip.
-        if (mode == PlayMode.SONG && includeVocalClips) {
+        if (mode == PlayMode.SONG && includeVocalClips && vocalsAudible()) {
             for (clip in project.vocalClips) {
-                val clipStart = clip.startBar * project.stepsPerBar.coerceIn(4, 32).toDouble()
-                val raw = vocalAudio[clip.fileName] ?: continue
+                if (!clipAudible(clip)) continue
+                val track = TrackMix.trackFor(project, clip)
+                val clipStart = clipStartStep(clip, track)
+                val raw = vocalAudioFor(clip, track) ?: continue
                 val offsetSteps = playheadStep - clipStart
                 if (offsetSteps > 0) {
                     val offsetSamples = (offsetSteps * samplesPerStep()).roundToInt()
                     if (offsetSamples < raw.size + SAMPLE_RATE * 2) {
-                        vocalPlaybacks.add(VocalPlayback(clip, raw, offsetSamples))
+                        vocalPlaybacks.add(
+                            VocalPlayback(clip, raw, offsetSamples, track)
+                        )
                     }
                 }
             }
-            if (includeAudioClips) for (clip in project.audioClips) {
-                val clipStart = clip.startBar * project.stepsPerBar.coerceIn(4, 32) + clip.startStepOffset
+            if (includeAudioClips && musicAudible()) for (clip in project.audioClips) {
+                val clipStart = clip.startBar * project.stepsPerBar.coerceIn(4, 32) +
+                    clip.startStepOffset +
+                    TrackMix.offsetSteps(project.musicOffsetMs, project.bpm)
                 val audio = processedClip(clip) ?: continue
                 val offsetSteps = playheadStep - clipStart
                 if (offsetSteps > 0) {
@@ -311,9 +370,10 @@ class RenderSession(
                     collectPatternNotes(pattern, blockStart, startStep, endStep, sps)
                 }
                 // Imported audio clip starts.
-                if (includeAudioClips) for (clip in project.audioClips) {
+                if (includeAudioClips && musicAudible()) for (clip in project.audioClips) {
                     val clipStep = cycleStart + clip.startBar * project.stepsPerBar.coerceIn(4, 32) +
-                        clip.startStepOffset
+                        clip.startStepOffset +
+                        TrackMix.offsetSteps(project.musicOffsetMs, project.bpm)
                     if (clipStep >= startStep && clipStep < endStep) {
                         val audio = processedClip(clip) ?: continue
                         val offset = ((clipStep - startStep) * sps).roundToInt()
@@ -321,12 +381,16 @@ class RenderSession(
                     }
                 }
                 // Vocal clip starts.
-                if (includeVocalClips) for (clip in project.vocalClips) {
-                    val clipStep = cycleStart + clip.startBar * project.stepsPerBar.coerceIn(4, 32)
+                if (includeVocalClips && vocalsAudible()) for (clip in project.vocalClips) {
+                    if (!clipAudible(clip)) continue
+                    val track = TrackMix.trackFor(project, clip)
+                    val clipStep = cycleStart + clipStartStep(clip, track)
                     if (clipStep >= startStep && clipStep < endStep) {
-                        val raw = vocalAudio[clip.fileName] ?: continue
+                        val raw = vocalAudioFor(clip, track) ?: continue
                         val offset = ((clipStep - startStep) * sps).roundToInt()
-                        vocalPlaybacks.add(VocalPlayback(clip, raw, -offset))
+                        vocalPlaybacks.add(
+                            VocalPlayback(clip, raw, -offset, track)
+                        )
                     }
                 }
                 if (!loopSong) break
@@ -341,6 +405,7 @@ class RenderSession(
         startStep: Double, endStep: Double, sps: Double
     ) {
         if (muteInstruments) return
+        if (!musicAudible()) return
         val anySolo = pattern.channels.any { it.solo }
         for ((channelIndex, channel) in pattern.channels.withIndex()) {
             // In a bass stem the kick still drives the sidechain duck,
@@ -361,7 +426,8 @@ class RenderSession(
                     val layer = project.beatboxLayers.firstOrNull { it.id == note.layerId }
                     if (layer != null && (layer.mute || (anyLayerSolo && !layer.solo))) continue
                 }
-                var effectiveStart = note.startStep
+                var effectiveStart = note.startStep +
+                    TrackMix.offsetSteps(project.musicOffsetMs, project.bpm)
                 val wholeStep = kotlin.math.floor(note.startStep).toInt()
                 if (wholeStep % 2 == 1) effectiveStart += project.swing.coerceIn(0f, 0.6f)
                 if (project.humanize > 0.001f) {
@@ -486,8 +552,18 @@ class RenderSession(
             val vIter = vocalPlaybacks.iterator()
             while (vIter.hasNext()) {
                 val vp = vIter.next()
-                val params = vp.clip.params
-                vp.processor.setPreset(vp.clip.preset)
+                if (!clipAudible(vp.clip)) {
+                    // Muted/soloed away mid-play: keep time, stay silent,
+                    // so unmuting lands back in place.
+                    vp.posSamples += numSamples
+                    if (vp.posSamples >= vp.raw.size +
+                        vp.processor.tailSamples(vp.track?.params ?: vp.clip.params)
+                    ) vIter.remove()
+                    continue
+                }
+                // The track's own effects shape every take on it.
+                val params = vp.track?.params ?: vp.clip.params
+                vp.processor.setPreset(vp.track?.preset ?: vp.clip.preset)
                 val raw = vp.raw
                 for (i in 0 until numSamples) {
                     val pos = vp.posSamples + i
@@ -498,9 +574,14 @@ class RenderSession(
                 vp.processor.processBlock(
                     vocalInBuf, 0, numSamples, params, project.bpm, vocalOutBuf, 0
                 )
-                val volume = vp.clip.volume
-                for (i in 0 until numSamples * 2) {
-                    mixBuf[i] += vocalOutBuf[i] * volume
+                val volume = vp.clip.volume * (vp.track?.volume ?: 1f)
+                val panTmp = FloatArray(2)
+                Dsp.panGains((vp.track?.pan ?: 0f).coerceIn(-1f, 1f), panTmp)
+                val gainL = volume * panTmp[0] * 1.4142f
+                val gainR = volume * panTmp[1] * 1.4142f
+                for (i in 0 until numSamples) {
+                    mixBuf[i * 2] += vocalOutBuf[i * 2] * gainL
+                    mixBuf[i * 2 + 1] += vocalOutBuf[i * 2 + 1] * gainR
                 }
                 vp.posSamples += numSamples
                 if (vp.posSamples >= raw.size + vp.processor.tailSamples(params)) {
@@ -513,6 +594,11 @@ class RenderSession(
         val cIter = clipPlaybacks.iterator()
         while (cIter.hasNext()) {
             val cp = cIter.next()
+            if (!musicAudible()) {
+                cp.posSamples += numSamples
+                if (cp.posSamples >= cp.audio.size / 2) cIter.remove()
+                continue
+            }
             val clip = cp.clip
             val totalSamples = cp.audio.size / 2
             val panTmp = FloatArray(2)
@@ -615,6 +701,7 @@ object Engine {
         session.loopSong = false
         session.soloChannel = channel
         session.includeVocalClips = false
+        session.respectTrackMix = false
         session.includeAudioClips = false
         session.bypassMaster = true
         session.seekStep(0.0)
@@ -636,6 +723,7 @@ object Engine {
         session.loopSong = false
         session.soloChannelIndex = channelIndex
         session.includeVocalClips = false
+        session.respectTrackMix = false
         session.includeAudioClips = false
         session.bypassMaster = true
         session.seekStep(0.0)
@@ -655,7 +743,50 @@ object Engine {
         session.loopSong = false
         session.muteInstruments = true
         session.includeVocalClips = true
+        session.respectTrackMix = false
         session.includeAudioClips = false
+        session.bypassMaster = true
+        session.seekStep(0.0)
+        val songSamples = (project.songLengthBars() * project.stepsPerBar.coerceIn(4, 32) * session.samplesPerStep()).roundToInt()
+        return renderSession(session, songSamples + SAMPLE_RATE * 2)
+    }
+
+    /** All the music together (patterns + loaded audio), no vocals. */
+    fun renderMusicStem(
+        project: Project,
+        vocalAudio: Map<String, FloatArray> = emptyMap(),
+        clipAudio: Map<String, FloatArray> = emptyMap(),
+        sampleAudio: Map<String, FloatArray> = emptyMap(),
+        bundledSamples: Map<InstrumentId, Pair<FloatArray, Int>> = emptyMap()
+    ): FloatArray {
+        val session = RenderSession(project, vocalAudio, clipAudio, sampleAudio)
+        session.bundledSamples = bundledSamples
+        session.mode = PlayMode.SONG
+        session.loopSong = false
+        session.includeVocalClips = false
+        session.respectTrackMix = false
+        session.bypassMaster = true
+        session.seekStep(0.0)
+        val songSamples = (project.songLengthBars() * project.stepsPerBar.coerceIn(4, 32) * session.samplesPerStep()).roundToInt()
+        return renderSession(session, songSamples + SAMPLE_RATE * 2)
+    }
+
+    /** One named vocal track alone, with its volume/pan/effects/timing. */
+    fun renderVocalTrackStem(
+        project: Project,
+        trackId: Int,
+        vocalAudio: Map<String, FloatArray> = emptyMap(),
+        clipAudio: Map<String, FloatArray> = emptyMap(),
+        sampleAudio: Map<String, FloatArray> = emptyMap()
+    ): FloatArray {
+        val session = RenderSession(project, vocalAudio, clipAudio, sampleAudio)
+        session.mode = PlayMode.SONG
+        session.loopSong = false
+        session.muteInstruments = true
+        session.includeVocalClips = true
+        session.includeAudioClips = false
+        session.onlyVocalTrackId = trackId
+        session.respectTrackMix = false
         session.bypassMaster = true
         session.seekStep(0.0)
         val songSamples = (project.songLengthBars() * project.stepsPerBar.coerceIn(4, 32) * session.samplesPerStep()).roundToInt()
@@ -674,6 +805,7 @@ object Engine {
         session.loopSong = false
         session.muteInstruments = true
         session.includeVocalClips = false
+        session.respectTrackMix = false
         session.includeAudioClips = true
         session.bypassMaster = true
         session.seekStep(0.0)
@@ -691,6 +823,7 @@ object Engine {
         val session = RenderSession(project, vocalAudio, clipAudio, sampleAudio)
         session.mode = PlayMode.PATTERN
         session.patternIndex = patternIndex
+        session.respectTrackMix = false
         session.seekStep(0.0)
         val total = (bars * STEPS_PER_BAR * session.samplesPerStep()).roundToInt()
         return renderSession(session, total)

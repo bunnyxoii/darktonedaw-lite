@@ -695,8 +695,42 @@ class VocalClip(
     @Volatile var preset: VocalPreset,
     @Volatile var volume: Float = 0.9f,
     /** The user's own macro tweaks for this clip; starts at the preset defaults. */
-    @Volatile var params: VocalParams = VocalChain.paramsFor(preset)
+    @Volatile var params: VocalParams = VocalChain.paramsFor(preset),
+    /** Which named vocal track this take belongs to (see VocalTrack). */
+    @Volatile var trackId: Int = 1,
+    /** Comping: muted takes stay saved but silent. */
+    @Volatile var mute: Boolean = false,
+    /** Comping: soloed takes are the only ones heard on their track. */
+    @Volatile var solo: Boolean = false
 )
+
+/**
+ * One named vocal track layered over the music (v2.2). Own volume,
+ * pan, effects (preset + params) and Mute/Solo; takes (VocalClips)
+ * belong to a track and layer/comp inside it. Several tracks overlay:
+ * harmonies, doubles, ad-libs — each shaped separately, each recorded
+ * while the music and the other tracks keep playing.
+ */
+class VocalTrack(
+    var id: Int,
+    var name: String,
+    @Volatile var volume: Float = 0.9f,
+    @Volatile var pan: Float = 0f,            // -1 left .. +1 right
+    @Volatile var mute: Boolean = false,
+    @Volatile var solo: Boolean = false,
+    @Volatile var preset: VocalPreset = VocalPreset.CLASSIC_HELLEKTRO,
+    @Volatile var params: VocalParams = VocalChain.paramsFor(preset),
+    /** Timing nudge for every take on this track, milliseconds.
+     *  Positive = later, negative = earlier. 0 = on the bar. */
+    @Volatile var offsetMs: Double = 0.0,
+    /** Speed as a fraction: 1.0 = 100%, 1.1 = 110% faster.
+     *  Pitch is kept (granular stretch); far from 100% can sound grainy. */
+    @Volatile var speed: Double = 1.0
+) {
+    fun copy(): VocalTrack = VocalTrack(
+        id, name, volume, pan, mute, solo, preset, params.copy(), offsetMs, speed
+    )
+}
 
 class VocalParams(
     var cluster: Float = 0.85f,   // pitch-cluster voice level
@@ -889,7 +923,18 @@ class Project(
     /** Vocal latency compensation in milliseconds (calibration). */
     var vocalLatencyMs: Double = 0.0,
     /** Bus/group fader levels by bus name. */
-    val busLevels: MutableMap<String, Float> = mutableMapOf()
+    val busLevels: MutableMap<String, Float> = mutableMapOf(),
+    /** Named vocal tracks layered over the music (at least one). */
+    val vocalTracks: MutableList<VocalTrack> = mutableListOf(),
+    // Music side vs Vocals side, separate Mute/Solo (v2.2). Volatile:
+    // the audio thread reads them every block.
+    @Volatile var musicMute: Boolean = false,
+    @Volatile var musicSolo: Boolean = false,
+    @Volatile var vocalMute: Boolean = false,
+    @Volatile var vocalSolo: Boolean = false,
+    /** Music timing nudge in milliseconds (positive = music later).
+     *  Music speed is the tempo (BPM) itself. */
+    @Volatile var musicOffsetMs: Double = 0.0
 ) {
     fun songLengthBars(): Int {
         var end = 0

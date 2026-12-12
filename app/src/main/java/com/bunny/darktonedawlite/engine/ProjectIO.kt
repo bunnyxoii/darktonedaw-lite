@@ -8,6 +8,9 @@ package com.bunny.darktonedawlite.engine
 object ProjectIO {
 
     fun save(project: Project): String {
+        // A saved song always carries its named vocal track(s), so
+        // save -> load -> save reproduces the identical file.
+        TrackMix.ensureTracks(project)
         val sb = StringBuilder()
         sb.append("{\n")
         sb.append("  \"format\": \"darktonedaw-project\", \"version\": 3,\n")
@@ -21,6 +24,11 @@ object ProjectIO {
             .append(", \"exportFadeOut\": ").append(project.exportFadeOut)
             .append(", \"stepsPerBar\": ").append(project.stepsPerBar)
             .append(", \"vocalLatencyMs\": ").append(project.vocalLatencyMs)
+            .append(", \"musicMute\": ").append(project.musicMute)
+            .append(", \"musicSolo\": ").append(project.musicSolo)
+            .append(", \"vocalMute\": ").append(project.vocalMute)
+            .append(", \"vocalSolo\": ").append(project.vocalSolo)
+            .append(", \"musicOffsetMs\": ").append(project.musicOffsetMs)
             .append(",\n")
         sb.append("  \"sections\": [")
         for ((si, sec) in project.sections.withIndex()) {
@@ -105,6 +113,20 @@ object ProjectIO {
             sb.append("{\"pattern\": ").append(b.patternIndex)
                 .append(", \"bar\": ").append(b.startBar).append("}")
         }
+        sb.append("],\n  \"vocalTracks\": [")
+        for ((ti, t) in project.vocalTracks.withIndex()) {
+            if (ti > 0) sb.append(", ")
+            sb.append("{\"id\": ").append(t.id)
+                .append(", \"name\": ").append(jsonString(t.name))
+                .append(", \"volume\": ").append(t.volume)
+                .append(", \"pan\": ").append(t.pan)
+                .append(", \"mute\": ").append(t.mute)
+                .append(", \"solo\": ").append(t.solo)
+                .append(", \"preset\": ").append(jsonString(t.preset.name))
+                .append(", \"offsetMs\": ").append(t.offsetMs)
+                .append(", \"speed\": ").append(t.speed)
+                .append(", \"params\": ").append(paramsJson(t.params)).append("}")
+        }
         sb.append("],\n  \"vocalClips\": [")
         for ((vi, v) in project.vocalClips.withIndex()) {
             if (vi > 0) sb.append(", ")
@@ -112,6 +134,9 @@ object ProjectIO {
                 .append(", \"bar\": ").append(v.startBar)
                 .append(", \"preset\": ").append(jsonString(v.preset.name))
                 .append(", \"volume\": ").append(v.volume)
+                .append(", \"track\": ").append(v.trackId)
+                .append(", \"mute\": ").append(v.mute)
+                .append(", \"solo\": ").append(v.solo)
                 .append(", \"params\": ").append(paramsJson(v.params)).append("}")
         }
         sb.append("],\n  \"userVocalPresets\": [")
@@ -299,7 +324,12 @@ object ProjectIO {
             exportNormalize = root.bool("exportNormalize", true),
             exportFadeOut = root.bool("exportFadeOut", false),
             stepsPerBar = root.dbl("stepsPerBar", 16.0).toInt().coerceIn(4, 32),
-            vocalLatencyMs = root.dbl("vocalLatencyMs", 0.0)
+            vocalLatencyMs = root.dbl("vocalLatencyMs", 0.0),
+            musicMute = root.bool("musicMute", false),
+            musicSolo = root.bool("musicSolo", false),
+            vocalMute = root.bool("vocalMute", false),
+            vocalSolo = root.bool("vocalSolo", false),
+            musicOffsetMs = root.dbl("musicOffsetMs", 0.0).coerceIn(-4000.0, 4000.0)
         )
         for (sAny in root.list("sections")) {
             val sec = sAny as? Map<*, *> ?: continue
@@ -411,6 +441,30 @@ object ProjectIO {
                 Block(b.dbl("pattern", 0.0).toInt(), b.dbl("bar", 0.0).toInt())
             )
         }
+        for (tAny in root.list("vocalTracks")) {
+            val t = tAny as? Map<*, *> ?: continue
+            val preset = try {
+                VocalPreset.valueOf(t.str("preset", "CLASSIC_HELLEKTRO"))
+            } catch (e: IllegalArgumentException) {
+                VocalPreset.CLASSIC_HELLEKTRO
+            }
+            project.vocalTracks.add(
+                VocalTrack(
+                    id = t.dbl("id", 1.0).toInt(),
+                    name = t.str("name", "Vocal"),
+                    volume = t.dbl("volume", 0.9).toFloat().coerceIn(0f, 1.5f),
+                    pan = t.dbl("pan", 0.0).toFloat().coerceIn(-1f, 1f),
+                    mute = t.bool("mute", false),
+                    solo = t.bool("solo", false),
+                    preset = preset,
+                    params = paramsFrom(
+                        t["params"] as? Map<*, *>, VocalChain.paramsFor(preset)
+                    ),
+                    offsetMs = t.dbl("offsetMs", 0.0).coerceIn(-4000.0, 4000.0),
+                    speed = t.dbl("speed", 1.0).coerceIn(0.5, 1.5)
+                )
+            )
+        }
         for (vAny in root.list("vocalClips")) {
             val v = vAny as? Map<*, *> ?: continue
             val preset = try {
@@ -424,7 +478,10 @@ object ProjectIO {
                     startBar = v.dbl("bar", 0.0).toInt(),
                     preset = preset,
                     volume = v.dbl("volume", 0.9).toFloat(),
-                    params = paramsFrom(v["params"] as? Map<*, *>, VocalChain.paramsFor(preset))
+                    params = paramsFrom(v["params"] as? Map<*, *>, VocalChain.paramsFor(preset)),
+                    trackId = v.dbl("track", 1.0).toInt(),
+                    mute = v.bool("mute", false),
+                    solo = v.bool("solo", false)
                 )
             )
         }
@@ -510,6 +567,7 @@ object ProjectIO {
                 )
             )
         }
+        TrackMix.ensureTracks(project)
         return project
     }
 
