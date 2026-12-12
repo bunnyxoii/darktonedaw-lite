@@ -35,9 +35,67 @@ object VocalChain {
         // Harmonizer choir: +4/+7/+12 st copies low under the dry voice + big reverb.
         VocalPreset.CHOIR -> VocalParams(cluster = 0.80f, grit = 0.0f, metal = 0.0f, space = 0.80f, monster = 0.0f, words = 0.60f)
         VocalPreset.CLEAN -> VocalParams(cluster = 0.0f, grit = 0.05f, metal = 0.0f, space = 0.30f, monster = 0.0f, words = 0.25f)
+        // Research presets: macros exactly as specified (Cluster/Monster/
+        // Grit/Metal/Space/Words), rack fields from the chain recipes.
+        VocalPreset.HELLEKTRO_SCREAM -> VocalParams(
+            cluster = 0.70f, grit = 0.20f, metal = 0.10f, space = 0.45f,
+            monster = 0.40f, words = 0.50f, formantShift = -1.0,
+            distortionAmount = 0.15f, distortionType = DistortionType.TUBE,
+            deEss = 0.4f, gateAmount = 0.35f)
+        VocalPreset.AGGROTECH_TERROR -> VocalParams(
+            cluster = 0.85f, grit = 0.80f, metal = 0.55f, space = 0.50f,
+            monster = 0.75f, words = 0.35f, pitchShift = -2.0, formantShift = -3.0,
+            distortionAmount = 0.60f, distortionType = DistortionType.FUZZ,
+            flanger = 0.15f, vocoderAmount = 0.25f, deEss = 0.6f, gateAmount = 0.4f)
+        VocalPreset.DARK_ELECTRO_WHISPER -> VocalParams(
+            cluster = 0.50f, grit = 0.45f, metal = 0.05f, space = 0.70f,
+            monster = 0.55f, words = 0.40f, formantShift = -2.0,
+            distortionAmount = 0.45f, distortionType = DistortionType.TUBE,
+            whisperEnhance = 0.5f, deEss = 0.5f, gateAmount = 0.2f)
+        VocalPreset.INDUSTRIAL_SHOUT -> VocalParams(
+            cluster = 0.60f, grit = 0.55f, metal = 0.15f, space = 0.30f,
+            monster = 0.35f, words = 0.65f, formantShift = -1.0,
+            distortionAmount = 0.35f, distortionType = DistortionType.HARSH_CLIP,
+            gateAmount = 0.5f)
+        VocalPreset.CYBER_DEMON -> VocalParams(
+            cluster = 0.75f, grit = 0.70f, metal = 0.45f, space = 0.55f,
+            monster = 0.95f, words = 0.25f, pitchShift = -5.0, formantShift = -4.0,
+            distortionAmount = 0.55f, distortionType = DistortionType.FUZZ,
+            growlEnhance = 0.6f)
+        VocalPreset.TERROR_CLUSTER_WIDE -> VocalParams(
+            cluster = 1.0f, grit = 0.0f, metal = 0.50f, space = 0.45f,
+            monster = 0.45f, words = 0.45f, flanger = 0.45f, deEss = 0.4f)
+        VocalPreset.CLUB_STOMP_SHOUT -> VocalParams(
+            cluster = 0.70f, grit = 0.65f, metal = 0.25f, space = 0.35f,
+            monster = 0.60f, words = 0.50f, pitchShift = -2.0, formantShift = -2.0,
+            distortionAmount = 0.50f, distortionType = DistortionType.CRUNCH,
+            vocoderAmount = 0.20f)
+        VocalPreset.PIERCING_HIGH_SCREAM -> VocalParams(
+            cluster = 0.75f, grit = 0.40f, metal = 0.30f, space = 0.55f,
+            monster = 0.30f, words = 0.55f, pitchShift = 1.0, formantShift = -2.0,
+            distortionAmount = 0.30f, distortionType = DistortionType.TUBE,
+            toneEq = 0.35f, deEss = 0.7f)
+        VocalPreset.RAW_EXCESS_SCREAM -> VocalParams(
+            cluster = 0.80f, grit = 0.90f, metal = 0.65f, space = 0.45f,
+            monster = 0.80f, words = 0.30f, pitchShift = -3.0, formantShift = -3.0,
+            distortionAmount = 0.70f, distortionType = DistortionType.FUZZ,
+            flanger = 0.2f, deEss = 0.6f)
+        VocalPreset.ALIEN_ROBOT -> VocalParams(
+            cluster = 0.40f, grit = 0.35f, metal = 0.80f, space = 0.40f,
+            monster = 0.65f, words = 0.20f, pitchShift = -7.0, formantShift = -2.0,
+            correctionStrength = 0.9f, correctionSpeed = 0.95f,
+            vocoderAmount = 0.45f)
+        VocalPreset.EBM_COMMAND -> VocalParams(
+            cluster = 0.15f, grit = 0.25f, metal = 0.0f, space = 0.25f,
+            monster = 0.10f, words = 0.90f,
+            distortionAmount = 0.25f, distortionType = DistortionType.TUBE)
+        VocalPreset.GANG_CHANT -> VocalParams(
+            cluster = 0.55f, grit = 0.30f, metal = 0.10f, space = 0.75f,
+            monster = 0.50f, words = 0.40f, harmonizer = 0.7f,
+            distortionAmount = 0.25f, distortionType = DistortionType.CRUNCH)
     }
 
-    private class Config(
+    internal class Config(
         val hpHz: Double,
         val compRatio: Double,
         val compThresholdDb: Double,
@@ -58,7 +116,7 @@ object VocalChain {
         val harmony: Boolean = false   // CHOIR: +4/+7/+12 st copies instead of cluster
     )
 
-    private fun configFor(preset: VocalPreset): Config = when (preset) {
+    internal fun configFor(preset: VocalPreset): Config = when (preset) {
         VocalPreset.CLASSIC_HELLEKTRO -> Config(120.0, 8.0, -20.0, 1.0, 0.0, 0.0, 0f, 0.35f, 9500.0, 0.75, 0.34f, 0.82f, 0.30f)
         VocalPreset.MODERN_AGGROTECH -> Config(100.0, 10.0, -22.0, 1.0, 0.0, -7.0, 0.28f, 0.30f, 9000.0, 0.75, 0.36f, 0.80f, 0.25f)
         VocalPreset.DARK_WHISPER -> Config(110.0, 10.0, -24.0, 0.8, -2.0, 0.0, 0f, 0.30f, 8500.0, 0.75, 0.40f, 0.90f, 0.20f)
@@ -75,6 +133,24 @@ object VocalChain {
         VocalPreset.CHOIR -> Config(90.0, 4.0, -16.0, 1.0, 0.0, 0.0, 0f, 0.35f, 10500.0, 1.0, 0.38f, 0.95f, 0.50f,
             harmony = true)
         VocalPreset.CLEAN -> Config(90.0, 4.0, -16.0, 1.0, 0.0, 0.0, 0f, 0.16f, 12000.0, 0.75, 0.28f, 0.78f, 0.60f)
+        VocalPreset.HELLEKTRO_SCREAM -> Config(120.0, 8.0, -20.0, 1.0, 0.0, 0.0, 0f, 0.22f, 9500.0, 0.75, 0.28f, 0.82f, 0.30f)
+        VocalPreset.AGGROTECH_TERROR -> Config(100.0, 6.0, -20.0, 1.4, -2.0, -12.0, 0.3f, 0.30f, 9000.0, 0.75, 0.36f, 0.85f, 0.25f,
+            ringHz = 85.0, metalScale = 0.6f, crushBits = 9, crushHold = 2)
+        VocalPreset.DARK_ELECTRO_WHISPER -> Config(110.0, 10.0, -24.0, 0.8, 0.0, 0.0, 0f, 0.18f, 9000.0, 1.0, 0.32f, 0.92f, 0.20f)
+        VocalPreset.INDUSTRIAL_SHOUT -> Config(100.0, 6.0, -18.0, 1.0, 0.0, 0.0, 0f, 0.15f, 10000.0, 0.12, 0.18f, 0.55f, 0.40f)
+        VocalPreset.CYBER_DEMON -> Config(80.0, 8.0, -20.0, 1.0, -5.0, -12.0, 0.45f, 0.15f, 8000.0, 0.75, 0.34f, 0.88f, 0.22f,
+            ringHz = 65.0, metalScale = 0.55f, crushBits = 8, crushHold = 2)
+        VocalPreset.TERROR_CLUSTER_WIDE -> Config(130.0, 10.0, -20.0, 1.0, 0.0, 0.0, 0f, 0.25f, 10000.0, 0.75, 0.30f, 0.80f, 0.35f)
+        VocalPreset.CLUB_STOMP_SHOUT -> Config(110.0, 8.0, -20.0, 1.6, -2.0, 0.0, 0f, 0.20f, 9500.0, 0.75, 0.28f, 0.60f, 0.35f)
+        VocalPreset.PIERCING_HIGH_SCREAM -> Config(140.0, 6.0, -18.0, 1.0, 1.0, 0.0, 0f, 0.28f, 11000.0, 0.75, 0.35f, 0.82f, 0.40f,
+            crushBits = 10, crushHold = 2)
+        VocalPreset.RAW_EXCESS_SCREAM -> Config(90.0, 6.0, -20.0, 1.5, -3.0, -12.0, 0.35f, 0.20f, 8500.0, 0.12, 0.22f, 0.85f, 0.22f,
+            ringHz = 110.0, metalScale = 0.7f, crushBits = 8, crushHold = 3)
+        VocalPreset.ALIEN_ROBOT -> Config(100.0, 8.0, -20.0, 0.6, -7.0, 0.0, 0f, 0.15f, 8000.0, 1.0, 0.30f, 0.70f, 0.30f,
+            ringHz = 240.0, metalScale = 0.8f, crushBits = 9, crushHold = 2)
+        VocalPreset.EBM_COMMAND -> Config(100.0, 5.0, -16.0, 0.04, 0.0, 0.0, 0f, 0.12f, 11000.0, 0.11, 0.16f, 0.55f, 0.55f)
+        VocalPreset.GANG_CHANT -> Config(110.0, 6.0, -18.0, 0.7, 0.0, -12.0, 0.25f, 0.35f, 9000.0, 0.75, 0.34f, 0.92f, 0.35f,
+            harmony = true)
     }
 
     fun process(input: FloatArray, sampleRate: Int, preset: VocalPreset): FloatArray =
@@ -85,6 +161,201 @@ object VocalChain {
      * Output is longer than the input by a reverb/delay tail (~2 s).
      */
     fun process(
+        input: FloatArray,
+        sampleRate: Int,
+        preset: VocalPreset,
+        params: VocalParams,
+        bpm: Double = 140.0
+    ): FloatArray {
+        // ---- Vocal rack: cleanup + correction before, effects after ----
+        var mono = input
+        if (params.reverse) mono = mono.reversedArray()
+        mono = StudioTools.vocalCleanup(
+            mono, sampleRate, params.gateAmount, params.deEss,
+            params.breathReduce, params.humRemove, params.clickReduce
+        )
+        if (params.correctionStrength > 0.001f) {
+            mono = StudioTools.pitchCorrect(
+                mono, sampleRate, params.correctionKey, params.correctionMinor,
+                params.correctionStrength, params.correctionSpeed
+            )
+        }
+        if (kotlin.math.abs(params.pitchShift) > 0.01) {
+            val shifter = PitchShifter(params.pitchShift, sampleRate)
+            mono = FloatArray(mono.size) { shifter.process(mono[it]) }
+        }
+        if (kotlin.math.abs(params.formantShift) > 0.01) {
+            // Formant move approximation: spectral tilt via shelf pair
+            // opposite the shift direction (honest approximation, labelled
+            // in the UI as formant-ish tone shaping).
+            val shelf = Biquad(sampleRate).apply {
+                setPeaking(900.0, 0.7, params.formantShift * 1.6)
+            }
+            val shelf2 = Biquad(sampleRate).apply {
+                setPeaking(2600.0, 0.7, -params.formantShift * 1.2)
+            }
+            mono = FloatArray(mono.size) { shelf2.process(shelf.process(mono[it])) }
+        }
+        var stereo = processBase(mono, sampleRate, preset, params, bpm)
+        stereo = applyRackEffects(stereo, mono, sampleRate, params, bpm)
+        if (params.normalize) {
+            val peak = stereo.maxOfOrNull { kotlin.math.abs(it) } ?: 0f
+            if (peak > 0.001f) {
+                val gain = 0.95f / peak
+                for (i in stereo.indices) stereo[i] *= gain
+            }
+        }
+        Limiter(sampleRate).apply { ceiling = 0.97f }
+            .process(stereo, 0, stereo.size / 2)
+        return stereo
+    }
+
+    /** Post-chain rack effects on interleaved stereo. */
+    private fun applyRackEffects(
+        stereoIn: FloatArray, monoDry: FloatArray, sampleRate: Int,
+        params: VocalParams, bpm: Double
+    ): FloatArray {
+        var stereo = stereoIn
+        val frames = stereo.size / 2
+        fun monoOf(): FloatArray =
+            FloatArray(frames) { (stereo[it * 2] + stereo[it * 2 + 1]) * 0.5f }
+        fun mixMono(wet: FloatArray, amount: Float, pan: Float = 0f) {
+            val gains = FloatArray(2)
+            Dsp.panGains(pan, gains)
+            for (i in 0 until minOf(frames, wet.size)) {
+                stereo[i * 2] += wet[i] * amount * gains[0] * 1.4142f
+                stereo[i * 2 + 1] += wet[i] * amount * gains[1] * 1.4142f
+            }
+        }
+        if (params.harmonizer > 0.001f) {
+            for ((semis, pan) in listOf(4.0 to -0.5f, 7.0 to 0.5f, 12.0 to 0f, -12.0 to 0f)) {
+                val shifter = PitchShifter(semis, sampleRate)
+                val wet = FloatArray(monoDry.size) { shifter.process(monoDry[it]) }
+                mixMono(wet, params.harmonizer * 0.32f, pan)
+            }
+        }
+        if (params.vocoderAmount > 0.001f) {
+            val wet = StudioTools.vocoder(monoDry, sampleRate)
+            mixMono(wet, params.vocoderAmount * 0.9f)
+        }
+        if (params.distortionAmount > 0.001f) {
+            val a = params.distortionAmount
+            for (i in stereo.indices) {
+                val x = stereo[i]
+                val wet = when (params.distortionType) {
+                    DistortionType.FUZZ -> kotlin.math.tanh((x * (1f + a * 24f)).toDouble()).toFloat()
+                    DistortionType.HARSH_CLIP -> (x * (1f + a * 14f)).coerceIn(-1f, 1f)
+                    DistortionType.BITCRUSH -> {
+                        val levels = 64f - a * 56f
+                        kotlin.math.round(x * levels) / levels
+                    }
+                    DistortionType.WAVEFOLD -> {
+                        var y = x * (1f + a * 4f)
+                        y = 1f - kotlin.math.abs(((y + 1f) % 4f + 4f) % 4f - 2f)
+                        y
+                    }
+                    DistortionType.TUBE ->
+                        kotlin.math.tanh((x * (1f + a * 3f)).toDouble()).toFloat()
+                    else -> Dsp.drive(x, a * 0.85f)
+                }
+                stereo[i] = x * (1f - a * 0.7f) + wet * a * 0.7f
+            }
+        }
+        if (params.flanger > 0.001f) {
+            val mono = monoOf()
+            val wet = FloatArray(frames)
+            val delayLine = DelayLine(sampleRate / 10)
+            for (i in 0 until frames) {
+                val t = i.toDouble() / sampleRate
+                delayLine.delaySamples =
+                    (sampleRate * (0.002 + 0.0018 * kotlin.math.sin(2 * Math.PI * 0.7 * t))).toInt()
+                wet[i] = delayLine.process(mono[i])
+            }
+            mixMono(wet, params.flanger * 0.55f)
+        }
+        if (params.phaser > 0.001f) {
+            // Phaser: cascaded allpass-style notches sweeping slowly.
+            val mono = monoOf()
+            val wet = FloatArray(frames)
+            val stages = Array(4) { Biquad(sampleRate) }
+            for (i in 0 until frames) {
+                if (i % 256 == 0) {
+                    val t = i.toDouble() / sampleRate
+                    val freq = 600.0 + 500.0 * kotlin.math.sin(2 * Math.PI * 0.35 * t)
+                    for ((index, stage) in stages.withIndex()) {
+                        stage.setNotch(freq * (1.0 + index * 0.7), 2.5)
+                    }
+                }
+                var v = mono[i]
+                for (stage in stages) v = stage.process(v)
+                wet[i] = v
+            }
+            mixMono(wet, params.phaser * 0.6f)
+        }
+        if (params.telephone > 0.001f || params.megaphone > 0.001f) {
+            val amount = maxOf(params.telephone, params.megaphone)
+            val hp = Biquad(sampleRate).apply { setHighpass(500.0) }
+            val lp = Biquad(sampleRate).apply { setLowpass(3200.0) }
+            val mono = monoOf()
+            val wet = FloatArray(frames) {
+                var v = lp.process(hp.process(mono[it]))
+                if (params.megaphone > 0.001f) v = Dsp.drive(v, params.megaphone * 0.7f)
+                v
+            }
+            for (i in 0 until frames) {
+                stereo[i * 2] = stereo[i * 2] * (1 - amount) + wet[i] * amount
+                stereo[i * 2 + 1] = stereo[i * 2 + 1] * (1 - amount) + wet[i] * amount
+            }
+        }
+        if (params.whisperEnhance > 0.001f || params.growlEnhance > 0.001f) {
+            val hp = Biquad(sampleRate).apply { setHighpass(4500.0) }
+            val lp = Biquad(sampleRate).apply { setLowpass(500.0) }
+            val mono = monoOf()
+            for (i in 0 until frames) {
+                val air = hp.process(mono[i]) * params.whisperEnhance * 2.2f +
+                    mono[i] * params.whisperEnhance * 0.12f
+                val growl = Dsp.drive(lp.process(mono[i]), params.growlEnhance * 0.8f) *
+                    params.growlEnhance * 0.7f
+                stereo[i * 2] += air + growl
+                stereo[i * 2 + 1] += air + growl
+            }
+        }
+        if (params.toneEq != 0f) {
+            val shelfL = Biquad(sampleRate).apply {
+                setHighShelf(5000.0, params.toneEq * 9.0)
+            }
+            val shelfR = Biquad(sampleRate).apply {
+                setHighShelf(5000.0, params.toneEq * 9.0)
+            }
+            for (i in 0 until frames) {
+                stereo[i * 2] = shelfL.process(stereo[i * 2])
+                stereo[i * 2 + 1] = shelfR.process(stereo[i * 2 + 1])
+            }
+        }
+        if (params.stutter > 0.001f) {
+            val slice = (sampleRate * 60.0 / bpm / 4.0).toInt().coerceAtLeast(256)
+            val out = stereo.copyOf()
+            var i = 0
+            while (i < frames) {
+                val repeatFrom = maxOf(0, i - slice)
+                for (j in 0 until slice) {
+                    if (i + j >= frames) break
+                    val src = if (j % 2 == 0) i + j else repeatFrom + j
+                    if (src in 0 until frames) {
+                        out[(i + j) * 2] = stereo[(i + j) * 2] * (1 - params.stutter) +
+                            stereo[src * 2] * params.stutter
+                        out[(i + j) * 2 + 1] = stereo[(i + j) * 2 + 1] * (1 - params.stutter) +
+                            stereo[src * 2 + 1] * params.stutter
+                    }
+                }
+                i += slice
+            }
+            stereo = out
+        }
+        return stereo
+    }
+
+    private fun processBase(
         input: FloatArray,
         sampleRate: Int,
         preset: VocalPreset,

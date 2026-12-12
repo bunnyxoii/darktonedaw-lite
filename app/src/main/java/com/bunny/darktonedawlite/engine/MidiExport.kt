@@ -7,14 +7,19 @@ import kotlin.math.roundToLong
  * Standard MIDI File export, written from scratch (pure Kotlin).
  *
  * Format 1: a conductor track (name, tempo, 4/4) plus one track per
- * instrument that has notes. PPQ 480, one 16th-note step = 120 ticks.
- * Drums go on MIDI channel 10 with General-MIDI-style drum notes
- * (kick 36, snare 38, hat 42/46, clap 39, pipe hit 56); melodic
- * instruments get their own channels and a generic program number so
- * other music makers open the file sounding roughly right.
+ * channel row that has notes (up to 24 rows; duplicate instruments get
+ * their own tracks). PPQ 480, one 16th-note step = 120 ticks.
+ * Drums go on MIDI channel 10 with General-MIDI-style drum notes;
+ * melodic rows get MIDI channels in turn (skipping 10) and a generic
+ * program number so other music makers open the file sounding roughly right.
  *
- * Notes only: vocal clips are audio, not MIDI, so they are not included.
- * Export those as the vocal stem WAV instead.
+ * Shape Sound / per-block pitch is written into the notes themselves
+ * (rounded to the nearest semitone) for melodic rows; drum rows keep
+ * their drum note, because changing it would change the drum. Block
+ * volume becomes velocity, block length becomes note length, pan and
+ * brightness/resonance become standard controllers. Distortion has no
+ * standard MIDI meaning, so it does not travel in MIDI — export WAV or
+ * stems to keep the exact sound. Vocal clips are audio, not MIDI.
  */
 object MidiExport {
 
@@ -23,85 +28,89 @@ object MidiExport {
 
     private class Event(val tick: Long, val order: Int, val bytes: ByteArray)
 
-    private fun midiChannel(inst: InstrumentId): Int = when (inst) {
-        InstrumentId.BASS -> 0
-        InstrumentId.LEAD -> 1
-        InstrumentId.PAD -> 2
-        InstrumentId.PLUCK -> 3
-        InstrumentId.CHOIR -> 4
-        else -> 9   // drums: MIDI channel 10
+    private class RowTrack(
+        val rowIndex: Int,
+        val channel: Channel,
+        val notes: MutableList<Pair<Long, NoteEvent>> = mutableListOf()
+    )
+
+    private fun program(inst: InstrumentId): Int = when (inst.category) {
+        InstrumentCategory.BASS -> 38
+        InstrumentCategory.LEADS -> 81
+        InstrumentCategory.PADS -> if (inst == InstrumentId.CHOIR ||
+            inst == InstrumentId.CATHEDRAL_CHOIR) 52 else 89
+        InstrumentCategory.PLUCKS -> 46
+        InstrumentCategory.GUITAR -> 30
+        InstrumentCategory.KEYS -> when (inst) {
+            InstrumentId.CHURCH_ORGAN -> 19
+            InstrumentId.DRAWBAR_ORGAN -> 16
+            InstrumentId.RHODES -> 4
+            InstrumentId.HARPSICHORD -> 6
+            else -> 0
+        }
+        InstrumentCategory.FX -> 95
+        InstrumentCategory.DRUMS -> 0
+        InstrumentCategory.HELLEKTRO -> if (inst.isBassLike) 38 else 81
     }
 
-    private fun program(inst: InstrumentId): Int = when (inst) {
-        InstrumentId.BASS -> 38    // synth bass
-        InstrumentId.LEAD -> 81    // saw lead
-        InstrumentId.PAD -> 89     // warm pad
-        InstrumentId.PLUCK -> 46   // harp-ish pluck
-        InstrumentId.CHOIR -> 52   // choir
-        else -> 0
+    private fun drumNote(inst: InstrumentId, midi: Int): Int = when (inst) {
+        InstrumentId.KICK, InstrumentId.EBM_KICK, InstrumentId.GABBER_KICK,
+        InstrumentId.INDUSTRIAL_KICK, InstrumentId.HK_KICK -> 36
+        InstrumentId.SNARE, InstrumentId.STEEL_SNARE -> 38
+        InstrumentId.HAT, InstrumentId.TICK_HAT -> if (midi == 46) 46 else 42
+        InstrumentId.OPEN_HAT -> 46
+        InstrumentId.CLAP, InstrumentId.SNAP_CLAP -> 39
+        InstrumentId.RIDE -> 51
+        InstrumentId.CRASH -> 49
+        InstrumentId.LOW_TOM -> 45
+        InstrumentId.HIGH_TOM -> 50
+        InstrumentId.RIM -> 37
+        InstrumentId.SHAKER -> 70
+        else -> 56   // pipe / anvil / chain / sweep: cowbell-ish metal
     }
 
-    private fun exportNote(inst: InstrumentId, midi: Int): Int = when (inst) {
-        InstrumentId.KICK -> 36
-        InstrumentId.SNARE -> 38
-        InstrumentId.HAT -> if (midi == 46) 46 else 42
-        InstrumentId.CLAP -> 39
-        InstrumentId.INDUSTRIAL -> 56
-        else -> midi.coerceIn(0, 127)
-    }
-
-    /** Full song: every block, in place. */
+    /** Full song: every block, in place, one track per channel row. */
     fun exportSong(project: Project): ByteArray {
-        // instrument -> (tick, note) list, plus a representative channel for mix CCs
-        val notes = HashMap<InstrumentId, MutableList<Pair<Long, NoteEvent>>>()
-        val representative = HashMap<InstrumentId, Channel>()
+        val rows = LinkedHashMap<Int, RowTrack>()
         for (block in project.blocks) {
             val pattern = project.patterns.getOrNull(block.patternIndex) ?: continue
             val blockTick = block.startBar.toLong() * STEPS_PER_BAR * TICKS_PER_STEP
-            for (channel in pattern.channels) {
+            for ((rowIndex, channel) in pattern.channels.withIndex()) {
                 if (channel.notes.isEmpty()) continue
-                representative.putIfAbsent(channel.instrument, channel)
-                val list = notes.getOrPut(channel.instrument) { mutableListOf() }
+                val row = rows.getOrPut(rowIndex) { RowTrack(rowIndex, channel) }
                 for (note in channel.notes) {
-                    list.add((blockTick + (note.startStep * TICKS_PER_STEP).roundToLong()) to note)
+                    row.notes.add(
+                        (blockTick + (note.startStep * TICKS_PER_STEP).roundToLong()) to note)
                 }
             }
         }
-        return buildFile(project.name, project.bpm, notes, representative)
+        return buildFile(project.name, project.bpm, rows.values.toList())
     }
 
     /** A single pattern, as written (not looped). */
     fun exportPattern(project: Project, patternIndex: Int): ByteArray {
         val pattern = project.patterns.getOrNull(patternIndex)
             ?: throw IllegalArgumentException("No pattern at index $patternIndex")
-        val notes = HashMap<InstrumentId, MutableList<Pair<Long, NoteEvent>>>()
-        val representative = HashMap<InstrumentId, Channel>()
-        for (channel in pattern.channels) {
+        val rows = mutableListOf<RowTrack>()
+        for ((rowIndex, channel) in pattern.channels.withIndex()) {
             if (channel.notes.isEmpty()) continue
-            representative[channel.instrument] = channel
-            val list = notes.getOrPut(channel.instrument) { mutableListOf() }
+            val row = RowTrack(rowIndex, channel)
             for (note in channel.notes) {
-                list.add(((note.startStep * TICKS_PER_STEP).roundToLong()) to note)
+                row.notes.add(((note.startStep * TICKS_PER_STEP).roundToLong()) to note)
             }
+            rows.add(row)
         }
-        return buildFile(pattern.name, project.bpm, notes, representative)
+        return buildFile(pattern.name, project.bpm, rows)
     }
 
-    private fun buildFile(
-        title: String, bpm: Double,
-        notes: Map<InstrumentId, List<Pair<Long, NoteEvent>>>,
-        representative: Map<InstrumentId, Channel>
-    ): ByteArray {
-        val instruments = InstrumentId.values().filter { notes[it]?.isNotEmpty() == true }
+    private fun buildFile(title: String, bpm: Double, rows: List<RowTrack>): ByteArray {
         val out = ByteSink()
-        // Header: format 1, conductor + instrument tracks, PPQ division.
         out.ascii("MThd")
         out.int32(6)
         out.int16(1)
-        out.int16(1 + instruments.size)
+        out.int16(1 + rows.size)
         out.int16(PPQ)
 
-        // Conductor track.
         val conductor = ArrayList<Event>()
         conductor.add(Event(0, 0, metaText(0x03, title)))
         val microsPerQuarter = (60_000_000.0 / bpm.coerceIn(20.0, 400.0)).roundToInt()
@@ -112,35 +121,70 @@ object MidiExport {
             (microsPerQuarter and 0xFF).toByte()
         )))
         conductor.add(Event(0, 2, byteArrayOf(
-            0xFF.toByte(), 0x58, 0x04, 0x04, 0x02, 0x18, 0x08))) // 4/4
+            0xFF.toByte(), 0x58, 0x04, 0x04, 0x02, 0x18, 0x08)))
         writeTrack(out, conductor)
 
-        for (inst in instruments) {
-            val ch = midiChannel(inst)
+        var nextMelodicChannel = 0
+        for (row in rows) {
+            val channel = row.channel
+            val inst = channel.instrument
+            val ch = if (inst.isDrum) 9 else {
+                val c = nextMelodicChannel
+                nextMelodicChannel++
+                if (nextMelodicChannel == 9) nextMelodicChannel++
+                c % 16
+            }
             val events = ArrayList<Event>()
-            events.add(Event(0, 0, metaText(0x03, inst.displayName)))
+            events.add(Event(0, 0, metaText(0x03,
+                "${row.rowIndex + 1}. ${channel.displayName()}")))
             if (!inst.isDrum) {
-                events.add(Event(0, 1, byteArrayOf((0xC0 or ch).toByte(), program(inst).toByte())))
+                events.add(Event(0, 1, byteArrayOf(
+                    (0xC0 or ch).toByte(), program(inst).toByte())))
             }
-            val rep = representative[inst]
-            if (rep != null) {
-                val vol = (rep.volume.coerceIn(0f, 1f) * 127).roundToInt()
-                val pan = ((rep.pan.coerceIn(-1f, 1f) + 1f) * 63.5f).roundToInt()
-                events.add(Event(0, 2, byteArrayOf((0xB0 or ch).toByte(), 7, vol.toByte())))
-                events.add(Event(0, 3, byteArrayOf((0xB0 or ch).toByte(), 10, pan.toByte())))
-            }
-            val sorted = notes[inst]!!.sortedBy { it.first }
-            // Truncate a note if the same pitch retriggers before it ends.
+            val vol = (channel.volume.coerceIn(0f, 1f) * 127).roundToInt()
+            val pan = ((channel.pan.coerceIn(-1f, 1f) + 1f) * 63.5f).roundToInt()
+            events.add(Event(0, 2, byteArrayOf((0xB0 or ch).toByte(), 7, vol.toByte())))
+            events.add(Event(0, 3, byteArrayOf((0xB0 or ch).toByte(), 10, pan.toByte())))
+            // Brightness (CC74) from cutoff+tone, resonance (CC71).
+            val bright = ((channel.cutoff + channel.shape.tone * 0.4f)
+                .coerceIn(0f, 1f) * 127).roundToInt()
+            events.add(Event(0, 4, byteArrayOf((0xB0 or ch).toByte(), 74, bright.toByte())))
+            val reso = (channel.shape.resonance.coerceIn(0f, 1f) * 127).roundToInt()
+            events.add(Event(0, 4, byteArrayOf((0xB0 or ch).toByte(), 71, reso.toByte())))
+            val reverb = (channel.reverbSend.coerceIn(0f, 1f) * 127).roundToInt()
+            events.add(Event(0, 4, byteArrayOf((0xB0 or ch).toByte(), 91, reverb.toByte())))
+            val chorus = (channel.chorusSend.coerceIn(0f, 1f) * 127).roundToInt()
+            events.add(Event(0, 4, byteArrayOf((0xB0 or ch).toByte(), 93, chorus.toByte())))
+
+            val pitchShift = (channel.shape.pitchOffset()).roundToInt()
+            val sorted = row.notes.sortedBy { it.first }
             val nextOnSamePitch = HashMap<Int, Long>()
+            val prepared = ArrayList<Triple<Long, Long, NoteEvent>>()
             for (i in sorted.indices.reversed()) {
                 val (tick, note) = sorted[i]
-                val pitch = exportNote(inst, note.midi)
-                var dur = (note.lengthSteps * TICKS_PER_STEP).roundToLong().coerceAtLeast(30)
+                val pitch = if (inst.isDrum) drumNote(inst, note.midi)
+                    else (note.midi + pitchShift + note.blockPitch.roundToInt())
+                        .coerceIn(0, 127)
+                var dur = (note.lengthSteps * note.blockLength.coerceIn(0.05, 8.0) *
+                    TICKS_PER_STEP).roundToLong().coerceAtLeast(30)
                 if (inst.isDrum) dur = minOf(dur, TICKS_PER_STEP.toLong())
                 val next = nextOnSamePitch[pitch]
                 if (next != null && tick + dur > next) dur = maxOf(1, next - tick)
                 nextOnSamePitch[pitch] = tick
-                val vel = (note.velocity.coerceIn(0.01f, 1f) * 127).roundToInt().coerceIn(1, 127)
+                prepared.add(Triple(tick, dur, note))
+            }
+            for ((tick, dur, note) in prepared) {
+                val pitch = if (inst.isDrum) drumNote(inst, note.midi)
+                    else (note.midi + pitchShift + note.blockPitch.roundToInt())
+                        .coerceIn(0, 127)
+                if (note.blockPan != 0f) {
+                    val blockPan = (((channel.pan + note.blockPan)
+                        .coerceIn(-1f, 1f) + 1f) * 63.5f).roundToInt()
+                    events.add(Event(tick, 8, byteArrayOf(
+                        (0xB0 or ch).toByte(), 10, blockPan.toByte())))
+                }
+                val vel = (note.velocity.coerceIn(0.01f, 1f) * 127)
+                    .roundToInt().coerceIn(1, 127)
                 events.add(Event(tick, 10, byteArrayOf(
                     (0x90 or ch).toByte(), pitch.toByte(), vel.toByte())))
                 events.add(Event(tick + dur, 5, byteArrayOf(

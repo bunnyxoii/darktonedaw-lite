@@ -97,7 +97,7 @@ object ImportDetect {
     fun plainUnsupported(fileName: String): String =
         "DarkToneDAW Lite could not tell what \"$fileName\" is. It can load: " +
             "audio (WAV, MP3, M4A, OGG, FLAC — whatever this phone can decode), " +
-            "MIDI files (.mid) from other music makers, DarkToneDAW project files, " +
+            "MIDI files (.mid) from other music makers, DarkToneDAW Lite project files, " +
             "and stems/project ZIP files. Files like WMA, AIFF, or another app's " +
             "own project format cannot be loaded directly — export WAV or MIDI " +
             "from that app first, then load that."
@@ -194,6 +194,27 @@ object AudioTools {
             (clip.trimEndSec * SAMPLE_RATE).roundToInt().coerceIn(startFrame + 1, totalFrames)
         } else totalFrames
         var piece = stereo48k.copyOfRange(startFrame * 2, endFrame * 2)
+        if (clip.reversed) {
+            val frames = piece.size / 2
+            val rev = FloatArray(piece.size)
+            for (i in 0 until frames) {
+                rev[i * 2] = piece[(frames - 1 - i) * 2]
+                rev[i * 2 + 1] = piece[(frames - 1 - i) * 2 + 1]
+            }
+            piece = rev
+        }
+        // Time-stretch keeping pitch (granular, per side).
+        val stretch = clip.stretch.coerceIn(0.25, 4.0)
+        if (abs(stretch - 1.0) > 0.01) {
+            val frames = piece.size / 2
+            val left = FloatArray(frames) { piece[it * 2] }
+            val right = FloatArray(frames) { piece[it * 2 + 1] }
+            val lOut = StudioTools.timeStretch(left, stretch)
+            val rOut = StudioTools.timeStretch(right, stretch)
+            val n = minOf(lOut.size, rOut.size)
+            piece = FloatArray(n * 2)
+            for (i in 0 until n) { piece[i * 2] = lOut[i]; piece[i * 2 + 1] = rOut[i] }
+        }
 
         // Speed: resample (faster = shorter + higher, like tape).
         val speed = clip.speed.coerceIn(0.25, 4.0)
@@ -227,6 +248,19 @@ object AudioTools {
 
         // Loop repeats with a tiny crossfade-free join (2 ms fade each end
         // of every repeat kills clicks without smearing the beat).
+        // User fades.
+        val fadeInFrames = (clip.fadeInSec.coerceAtLeast(0.0) * SAMPLE_RATE).toInt()
+        val fadeOutFrames = (clip.fadeOutSec.coerceAtLeast(0.0) * SAMPLE_RATE).toInt()
+        val pieceFrames = piece.size / 2
+        for (i in 0 until minOf(fadeInFrames, pieceFrames)) {
+            val g = i.toFloat() / maxOf(1, fadeInFrames)
+            piece[i * 2] *= g; piece[i * 2 + 1] *= g
+        }
+        for (i in 0 until minOf(fadeOutFrames, pieceFrames)) {
+            val g = i.toFloat() / maxOf(1, fadeOutFrames)
+            val j = pieceFrames - 1 - i
+            piece[j * 2] *= g; piece[j * 2 + 1] *= g
+        }
         val repeats = clip.loopCount.coerceIn(1, 64)
         if (repeats == 1) {
             applyEdgeFades(piece)
@@ -387,7 +421,7 @@ object MidiImport {
         val trackCount = u16(10)
         val division = u16(12)
         require(format in 0..1) {
-            "That MIDI file is format $format, which DarkToneDAW cannot load. " +
+            "That MIDI file is format $format, which DarkToneDAW Lite cannot load. " +
                 "Export it again as a normal format 0 or 1 MIDI file."
         }
         val smpte = division and 0x8000 != 0
@@ -569,7 +603,7 @@ object MidiImport {
         if (tempoChanges > 0) {
             warnings.add(
                 "The MIDI file changes tempo $tempoChanges time(s). " +
-                    "DarkToneDAW uses one tempo, so the first tempo (${bpm.roundToInt()} BPM) was used."
+                    "DarkToneDAW Lite uses one tempo, so the first tempo (${bpm.roundToInt()} BPM) was used."
             )
         }
         return MidiImportResult(format, bpm, tempoChanges, tracks, maxEndStep, warnings)
@@ -724,7 +758,7 @@ object ZipImport {
                         }
                         val lower = plainName.lowercase()
                         when {
-                            lower == "project.json" || lower.endsWith(".darktone.json") || lower.endsWith(".cryptwave.json") -> {
+                            lower == "project.json" || (lower.endsWith(".darktone.json") || lower.endsWith(".cryptwave.json")) -> {
                                 if (projectJson == null) {
                                     projectJson = String(data, Charsets.UTF_8)
                                 }
@@ -749,7 +783,7 @@ object ZipImport {
         }
         require(projectJson != null || entries.isNotEmpty()) {
             "That ZIP has no project file or audio in it, so there is nothing to load. " +
-                "Stems zips and DarkToneDAW project zips work."
+                "Stems zips and DarkToneDAW Lite project zips work."
         }
         return ZipImportResult(projectJson, entries, warnings)
     }

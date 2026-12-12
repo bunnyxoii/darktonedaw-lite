@@ -73,6 +73,45 @@ class Biquad(private val sampleRate: Int = SAMPLE_RATE) {
         set(alpha, 0.0, -alpha, 1 + alpha, -2 * c, 1 - alpha)
     }
 
+    fun setPeaking(freq: Double, q: Double, gainDb: Double) {
+        coeffs(freq, q)
+        val c = scratchC; val alpha = scratchAlpha
+        val a = Math.pow(10.0, gainDb / 40.0)
+        set(1 + alpha * a, -2 * c, 1 - alpha * a, 1 + alpha / a, -2 * c, 1 - alpha / a)
+    }
+
+    fun setLowShelf(freq: Double, gainDb: Double) {
+        val a = Math.pow(10.0, gainDb / 40.0)
+        val w = 2.0 * PI * freq.coerceIn(10.0, sampleRate * 0.49) / sampleRate
+        val c = cos(w); val sn = sin(w)
+        val alpha = sn / 2.0 * kotlin.math.sqrt(2.0)
+        val t = 2.0 * kotlin.math.sqrt(a) * alpha
+        set(
+            a * ((a + 1) - (a - 1) * c + t), 2 * a * ((a - 1) - (a + 1) * c),
+            a * ((a + 1) - (a - 1) * c - t), (a + 1) + (a - 1) * c + t,
+            -2 * ((a - 1) + (a + 1) * c), (a + 1) + (a - 1) * c - t
+        )
+    }
+
+    fun setHighShelf(freq: Double, gainDb: Double) {
+        val a = Math.pow(10.0, gainDb / 40.0)
+        val w = 2.0 * PI * freq.coerceIn(10.0, sampleRate * 0.49) / sampleRate
+        val c = cos(w); val sn = sin(w)
+        val alpha = sn / 2.0 * kotlin.math.sqrt(2.0)
+        val t = 2.0 * kotlin.math.sqrt(a) * alpha
+        set(
+            a * ((a + 1) + (a - 1) * c + t), -2 * a * ((a - 1) + (a + 1) * c),
+            a * ((a + 1) + (a - 1) * c - t), (a + 1) - (a - 1) * c + t,
+            2 * ((a - 1) - (a + 1) * c), (a + 1) - (a - 1) * c - t
+        )
+    }
+
+    fun setNotch(freq: Double, q: Double = 18.0) {
+        coeffs(freq, q)
+        val c = scratchC; val alpha = scratchAlpha
+        set(1.0, -2 * c, 1.0, 1 + alpha, -2 * c, 1 - alpha)
+    }
+
     fun process(x: Float): Float {
         val y = b0 * x + b1 * x1 + b2 * x2 - a1 * y1 - a2 * y2
         x2 = x1; x1 = x; y2 = y1; y1 = y
@@ -120,7 +159,14 @@ class PitchShifter(
     private val sampleRate: Int = SAMPLE_RATE,
     windowMs: Double = 45.0
 ) {
-    private val ratio = 2.0.pow(semitones / 12.0)
+    private var ratio = 2.0.pow(semitones / 12.0)
+
+    /** Live-adjustable shift; delay state carries over, no click/reset. */
+    var semitones: Double = semitones
+        set(value) {
+            field = value
+            ratio = 2.0.pow(value / 12.0)
+        }
     private val window = maxOf(64, (windowMs * sampleRate / 1000.0).toInt())
     private val buf = FloatArray(window + 4096)
     private var write = 0
@@ -179,14 +225,15 @@ class Chorus(private val sampleRate: Int = SAMPLE_RATE) {
     }
 
     /** send = interleaved stereo input, mix = interleaved stereo output (wet added). */
-    fun processSend(send: FloatArray, mix: FloatArray, offsetSamples: Int, count: Int, wetGain: Float) {
+    fun processSend(send: FloatArray, mix: FloatArray, offsetSamples: Int, count: Int, wetGain: Float, sendOffset: Int = offsetSamples) {
         val inc = 2.0 * PI * rateHz / sampleRate
         val base = baseMs * sampleRate / 1000.0
         val depth = depthMs * sampleRate / 1000.0
         for (i in 0 until count) {
             val idx = (offsetSamples + i) * 2
-            bufL[write] = send[idx]
-            bufR[write] = send[idx + 1]
+            val sidx = (sendOffset + i) * 2
+            bufL[write] = send[sidx]
+            bufR[write] = send[sidx + 1]
             val lfo = sin(phase)
             val dL = base + depth * lfo
             val dR = base - depth * lfo
@@ -219,7 +266,7 @@ class TempoDelay(private val sampleRate: Int = SAMPLE_RATE) {
     fun delaySamples(): Int =
         ((60.0 / bpm.coerceIn(30.0, 300.0)) * beats * sampleRate).toInt().coerceIn(1, size - 1)
 
-    fun processSend(send: FloatArray, mix: FloatArray, offsetSamples: Int, count: Int, wetGain: Float) {
+    fun processSend(send: FloatArray, mix: FloatArray, offsetSamples: Int, count: Int, wetGain: Float, sendOffset: Int = offsetSamples) {
         val d = delaySamples()
         for (i in 0 until count) {
             val idx = (offsetSamples + i) * 2
@@ -229,8 +276,9 @@ class TempoDelay(private val sampleRate: Int = SAMPLE_RATE) {
             val wetR = bufR[read]
             mix[idx] += wetL * wetGain
             mix[idx + 1] += wetR * wetGain
-            bufL[write] = send[idx] + lpL.process(wetL) * feedback
-            bufR[write] = send[idx + 1] + lpR.process(wetR) * feedback
+            val sidx = (sendOffset + i) * 2
+            bufL[write] = send[sidx] + lpL.process(wetL) * feedback
+            bufR[write] = send[sidx + 1] + lpR.process(wetR) * feedback
             write++
             if (write >= size) write = 0
         }
@@ -284,14 +332,15 @@ class SchroederReverb(private val sampleRate: Int = SAMPLE_RATE) {
         apL.forEach { it.reset() }; apR.forEach { it.reset() }
     }
 
-    fun processSend(send: FloatArray, mix: FloatArray, offsetSamples: Int, count: Int, wetGain: Float) {
+    fun processSend(send: FloatArray, mix: FloatArray, offsetSamples: Int, count: Int, wetGain: Float, sendOffset: Int = offsetSamples) {
         val feedback = 0.70f + roomSize * 0.28f
         val damp = damping * 0.7f
         val scale = wetGain * 0.16f
         for (i in 0 until count) {
             val idx = (offsetSamples + i) * 2
-            val inL = send[idx]
-            val inR = send[idx + 1]
+            val sidx = (sendOffset + i) * 2
+            val inL = send[sidx]
+            val inR = send[sidx + 1]
             var outL = 0f
             var outR = 0f
             for (c in combsL) outL += c.process(inL, feedback, damp)
@@ -358,7 +407,7 @@ class Compressor(private val sampleRate: Int = SAMPLE_RATE) {
 class Limiter(private val sampleRate: Int = SAMPLE_RATE) {
     var ceiling: Float = 0.99f
     private var gain = 1f
-    private val releaseCoeff = exp(-1.0 / (0.08 * sampleRate)).toFloat()
+    private val releaseCoeff = exp(-1.0 / (0.03 * sampleRate)).toFloat()
 
     fun reset() { gain = 1f }
 

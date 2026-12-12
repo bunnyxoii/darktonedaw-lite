@@ -7,6 +7,8 @@ import android.graphics.RectF
 import android.view.MotionEvent
 import android.util.TypedValue
 import android.view.View
+import android.os.Handler
+import android.os.Looper
 import com.bunny.darktonedawlite.engine.Channel
 import com.bunny.darktonedawlite.engine.NoteEvent
 import com.bunny.darktonedawlite.engine.Pattern
@@ -40,6 +42,12 @@ class PianoRollView(context: Context) : View(context) {
 
     var onChanged: (() -> Unit)? = null
     var onPreviewNote: ((midi: Int) -> Unit)? = null
+    /** Long-press a note: adjust that block only. */
+    var onEditNote: ((note: NoteEvent) -> Unit)? = null
+    /** Colour for this channel's notes. */
+    var noteColor: Int = DarkColors.PURPLE_BRIGHT
+    /** Ghost notes: other channels faintly behind, to write against. */
+    var showGhosts: Boolean = true
 
     private val fillPaint = Paint(Paint.ANTI_ALIAS_FLAG)
     private val linePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { strokeWidth = 1f }
@@ -53,6 +61,15 @@ class PianoRollView(context: Context) : View(context) {
     private var dragging = false
     private var dragStep = 0
     private var dragMidi = 60
+    private val longPressHandler = Handler(Looper.getMainLooper())
+    private var longPressFired = false
+    private val longPressRunnable = Runnable {
+        val note = downNote
+        if (note != null && !dragging) {
+            longPressFired = true
+            onEditNote?.invoke(note)
+        }
+    }
 
     private fun sp(value: Float): Float =
         TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_SP, value, resources.displayMetrics)
@@ -104,6 +121,10 @@ class PianoRollView(context: Context) : View(context) {
                 downNote = if (event.x >= gutter()) noteAt(step, midi) else null
                 dragStep = step
                 dragMidi = midi
+                longPressFired = false
+                if (downNote != null) {
+                    longPressHandler.postDelayed(longPressRunnable, 450)
+                }
             }
             MotionEvent.ACTION_MOVE -> {
                 if (downNote != null &&
@@ -112,12 +133,21 @@ class PianoRollView(context: Context) : View(context) {
                     dragging = true
                 }
                 if (dragging) {
+                    longPressHandler.removeCallbacks(longPressRunnable)
                     dragStep = stepAt(event.x).coerceIn(0, maxOf(0, pat.lengthSteps - 1))
                     dragMidi = midiAt(event.y).coerceIn(0, 127)
                     invalidate()
                 }
             }
             MotionEvent.ACTION_UP -> {
+                longPressHandler.removeCallbacks(longPressRunnable)
+                if (longPressFired) {
+                    longPressFired = false
+                    downNote = null
+                    dragging = false
+                    invalidate()
+                    return true
+                }
                 val step = stepAt(event.x)
                 val midi = midiAt(event.y)
                 when {
@@ -152,6 +182,7 @@ class PianoRollView(context: Context) : View(context) {
                 invalidate()
             }
             MotionEvent.ACTION_CANCEL -> {
+                longPressHandler.removeCallbacks(longPressRunnable)
                 downNote = null
                 dragging = false
                 invalidate()
@@ -170,7 +201,7 @@ class PianoRollView(context: Context) : View(context) {
         val g = gutter()
 
         // Background.
-        fillPaint.color = CryptColors.PANEL_DARK
+        fillPaint.color = DarkColors.PANEL_DARK
         canvas.drawRect(0f, 0f, width.toFloat(), height.toFloat(), fillPaint)
 
         // Rows.
@@ -188,7 +219,7 @@ class PianoRollView(context: Context) : View(context) {
             // Gutter label for C notes and the root note.
             if (pc == 0 || pc == rootPc) {
                 textPaint.textSize = sp(15f)
-                textPaint.color = if (pc == rootPc) CryptColors.RED else CryptColors.MUTED
+                textPaint.color = if (pc == rootPc) DarkColors.RED else DarkColors.MUTED
                 canvas.drawText(Names.noteName(midi), g / 2f, top + chH * 0.72f, textPaint)
             }
             linePaint.color = 0xFF2A1450.toInt()
@@ -201,14 +232,35 @@ class PianoRollView(context: Context) : View(context) {
             val x = g + i * cw
             linePaint.color = when {
                 pat != null && step >= pat.lengthSteps -> 0xFF1A0B2E.toInt()
-                step % 16 == 0 -> CryptColors.PURPLE_BRIGHT
-                step % 4 == 0 -> CryptColors.PURPLE
+                step % 16 == 0 -> DarkColors.PURPLE_BRIGHT
+                step % 4 == 0 -> DarkColors.PURPLE
                 else -> 0xFF2A1450.toInt()
             }
             linePaint.strokeWidth = if (step % 4 == 0) 2f else 1f
             canvas.drawLine(x, 0f, x, height.toFloat(), linePaint)
         }
         linePaint.strokeWidth = 1f
+
+        // Ghost notes from other channels (faint, behind).
+        if (pat != null && ch != null && showGhosts) {
+            for (other in pat.channels) {
+                if (other === ch) continue
+                for (note in other.notes) {
+                    val row = topMidi - note.midi
+                    if (row < 0 || row >= visibleRows) continue
+                    if (note.startStep + note.lengthSteps <= startStep ||
+                        note.startStep >= startStep + visibleSteps
+                    ) continue
+                    val left = g + ((note.startStep - startStep) * cw).toFloat()
+                    val right = g + ((note.startStep + note.lengthSteps - startStep) * cw).toFloat()
+                    fillPaint.color = 0x553A2A55
+                    canvas.drawRoundRect(
+                        RectF(left, row * chH + 2f, maxOf(right, left + dp(8f)), (row + 1) * chH - 2f),
+                        dp(4f), dp(4f), fillPaint
+                    )
+                }
+            }
+        }
 
         // Notes.
         if (pat != null && ch != null) {
@@ -234,15 +286,22 @@ class PianoRollView(context: Context) : View(context) {
                 } else {
                     RectF(left, top, maxOf(right, left + dp(10f)), bottom)
                 }
-                fillPaint.color = if (isDragged) CryptColors.RED else CryptColors.PURPLE_BRIGHT
+                fillPaint.color = if (isDragged) DarkColors.RED else noteColor
                 canvas.drawRoundRect(rect, dp(4f), dp(4f), fillPaint)
-                linePaint.color = CryptColors.MAGENTA
+                linePaint.color = DarkColors.MAGENTA
                 linePaint.style = Paint.Style.STROKE
                 canvas.drawRoundRect(rect, dp(4f), dp(4f), linePaint)
                 linePaint.style = Paint.Style.FILL
+                if (note.hasBlockAdjustments()) {
+                    textPaint.textSize = sp(16f)
+                    textPaint.color = DarkColors.PLAYHEAD
+                    textPaint.textAlign = Paint.Align.RIGHT
+                    canvas.drawText("★", rect.right - dp(3f), rect.centerY() + sp(6f), textPaint)
+                    textPaint.textAlign = Paint.Align.CENTER
+                }
                 if (rect.width() >= dp(44f)) {
                     textPaint.textSize = sp(14f)
-                    textPaint.color = CryptColors.TEXT
+                    textPaint.color = DarkColors.TEXT
                     textPaint.textAlign = Paint.Align.LEFT
                     canvas.drawText(
                         Names.noteName(note.midi),
@@ -258,7 +317,7 @@ class PianoRollView(context: Context) : View(context) {
         // Playhead.
         if (playheadStep >= startStep && playheadStep < startStep + visibleSteps) {
             val x = g + ((playheadStep - startStep) * cw).toFloat()
-            linePaint.color = CryptColors.PLAYHEAD
+            linePaint.color = DarkColors.PLAYHEAD
             linePaint.strokeWidth = dp(3f)
             canvas.drawLine(x, 0f, x, height.toFloat(), linePaint)
             linePaint.strokeWidth = 1f

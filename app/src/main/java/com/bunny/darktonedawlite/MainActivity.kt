@@ -14,7 +14,11 @@ import android.content.pm.PackageManager
 import android.content.res.Configuration
 import android.database.Cursor
 import android.database.MatrixCursor
+import android.graphics.Canvas
+import android.graphics.Color
+import android.graphics.Paint
 import android.graphics.Typeface
+import android.content.res.ColorStateList
 import android.graphics.drawable.GradientDrawable
 import android.media.AudioAttributes
 import android.media.AudioFormat
@@ -49,7 +53,13 @@ import com.bunny.darktonedawlite.engine.Block
 import com.bunny.darktonedawlite.engine.Channel
 import com.bunny.darktonedawlite.engine.DemoProject
 import com.bunny.darktonedawlite.engine.Engine
+import com.bunny.darktonedawlite.engine.DistortionType
+import com.bunny.darktonedawlite.engine.InstrumentCategory
 import com.bunny.darktonedawlite.engine.InstrumentId
+import com.bunny.darktonedawlite.engine.MAX_CHANNELS
+import com.bunny.darktonedawlite.engine.SoundPresets
+import com.bunny.darktonedawlite.engine.SoundShape
+import com.bunny.darktonedawlite.engine.UserSoundPreset
 import com.bunny.darktonedawlite.engine.ImportDetect
 import com.bunny.darktonedawlite.engine.ImportKind
 import com.bunny.darktonedawlite.engine.ImportLimits
@@ -58,8 +68,17 @@ import com.bunny.darktonedawlite.engine.MidiExport
 import com.bunny.darktonedawlite.engine.MidiImport
 import com.bunny.darktonedawlite.engine.MidiImportResult
 import com.bunny.darktonedawlite.engine.NoteEvent
+import com.bunny.darktonedawlite.engine.AutomationLane
+import com.bunny.darktonedawlite.engine.Overdub
+import com.bunny.darktonedawlite.engine.SectionLabel
+import com.bunny.darktonedawlite.engine.StudioTools
+import com.bunny.darktonedawlite.engine.QuantizeStrength
+import com.bunny.darktonedawlite.engine.StepInputMode
+import com.bunny.darktonedawlite.engine.StepInputState
 import com.bunny.darktonedawlite.engine.Pattern
 import com.bunny.darktonedawlite.engine.Project
+import com.bunny.darktonedawlite.engine.LiveVocalProcessor
+import com.bunny.darktonedawlite.engine.bakeAdjustedVocal
 import com.bunny.darktonedawlite.engine.ProjectIO
 import com.bunny.darktonedawlite.engine.UserVocalPreset
 import com.bunny.darktonedawlite.engine.VocalChain
@@ -72,7 +91,7 @@ import com.bunny.darktonedawlite.engine.ZipImportResult
 import com.bunny.darktonedawlite.engine.referencedMedia
 import com.bunny.darktonedawlite.ui.AudioDecoder
 import com.bunny.darktonedawlite.ui.AudioPlayer
-import com.bunny.darktonedawlite.ui.CryptColors
+import com.bunny.darktonedawlite.ui.DarkColors
 import com.bunny.darktonedawlite.ui.ExportEncoders
 import com.bunny.darktonedawlite.ui.KeyboardView
 import com.bunny.darktonedawlite.ui.Names
@@ -107,8 +126,9 @@ object EngineBridge {
         project: Project,
         vocals: Map<String, FloatArray>,
         clips: Map<String, FloatArray> = emptyMap(),
-        samples: Map<String, FloatArray> = emptyMap()
-    ): FloatArray = Engine.renderProject(project, vocals, clips, samples)
+        samples: Map<String, FloatArray> = emptyMap(),
+        bundled: Map<InstrumentId, Pair<FloatArray, Int>> = emptyMap()
+    ): FloatArray = Engine.renderProject(project, vocals, clips, samples, bundled)
     fun writeWav(samples: FloatArray, channels: Int): ByteArray =
         WavIO.writeInterleaved(samples, AudioPlayer.SAMPLE_RATE, channels)
     fun readWav(bytes: ByteArray): FloatArray = WavIO.read(bytes)
@@ -166,24 +186,25 @@ object EngineBridge {
         project: Project,
         vocals: Map<String, FloatArray>,
         clips: Map<String, FloatArray> = emptyMap(),
-        samples: Map<String, FloatArray> = emptyMap()
+        samples: Map<String, FloatArray> = emptyMap(),
+        bundled: Map<InstrumentId, Pair<FloatArray, Int>> = emptyMap()
     ): Map<String, FloatArray> {
         val usedPatterns = if (project.blocks.isEmpty()) {
             project.patterns
         } else {
             project.blocks.mapNotNull { project.patterns.getOrNull(it.patternIndex) }
         }
-        val instruments = InstrumentId.values().filter { instrument ->
-            usedPatterns.any { pattern ->
-                pattern.channels.any { channel ->
-                    channel.instrument == instrument && channel.notes.isNotEmpty()
-                }
-            }
-        }
+        val rowCount = usedPatterns.maxOfOrNull { it.channels.size } ?: 0
         val stems = linkedMapOf<String, FloatArray>()
-        for (instrument in instruments) {
-            stems[instrument.displayName] =
-                Engine.renderStem(project, instrument, vocals, clips, samples)
+        for (row in 0 until rowCount) {
+            val hasNotes = usedPatterns.any { pattern ->
+                pattern.channels.getOrNull(row)?.notes?.isNotEmpty() == true
+            }
+            if (!hasNotes) continue
+            val rep = usedPatterns.firstNotNullOfOrNull { it.channels.getOrNull(row) }
+            val name = "${row + 1}. ${rep?.displayName() ?: "Channel"}"
+            stems[name] = Engine.renderStemByIndex(
+                project, row, vocals, clips, samples, bundled)
         }
         if (project.vocalClips.isNotEmpty()) {
             stems["Vocals"] = Engine.renderVocalStem(project, vocals, clips, samples)
@@ -267,7 +288,7 @@ class ExportFileProvider : ContentProvider() {
 class MainActivity : Activity() {
 
     companion object {
-        private const val VERSION = "1.0"
+        private const val VERSION = "2.0"
         private const val REQUEST_RECORD_AUDIO = 41
         private const val REQUEST_IMPORT_FILE = 42
         private const val SONG_BARS = 32
@@ -304,6 +325,32 @@ class MainActivity : Activity() {
     private var beatboxKeepClip = true
     @Volatile private var beatboxRecording = false
     private var lastBeatboxLayerId: Int? = null
+    private var shapeClipboard: UserSoundPreset? = null
+    private var blockClipboard: NoteEvent? = null
+    /** Carry-a-sound mode: tap blocks to paint these settings onto them. */
+    private var carryBlock: NoteEvent? = null
+    /** Which setting carry paints: whole block, or one setting only. */
+    private var carrySetting: String = "Whole block sound"
+    // Step input (select block/row/column, play keys, blocks fill in).
+    private var stepInputOn = false
+    private val stepInput = StepInputState()
+    private val heldKeys = mutableSetOf<Int>()
+    private var stepInputChordPending = false
+    // Overdub layers.
+    private var quantizeStrength = QuantizeStrength.FULL
+    private var overdubCountIn = true
+    private var overdubMetronome = false
+    private var currentPassLayerId: Int? = null
+    private var passCount = 0
+    private var lastBeatHeard = -1
+    // Undo/redo history (project snapshots).
+    private val undoStack = mutableListOf<String>()
+    private val redoStack = mutableListOf<String>()
+    private var lastUndoSnapshotAt = 0L
+    private var restoringUndo = false
+    private val mySounds = mutableListOf<UserSoundPreset>()
+    private var bundledSamples: Map<InstrumentId, Pair<FloatArray, Int>> = emptyMap()
+    private var cpuWarnedAt = 0L
     private val beatboxRowInstruments = mutableMapOf<BeatboxKind, InstrumentId>()
     private var currentTab: Tab = Tab.PATTERN
     private var currentPatternIndex = 0
@@ -353,8 +400,12 @@ class MainActivity : Activity() {
     @Volatile private var recordedSamples = 0
     private var recordStartedAt = 0L
 
-    // Vocal preview playback
+    // Vocal preview playback (live: sliders are heard while it plays)
     @Volatile private var previewPlaying = false
+    @Volatile private var vocalLoopPreview = true
+    @Volatile private var vocalBypass = false
+    private var voiceUndoPreset: VocalPreset? = null
+    private var voiceUndoParams: VocalParams? = null
     private var previewTrack: AudioTrack? = null
     private var previewThread: Thread? = null
 
@@ -418,7 +469,10 @@ class MainActivity : Activity() {
         project = loadInitialProject()
         normalizeProject(project)
         loadMediaCache()
+        loadMySounds()
+        bundledSamples = loadBundledSamples()
         player = AudioPlayer(project, vocalAudio, clipAudio, sampleAudio)
+        player.setBundledSamples(bundledSamples)
         player.syncLivePattern(pattern)
         player.setPattern(currentPatternIndex)
         player.setMode(modeSong, currentPatternIndex)
@@ -476,6 +530,32 @@ class MainActivity : Activity() {
         savePreferences()
     }
 
+    /** Hardware keyboard shortcuts (desktop feel). */
+    override fun dispatchKeyEvent(event: android.view.KeyEvent): Boolean {
+        if (event.action == android.view.KeyEvent.ACTION_DOWN) {
+            when (event.keyCode) {
+                android.view.KeyEvent.KEYCODE_SPACE -> {
+                    togglePlay()
+                    return true
+                }
+                android.view.KeyEvent.KEYCODE_Z -> {
+                    if (event.isCtrlPressed) { undoEdit(); return true }
+                }
+                android.view.KeyEvent.KEYCODE_Y -> {
+                    if (event.isCtrlPressed) { redoEdit(); return true }
+                }
+                android.view.KeyEvent.KEYCODE_S -> {
+                    if (event.isCtrlPressed) { saveProjectToFile(); return true }
+                }
+                android.view.KeyEvent.KEYCODE_1 -> { showTab(Tab.PATTERN); return true }
+                android.view.KeyEvent.KEYCODE_2 -> { showTab(Tab.PIANO); return true }
+                android.view.KeyEvent.KEYCODE_3 -> { showTab(Tab.SONG); return true }
+                android.view.KeyEvent.KEYCODE_4 -> { showTab(Tab.MIXER); return true }
+            }
+        }
+        return super.dispatchKeyEvent(event)
+    }
+
     override fun onDestroy() {
         handler.removeCallbacks(pollRunnable)
         if (recording) stopRecording(save = false)
@@ -504,16 +584,52 @@ class MainActivity : Activity() {
 
     private fun dp(value: Int): Int = (value * resources.displayMetrics.density).roundToInt()
 
-    private fun buttonBackground(fill: Int, stroke: Int): GradientDrawable {
-        val drawable = GradientDrawable()
-        drawable.shape = GradientDrawable.RECTANGLE
-        drawable.cornerRadius = dp(10).toFloat()
-        drawable.setColor(fill)
-        drawable.setStroke(dp(2), stroke)
-        return drawable
+    private fun lighten(color: Int, amount: Float): Int {
+        val r = (Color.red(color) + (255 - Color.red(color)) * amount).toInt()
+        val g = (Color.green(color) + (255 - Color.green(color)) * amount).toInt()
+        val b = (Color.blue(color) + (255 - Color.blue(color)) * amount).toInt()
+        return Color.rgb(r.coerceIn(0, 255), g.coerceIn(0, 255), b.coerceIn(0, 255))
     }
 
-    private fun styleButton(button: Button, fill: Int, stroke: Int, textColor: Int = CryptColors.TEXT) {
+    private fun darken(color: Int, amount: Float): Int {
+        val r = (Color.red(color) * (1f - amount)).toInt()
+        val g = (Color.green(color) * (1f - amount)).toInt()
+        val b = (Color.blue(color) * (1f - amount)).toInt()
+        return Color.rgb(r, g, b)
+    }
+
+    /** Glassy gradient panel/button background with a glowing edge. */
+    private fun buttonBackground(fill: Int, stroke: Int): android.graphics.drawable.Drawable {
+        fun gradient(f: Int, st: Int, width: Int): GradientDrawable {
+            val drawable = GradientDrawable(
+                GradientDrawable.Orientation.TOP_BOTTOM,
+                intArrayOf(lighten(f, 0.16f), f, darken(f, 0.18f))
+            )
+            drawable.cornerRadius = dp(14).toFloat()
+            drawable.setStroke(width, st)
+            return drawable
+        }
+        // Tactile pressed state: darker fill, brighter glowing edge.
+        val states = android.graphics.drawable.StateListDrawable()
+        states.addState(
+            intArrayOf(android.R.attr.state_pressed),
+            gradient(darken(fill, 0.30f), lighten(stroke, 0.45f), dp(3))
+        )
+        states.addState(
+            intArrayOf(android.R.attr.state_focused),
+            gradient(fill, lighten(stroke, 0.35f), dp(3))
+        )
+        states.addState(intArrayOf(), gradient(fill, stroke, dp(2)))
+        return states
+    }
+
+    /** Rich dark gradient for screen backgrounds. */
+    private fun screenBackground(): GradientDrawable = GradientDrawable(
+        GradientDrawable.Orientation.TOP_BOTTOM,
+        intArrayOf(DarkColors.BG_TOP, DarkColors.BG, darken(DarkColors.BG, 0.4f))
+    )
+
+    private fun styleButton(button: Button, fill: Int, stroke: Int, textColor: Int = DarkColors.TEXT) {
         button.background = buttonBackground(fill, stroke)
         button.setTextColor(textColor)
         button.isAllCaps = false
@@ -530,16 +646,16 @@ class MainActivity : Activity() {
         val button = Button(this)
         button.text = text
         button.textSize = textSizeSp
-        styleButton(button, CryptColors.PANEL, CryptColors.PURPLE)
+        styleButton(button, DarkColors.PANEL, DarkColors.PURPLE)
         button.setOnClickListener { onClick(button) }
         return button
     }
 
     private fun setButtonActive(button: Button, active: Boolean, danger: Boolean = false) {
         when {
-            active && danger -> styleButton(button, CryptColors.RED, CryptColors.RED)
-            active -> styleButton(button, CryptColors.PURPLE, CryptColors.PURPLE_BRIGHT)
-            else -> styleButton(button, CryptColors.PANEL, CryptColors.PURPLE)
+            active && danger -> styleButton(button, DarkColors.RED, DarkColors.RED)
+            active -> styleButton(button, DarkColors.PURPLE, DarkColors.PURPLE_BRIGHT)
+            else -> styleButton(button, DarkColors.PANEL, DarkColors.PURPLE)
         }
     }
 
@@ -547,7 +663,7 @@ class MainActivity : Activity() {
         val view = TextView(this)
         view.text = text
         view.textSize = textSizeSp
-        view.setTextColor(CryptColors.TEXT)
+        view.setTextColor(DarkColors.TEXT)
         if (bold) view.setTypeface(view.typeface, Typeface.BOLD)
         view.setPadding(dp(6), dp(8), dp(6), dp(8))
         return view
@@ -555,7 +671,7 @@ class MainActivity : Activity() {
 
     private fun hint(text: String): TextView {
         val view = label(text, 16f)
-        view.setTextColor(CryptColors.MUTED)
+        view.setTextColor(DarkColors.MUTED)
         return view
     }
 
@@ -606,7 +722,7 @@ class MainActivity : Activity() {
             column.addView(view, params)
         }
         val scroll = ScrollView(this)
-        scroll.setBackgroundColor(CryptColors.BG)
+        scroll.background = screenBackground()
         scroll.addView(
             column,
             ViewGroup.LayoutParams(
@@ -626,7 +742,7 @@ class MainActivity : Activity() {
         val dialog = Dialog(this)
         val column = LinearLayout(this)
         column.orientation = LinearLayout.VERTICAL
-        column.setBackgroundColor(CryptColors.BG)
+        column.background = screenBackground()
         column.setPadding(dp(14), dp(14), dp(14), dp(14))
         column.addView(label(title, 20f, bold = true))
         val optionsColumn = LinearLayout(this)
@@ -678,7 +794,7 @@ class MainActivity : Activity() {
         val dialog = Dialog(this)
         val column = LinearLayout(this)
         column.orientation = LinearLayout.VERTICAL
-        column.setBackgroundColor(CryptColors.BG)
+        column.background = screenBackground()
         column.setPadding(dp(16), dp(16), dp(16), dp(16))
         column.addView(label(title, 20f, bold = true))
         column.addView(label(message, 17f))
@@ -686,7 +802,7 @@ class MainActivity : Activity() {
             dialog.dismiss()
             onConfirm()
         }
-        styleButton(confirmButton, CryptColors.RED_DARK, CryptColors.RED)
+        styleButton(confirmButton, DarkColors.RED_DARK, DarkColors.RED)
         column.addView(
             confirmButton,
             LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(60)).apply {
@@ -710,15 +826,15 @@ class MainActivity : Activity() {
         val dialog = Dialog(this)
         val column = LinearLayout(this)
         column.orientation = LinearLayout.VERTICAL
-        column.setBackgroundColor(CryptColors.BG)
+        column.background = screenBackground()
         column.setPadding(dp(16), dp(16), dp(16), dp(16))
         column.addView(label(title, 20f, bold = true))
         val input = EditText(this)
         input.setText(initial)
         input.setSelection(input.text.length)
         input.textSize = 19f
-        input.setTextColor(CryptColors.TEXT)
-        input.setHintTextColor(CryptColors.MUTED)
+        input.setTextColor(DarkColors.TEXT)
+        input.setHintTextColor(DarkColors.MUTED)
         input.minHeight = dp(60)
         if (numeric) input.inputType = InputType.TYPE_CLASS_NUMBER
         column.addView(
@@ -770,6 +886,10 @@ class MainActivity : Activity() {
         seek.max = 100
         seek.progress = initialPercent.coerceIn(0, 100)
         seek.minHeight = dp(56)
+        seek.progressTintList = ColorStateList.valueOf(DarkColors.ACCENT)
+        seek.thumbTintList = ColorStateList.valueOf(DarkColors.PURPLE_BRIGHT)
+        seek.progressBackgroundTintList =
+            ColorStateList.valueOf(DarkColors.ACCENT_SOFT)
         seek.setPadding(dp(16), dp(16), dp(16), dp(16))
         seek.setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
             override fun onProgressChanged(seekBar: SeekBar?, progress: Int, fromUser: Boolean) {
@@ -801,10 +921,38 @@ class MainActivity : Activity() {
     // Root layout: transport (always visible) + tabs + content + status
     // =====================================================================
 
+    /** Rebuild the whole interface (theme change). Song and playback stay. */
+    private fun rebuildUi() {
+        val tab = currentTab
+        buildRootLayout()
+        showTab(tab)
+        if (keyboardPanelOpen) refreshKeyboardPanel()
+        updateTransport()
+    }
+
     private fun buildRootLayout() {
         val root = LinearLayout(this)
         root.orientation = LinearLayout.VERTICAL
-        root.setBackgroundColor(CryptColors.BG)
+        root.background = screenBackground()
+
+        // Desktop-DAW menu bar: File / Edit / View / Tools / Help.
+        val menuBar = LinearLayout(this)
+        menuBar.orientation = LinearLayout.HORIZONTAL
+        menuBar.setBackgroundColor(DarkColors.PANEL_DARK)
+        menuBar.setPadding(dp(4), dp(2), dp(4), dp(2))
+        val titleLabel = label("DarkToneDAW Lite", 16f, bold = true)
+        titleLabel.setTextColor(DarkColors.ACCENT)
+        menuBar.addView(titleLabel)
+        for (menuName in listOf("File", "Edit", "View", "Tools", "Help")) {
+            val menuButton = btn("$menuName ▾", 16f) { showDesktopMenu(menuName) }
+            menuBar.addView(
+                menuButton,
+                LinearLayout.LayoutParams(0, dp(52), 1f).apply {
+                    setMargins(dp(2), 0, dp(2), 0)
+                }
+            )
+        }
+        root.addView(menuBar)
 
         // Transport row 1: Play/Stop, Pattern/Song mode, record-arm.
         playButton = btn("Play", 20f) { togglePlay() }
@@ -891,7 +1039,7 @@ class MainActivity : Activity() {
         root.addView(tabsScroll)
 
         contentFrame = FrameLayout(this)
-        contentFrame.setBackgroundColor(CryptColors.BG)
+        contentFrame.background = screenBackground()
         root.addView(
             contentFrame,
             LinearLayout.LayoutParams(
@@ -902,15 +1050,15 @@ class MainActivity : Activity() {
         )
 
         statusText = label("", 16f)
-        statusText.setTextColor(CryptColors.MUTED)
+        statusText.setTextColor(DarkColors.MUTED)
         statusText.minHeight = dp(52)
         savedText = label("", 15f, bold = true)
-        savedText.setTextColor(CryptColors.PURPLE_BRIGHT)
+        savedText.setTextColor(DarkColors.PURPLE_BRIGHT)
         savedText.gravity = Gravity.CENTER
         val statusRow = LinearLayout(this)
         statusRow.orientation = LinearLayout.HORIZONTAL
         statusRow.gravity = Gravity.CENTER_VERTICAL
-        statusRow.setBackgroundColor(CryptColors.PANEL_DARK)
+        statusRow.setBackgroundColor(DarkColors.PANEL_DARK)
         statusRow.addView(
             statusText,
             LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
@@ -934,7 +1082,7 @@ class MainActivity : Activity() {
         // keyboard. It is not a floating overlay.
         keyboardPanel = LinearLayout(this)
         keyboardPanel.orientation = LinearLayout.VERTICAL
-        keyboardPanel.setBackgroundColor(CryptColors.PANEL_DARK)
+        keyboardPanel.setBackgroundColor(DarkColors.PANEL_DARK)
         keyboardPanel.visibility = View.GONE
         root.addView(
             keyboardPanel,
@@ -999,10 +1147,10 @@ class MainActivity : Activity() {
         if (!::playButton.isInitialized) return
         if (player.playing) {
             playButton.text = "Stop"
-            styleButton(playButton, CryptColors.RED, CryptColors.RED)
+            styleButton(playButton, DarkColors.RED, DarkColors.RED)
         } else {
             playButton.text = "Play"
-            styleButton(playButton, CryptColors.PURPLE, CryptColors.PURPLE_BRIGHT)
+            styleButton(playButton, DarkColors.PURPLE, DarkColors.PURPLE_BRIGHT)
         }
         modeButton.text = if (modeSong) "Mode: Song ▾" else "Mode: Pattern ▾"
         recordArmButton.text = if (recordArm) "Record: ON" else "Record: Off"
@@ -1016,9 +1164,9 @@ class MainActivity : Activity() {
         panelPlayButton?.let { button ->
             button.text = if (player.playing) "Stop" else "Play"
             if (player.playing) {
-                styleButton(button, CryptColors.RED, CryptColors.RED)
+                styleButton(button, DarkColors.RED, DarkColors.RED)
             } else {
-                styleButton(button, CryptColors.PURPLE, CryptColors.PURPLE_BRIGHT)
+                styleButton(button, DarkColors.PURPLE, DarkColors.PURPLE_BRIGHT)
             }
         }
         panelRecordButton?.let { button ->
@@ -1032,7 +1180,24 @@ class MainActivity : Activity() {
             player.stopTransport()
             recordingNotes.clear()
             setStatus("Stopped.")
+        } else if (recordArm && overdubCountIn) {
+            // One bar of count-in clicks, then the loop starts.
+            val beatMs = (60000.0 / project.bpm.coerceIn(40.0, 240.0)).toLong()
+            setStatus("Count-in... get ready to play over it!")
+            for (beat in 0 until 4) {
+                handler.postDelayed({
+                    previewNote(InstrumentId.RIM, if (beat == 0) 84 else 72)
+                    setStatus("Count-in: ${beat + 1} of 4...")
+                }, beat * beatMs)
+            }
+            handler.postDelayed({
+                if (recordArm) beginOverdubPass("count-in finished")
+                player.play(modeSong, currentPatternIndex)
+                updateTransport()
+                setStatus("Go! Playing over the loop — this pass is a new layer.")
+            }, 4 * beatMs)
         } else {
+            if (recordArm) beginOverdubPass("Play pressed")
             player.play(modeSong, currentPatternIndex)
             setStatus(
                 if (modeSong) "Playing the whole song."
@@ -1059,6 +1224,11 @@ class MainActivity : Activity() {
 
     private fun toggleRecordArm() {
         recordArm = !recordArm
+        if (recordArm) {
+            beginOverdubPass("Record turned on")
+        } else {
+            currentPassLayerId = null
+        }
         updateTransport()
         setStatus(
             if (recordArm) {
@@ -1103,38 +1273,1980 @@ class MainActivity : Activity() {
 
     private fun showChannelChoice(onPicked: (() -> Unit)? = null) {
         val options = pattern.channels.mapIndexed { index, eachChannel ->
-            "${index + 1}. ${Names.instrument(eachChannel.instrument)}" +
+            "${index + 1}. ${eachChannel.displayName()}" +
                 if (index == selectedChannelIndex) "  (chosen now)" else ""
         }
         showChoice("Choose a channel", options) { index ->
+            val switched = index != selectedChannelIndex
             selectedChannelIndex = index
+            if (switched && recordArm && player.playing) {
+                beginOverdubPass("switched channel")
+            }
+            if (stepInputOn) stepInput.channelIndex = index
             setStatus(
-                "${Names.instrument(channel.instrument)} channel chosen. " +
+                "${channelLabel(selectedChannelIndex)} chosen. " +
                     "Keys, Piano Roll and Mixer now work on this channel."
             )
             if (onPicked != null) onPicked() else refreshContent()
         }
     }
 
+    /**
+     * Instrument picker: plain categories, tap a sound to hear it and use it.
+     * The picker stays open so Bunny can try sounds; Close when happy.
+     * [onPick] runs on every tap (apply + preview handled by caller or here).
+     */
+    private fun showInstrumentPicker(
+        title: String,
+        current: InstrumentId,
+        previewChannelIndex: Int = -1,
+        onClose: (() -> Unit)? = null,
+        onPick: (InstrumentId) -> Unit
+    ) {
+        val dialog = Dialog(this)
+        val column = LinearLayout(this)
+        column.orientation = LinearLayout.VERTICAL
+        column.background = screenBackground()
+        column.setPadding(dp(14), dp(14), dp(14), dp(14))
+        column.addView(label(title, 20f, bold = true))
+        column.addView(hint("Tap a sound to hear it and use it. Close when you like it."))
+        val searchInput = EditText(this)
+        searchInput.hint = "Search sounds (try: kick, dark, choir, guitar)"
+        searchInput.textSize = 18f
+        searchInput.setTextColor(DarkColors.TEXT)
+        searchInput.setHintTextColor(DarkColors.MUTED)
+        searchInput.minHeight = dp(60)
+        column.addView(searchInput)
+        val listColumn = LinearLayout(this)
+        listColumn.orientation = LinearLayout.VERTICAL
+        val listScroll = ScrollView(this)
+        listScroll.addView(listColumn)
+        var chosen = current
+        var currentCategory: InstrumentCategory? = null
+        fun fillList(category: InstrumentCategory?) {
+            currentCategory = category
+            listColumn.removeAllViews()
+            val query = searchInput.text.toString().trim().lowercase()
+            val instruments = InstrumentId.values().filter {
+                (category == null || it.category == category) &&
+                    (query.isEmpty() ||
+                        it.displayName.lowercase().contains(query) ||
+                        it.category.displayName.lowercase().contains(query))
+            }
+            if (instruments.isEmpty()) {
+                listColumn.addView(
+                    hint("No sounds match \"$query\". Try a shorter word, like \"kick\" or \"dark\".")
+                )
+            }
+            var lastCategory: InstrumentCategory? = null
+            for (inst in instruments) {
+                if (category == null && inst.category != lastCategory) {
+                    lastCategory = inst.category
+                    listColumn.addView(label(inst.category.displayName, 18f, bold = true))
+                }
+                val button = btn(
+                    Names.instrument(inst) + if (inst == chosen) "  (sound now)" else "",
+                    18f
+                ) {
+                    chosen = inst
+                    onPick(inst)
+                    fillList(category)
+                    val midi = if (previewChannelIndex >= 0 &&
+                        pattern.channels.getOrNull(previewChannelIndex)?.sampleFileName != null
+                    ) {
+                        pattern.channels[previewChannelIndex].sampleRootMidi
+                    } else {
+                        inst.defaultMidi
+                    }
+                    previewNote(inst, midi, previewChannelIndex)
+                }
+                button.gravity = Gravity.CENTER_VERTICAL or Gravity.START
+                setButtonActive(button, inst == chosen)
+                listColumn.addView(
+                    button,
+                    LinearLayout.LayoutParams(
+                        ViewGroup.LayoutParams.MATCH_PARENT, dp(60)
+                    ).apply { setMargins(0, dp(3), 0, dp(3)) }
+                )
+            }
+        }
+        val categoryRow = LinearLayout(this)
+        categoryRow.orientation = LinearLayout.HORIZONTAL
+        val categoryButtons = mutableListOf<Button>()
+        val categories: List<InstrumentCategory?> =
+            listOf(null) + InstrumentCategory.values().toList()
+        for (cat in categories) {
+            val button = btn(cat?.displayName ?: "All", 16f) {
+                for (b in categoryButtons) setButtonActive(b, b == it)
+                fillList(cat)
+            }
+            button.minWidth = dp(110)
+            button.minimumWidth = dp(110)
+            categoryButtons.add(button)
+            categoryRow.addView(
+                button,
+                LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.WRAP_CONTENT, dp(56)
+                ).apply { setMargins(dp(3), dp(3), dp(3), dp(3)) }
+            )
+        }
+        setButtonActive(categoryButtons[0], true)
+        searchInput.addTextChangedListener(object : android.text.TextWatcher {
+            override fun beforeTextChanged(s: CharSequence?, a: Int, b: Int, c: Int) {}
+            override fun onTextChanged(s: CharSequence?, a: Int, b: Int, c: Int) {
+                fillList(currentCategory)
+            }
+            override fun afterTextChanged(s: android.text.Editable?) {}
+        })
+        val categoryScroll = HorizontalScrollView(this)
+        categoryScroll.isHorizontalScrollBarEnabled = false
+        categoryScroll.addView(categoryRow)
+        column.addView(categoryScroll)
+        fillList(null)
+        column.addView(
+            listScroll,
+            LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f)
+        )
+        val closeButton = btn("Close — keep this sound", 18f) {
+            dialog.dismiss()
+            if (onClose != null) onClose() else refreshContent()
+        }
+        column.addView(
+            closeButton,
+            LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(60)).apply {
+                setMargins(0, dp(10), 0, 0)
+            }
+        )
+        dialog.setContentView(column)
+        dialog.window?.setLayout(
+            ViewGroup.LayoutParams.MATCH_PARENT,
+            ViewGroup.LayoutParams.MATCH_PARENT
+        )
+        dialog.show()
+    }
+
     /** Visible instrument drop-down — swapping a channel's sound, notes stay. */
     private fun showInstrumentChoice(channelIndex: Int) {
         val target = pattern.channels[channelIndex]
-        val options = InstrumentId.values().map { instrument ->
-            Names.instrument(instrument) +
-                if (instrument == target.instrument) "  (sound now)" else ""
-        }
-        showChoice(
+        showInstrumentPicker(
             "Choose the sound for channel ${channelIndex + 1} (notes stay the same)",
-            options
-        ) { index ->
-            target.instrument = InstrumentId.values()[index]
+            target.instrument,
+            previewChannelIndex = channelIndex
+        ) { inst ->
+            val fresh = Channel.defaultFor(inst)
+            target.instrument = inst
+            target.shape = fresh.shape.copy()
+            target.drive = fresh.drive; target.cutoff = fresh.cutoff
+            target.delaySend = fresh.delaySend; target.reverbSend = fresh.reverbSend
+            target.chorusSend = fresh.chorusSend
             selectedChannelIndex = channelIndex
             setStatus(
                 "Channel ${channelIndex + 1} now sounds like " +
-                    "${Names.instrument(target.instrument)}. The notes did not change."
+                    "${Names.instrument(inst)}, with its main sound as designed. " +
+                    "Notes did not change. Tweak it in Shape Sound."
             )
+            scheduleAutosave()
+        }
+    }
+
+    // ---- Channel rows: add / duplicate / remove / rename (song-wide) ----
+
+    private fun addChannel(instrument: InstrumentId, copyFromIndex: Int = -1) {
+        if (pattern.channels.size >= MAX_CHANNELS) {
+            setStatus("That is the most channels DarkToneDAW Lite can have ($MAX_CHANNELS). " +
+                "Remove one first if you need a different sound.")
+            return
+        }
+        for (eachPattern in project.patterns) {
+            val newChannel = if (copyFromIndex >= 0) {
+                val copy = eachPattern.channels[copyFromIndex].copy()
+                if (eachPattern !== pattern) copy.notes.clear()
+                copy.name = uniqueChannelName(copy.displayName() + " copy")
+                copy
+            } else {
+                Channel.defaultFor(instrument)
+            }
+            eachPattern.channels.add(newChannel)
+        }
+        selectedChannelIndex = pattern.channels.size - 1
+        player.syncLivePattern(pattern)
+        scheduleAutosave()
+        refreshContent()
+        setStatus(
+            "Channel ${pattern.channels.size} added: " +
+                "${channelLabel(selectedChannelIndex)}. " +
+                "It is in every pattern, ready for blocks."
+        )
+        previewNote(channel.instrument, channel.instrument.defaultMidi, selectedChannelIndex)
+    }
+
+    private fun uniqueChannelName(base: String): String {
+        val existing = pattern.channels.map { it.displayName() }.toSet()
+        if (base !in existing) return base
+        var n = 2
+        while ("$base $n" in existing) n++
+        return "$base $n"
+    }
+
+    private fun showAddChannel() {
+        if (pattern.channels.size >= MAX_CHANNELS) {
+            setStatus("That is the most channels DarkToneDAW Lite can have ($MAX_CHANNELS).")
+            return
+        }
+        var addedIndex = -1
+        showInstrumentPicker(
+            "Add a channel — tap a sound to add it (${pattern.channels.size} of $MAX_CHANNELS now)",
+            InstrumentId.BASS,
+            onClose = {
+                if (addedIndex >= 0) {
+                    selectedChannelIndex = addedIndex
+                    scheduleAutosave()
+                    refreshContent()
+                    setStatus(
+                        "Channel ${addedIndex + 1} added: " +
+                            "${channelLabel(addedIndex)}. It is in every pattern."
+                    )
+                } else {
+                    refreshContent()
+                }
+            }
+        ) { inst ->
+            if (addedIndex < 0) {
+                for (eachPattern in project.patterns) {
+                    eachPattern.channels.add(Channel.defaultFor(inst))
+                }
+                addedIndex = pattern.channels.size - 1
+                selectedChannelIndex = addedIndex
+                player.syncLivePattern(pattern)
+            } else {
+                pattern.channels[addedIndex].instrument = inst
+                player.syncLivePattern(pattern)
+            }
+            previewNote(inst, inst.defaultMidi, addedIndex)
+        }
+    }
+
+    private fun duplicateChannel(index: Int) {
+        if (pattern.channels.size >= MAX_CHANNELS) {
+            setStatus("That is the most channels DarkToneDAW Lite can have ($MAX_CHANNELS).")
+            return
+        }
+        addChannel(pattern.channels[index].instrument, copyFromIndex = index)
+    }
+
+    private fun removeChannel(index: Int) {
+        if (pattern.channels.size <= 1) {
+            setStatus("A song needs at least one channel.")
+            return
+        }
+        val labelText = channelLabel(index)
+        val noteCount = project.patterns.sumOf {
+            it.channels.getOrNull(index)?.notes?.size ?: 0
+        }
+        showConfirm(
+            "Remove channel?",
+            "Remove \"$labelText\" from every pattern? " +
+                "It has $noteCount notes in the song. This cannot be undone.",
+            "Yes, remove it"
+        ) {
+            for (eachPattern in project.patterns) {
+                if (index in eachPattern.channels.indices) {
+                    eachPattern.channels.removeAt(index)
+                }
+            }
+            selectedChannelIndex = selectedChannelIndex.coerceIn(
+                0, pattern.channels.size - 1)
+            player.syncLivePattern(pattern)
+            scheduleAutosave()
             refreshContent()
-            previewNote(target.instrument, ProjectFactory.defaultMidi(target.instrument))
+            setStatus("\"$labelText\" removed. ${pattern.channels.size} channels left.")
+        }
+    }
+
+    private fun renameChannel(index: Int) {
+        val target = pattern.channels[index]
+        showTextInput(
+            "Name for channel ${index + 1}",
+            target.displayName(), false
+        ) { name ->
+            for (eachPattern in project.patterns) {
+                eachPattern.channels.getOrNull(index)?.name = name
+            }
+            scheduleAutosave()
+            refreshContent()
+            setStatus("Channel ${index + 1} is now called \"$name\".")
+        }
+    }
+
+    // ---- My Sounds (saved sound presets, reusable across songs) ----
+
+    private fun mySoundsFile(): File = File(filesDir, "my_sounds.json")
+
+    private fun loadMySounds() {
+        try {
+            val file = mySoundsFile()
+            if (file.exists()) {
+                mySounds.clear()
+                mySounds.addAll(ProjectIO.loadUserSoundPresets(file.readText()))
+            }
+        } catch (e: Exception) {
+            // Broken My Sounds file: start empty, song still works.
+        }
+    }
+
+    private fun saveMySounds() {
+        try {
+            mySoundsFile().writeText(ProjectIO.saveUserSoundPresets(mySounds))
+        } catch (e: Exception) {
+            // ignore
+        }
+    }
+
+    /** Our own bundled rendered sounds from assets (licence-clean, ours). */
+    private fun loadBundledSamples(): Map<InstrumentId, Pair<FloatArray, Int>> {
+        val result = mutableMapOf<InstrumentId, Pair<FloatArray, Int>>()
+        try {
+            val names = assets.list("bundled") ?: return result
+            for (name in names) {
+                // File names look like DARK_PIANO_60.wav (instrument_rootMidi).
+                val base = name.removeSuffix(".wav")
+                val split = base.lastIndexOf('_')
+                if (split <= 0) continue
+                val inst = try {
+                    InstrumentId.valueOf(base.substring(0, split))
+                } catch (e: IllegalArgumentException) {
+                    continue
+                }
+                val root = base.substring(split + 1).toIntOrNull() ?: continue
+                val bytes = assets.open("bundled/$name").use { it.readBytes() }
+                val mono = AudioTools.decodeWavToMono48k(bytes)
+                if (mono.isNotEmpty()) result[inst] = mono to root
+            }
+        } catch (e: Exception) {
+            // No bundled sounds: synth voices play instead.
+        }
+        return result
+    }
+
+    // ---- Shape Sound: per-channel distortion / pitch / tone / more ----
+
+    private fun showShapeSound(channelIndex: Int) {
+        selectedChannelIndex = channelIndex
+        val target = pattern.channels[channelIndex]
+        val shape = target.shape
+        val dialog = Dialog(this)
+        val column = LinearLayout(this)
+        column.orientation = LinearLayout.VERTICAL
+        column.background = screenBackground()
+        column.setPadding(dp(14), dp(14), dp(14), dp(14))
+        column.addView(label("Main Sound — ${channelLabel(channelIndex)}", 20f, bold = true))
+        column.addView(
+            hint(
+                "Main sound = how every new block on this row starts. " +
+                    "Move a slider and hear it change while the pattern plays. " +
+                    "Blocks with their own tweak (★) keep their tweak on top."
+            )
+        )
+        val controls = LinearLayout(this)
+        controls.orientation = LinearLayout.VERTICAL
+        fun hear() {
+            if (!player.playing) {
+                previewNote(
+                    target.instrument,
+                    if (target.sampleFileName != null) target.sampleRootMidi
+                    else target.instrument.defaultMidi,
+                    channelIndex
+                )
+            }
+        }
+        val hearButton = btn("▶ Hear This Sound", 18f) { hear() }
+        controls.addView(hearButton)
+
+        // Main six big controls.
+        controls.addView(label("Main shaping", 18f, bold = true))
+        val distTypeButton = btn(
+            "Distortion kind: ${shape.distortionType.displayName} ▾", 17f
+        ) { button ->
+            showChoice(
+                "What kind of distortion?",
+                DistortionType.values().map { it.displayName }
+            ) { index ->
+                shape.distortionType = DistortionType.values()[index]
+                (button as? Button)?.text =
+                    "Distortion kind: ${shape.distortionType.displayName} ▾"
+                scheduleAutosave()
+                hear()
+            }
+        }
+        controls.addView(distTypeButton)
+        controls.addView(sliderRow(
+            "Distortion", (shape.distortion * 100).roundToInt(), { "$it%" }
+        ) { shape.distortion = it / 100f })
+        controls.addView(sliderRow(
+            "Pitch",
+            ((shape.pitchSemitones + 24.0) / 48.0 * 100).roundToInt(),
+            { percent ->
+                val semis = (percent / 100.0 * 48.0 - 24.0).roundToInt()
+                if (semis == 0) "Normal" else "%+d notes".format(semis)
+            }
+        ) { percent ->
+            shape.pitchSemitones = (percent / 100.0 * 48.0 - 24.0).roundToInt().toDouble()
+        })
+        controls.addView(sliderRow(
+            "Tone",
+            ((shape.tone + 1f) * 50f).roundToInt(),
+            { percent ->
+                when {
+                    percent < 45 -> "Darker ${50 - percent}"
+                    percent > 55 -> "Brighter ${percent - 50}"
+                    else -> "Original"
+                }
+            }
+        ) { percent -> shape.tone = (percent / 50f - 1f).coerceIn(-1f, 1f) })
+        controls.addView(sliderRow(
+            "Length",
+            ((kotlin.math.ln(shape.lengthScale.toDouble()) /
+                kotlin.math.ln(5.0)) * 50 + 50).roundToInt(),
+            { percent ->
+                val scale = Math.pow(5.0, (percent - 50) / 50.0)
+                if (kotlin.math.abs(scale - 1.0) < 0.06) "Normal"
+                else "%.0f%%".format(scale * 100)
+            }
+        ) { percent ->
+            shape.lengthScale = Math.pow(5.0, (percent - 50) / 50.0).toFloat()
+                .coerceIn(0.08f, 5f)
+        })
+        controls.addView(sliderRow(
+            "Volume", (target.volume * 100).roundToInt(), { "$it%" }
+        ) { target.volume = it / 100f })
+        controls.addView(sliderRow(
+            "Pan",
+            ((target.pan + 1f) * 50f).roundToInt(),
+            { percent ->
+                when {
+                    percent < 45 -> "Left ${50 - percent}"
+                    percent > 55 -> "Right ${percent - 50}"
+                    else -> "Centre"
+                }
+            }
+        ) { percent -> target.pan = (percent / 50f - 1f).coerceIn(-1f, 1f) })
+
+        // More controls, expandable so the main six stay uncluttered.
+        val moreBox = LinearLayout(this)
+        moreBox.orientation = LinearLayout.VERTICAL
+        moreBox.visibility = View.GONE
+        val moreButton = btn("More shaping ▾", 17f) { button ->
+            val show = moreBox.visibility != View.VISIBLE
+            moreBox.visibility = if (show) View.VISIBLE else View.GONE
+            (button as? Button)?.text = if (show) "More shaping ▲" else "More shaping ▾"
+        }
+        controls.addView(moreButton)
+        moreBox.addView(sliderRow(
+            "Fine pitch",
+            ((shape.fineCents + 100.0) / 2.0).roundToInt(),
+            { percent ->
+                val cents = percent * 2 - 100
+                if (cents == 0) "In tune" else "%+d cents".format(cents)
+            }
+        ) { percent -> shape.fineCents = (percent * 2 - 100).toDouble() })
+        val octaveButton = btn("Octave: ${shape.octave} ▾", 17f) { button ->
+            showChoice(
+                "Octave shift for this channel",
+                listOf("-2 octaves", "-1 octave", "Normal", "+1 octave", "+2 octaves")
+            ) { index ->
+                shape.octave = index - 2
+                (button as? Button)?.text = "Octave: ${shape.octave} ▾"
+                scheduleAutosave()
+                hear()
+            }
+        }
+        moreBox.addView(octaveButton)
+        moreBox.addView(sliderRow(
+            "Attack",
+            ((kotlin.math.ln(shape.attackScale.toDouble()) /
+                kotlin.math.ln(6.0)) * 50 + 50).roundToInt(),
+            { percent ->
+                val scale = Math.pow(6.0, (percent - 50) / 50.0)
+                when {
+                    scale < 0.7 -> "Sharper"
+                    scale > 1.6 -> "Softer"
+                    else -> "Normal"
+                }
+            }
+        ) { percent ->
+            shape.attackScale = Math.pow(6.0, (percent - 50) / 50.0).toFloat()
+                .coerceIn(0.1f, 6f)
+        })
+        moreBox.addView(sliderRow(
+            "Warmth", (shape.warmth * 100).roundToInt(), { "$it%" }
+        ) { shape.warmth = it / 100f })
+        moreBox.addView(sliderRow(
+            "Drive", (target.drive * 100).roundToInt(), { "$it%" }
+        ) { target.drive = it / 100f })
+        moreBox.addView(sliderRow(
+            "Filter cutoff", (target.cutoff * 100).roundToInt(), { "$it%" }
+        ) { target.cutoff = it / 100f })
+        moreBox.addView(sliderRow(
+            "Resonance", (shape.resonance * 100).roundToInt(), { "$it%" }
+        ) { shape.resonance = it / 100f })
+        moreBox.addView(sliderRow(
+            "Glide", (shape.glide * 100).roundToInt(), { "$it%" }
+        ) { shape.glide = it / 100f })
+        moreBox.addView(hint("Glide: notes slide into each other (melodic sounds)."))
+        moreBox.addView(sliderRow(
+            "Detune width", (shape.detuneWidth / 2.5f * 100).roundToInt(), { "$it%" }
+        ) { shape.detuneWidth = it / 100f * 2.5f })
+        moreBox.addView(sliderRow(
+            "Sidechain", (shape.sidechain * 100).roundToInt(), { "$it%" }
+        ) { shape.sidechain = it / 100f })
+        moreBox.addView(hint("Sidechain: how much the kick pushes this bass down (pumping)."))
+        moreBox.addView(sliderRow(
+            "Sustain",
+            if (shape.sustain < 0f) 50 else (shape.sustain * 100).roundToInt(),
+            { percent -> if (shape.sustain < 0f) "Instrument's" else "$percent%" }
+        ) { percent -> shape.sustain = percent / 100f })
+        moreBox.addView(sliderRow(
+            "LFO wobble", (shape.lfoAmount * 100).roundToInt(), { "$it%" }
+        ) { shape.lfoAmount = it / 100f })
+        moreBox.addView(sliderRow(
+            "LFO speed", (shape.lfoRate * 100).roundToInt(), { "$it%" }
+        ) { shape.lfoRate = it / 100f })
+        moreBox.addView(sliderRow(
+            "Trance gate", (shape.gateAmount * 100).roundToInt(), { "$it%" }
+        ) { shape.gateAmount = it / 100f })
+        moreBox.addView(sliderRow(
+            "Stutter", (shape.stutterAmount * 100).roundToInt(), { "$it%" }
+        ) { shape.stutterAmount = it / 100f })
+        moreBox.addView(sliderRow(
+            "Chorus", (target.chorusSend * 100).roundToInt(), { "$it%" }
+        ) { target.chorusSend = it / 100f })
+        moreBox.addView(sliderRow(
+            "Delay echo", (target.delaySend * 100).roundToInt(), { "$it%" }
+        ) { target.delaySend = it / 100f })
+        moreBox.addView(sliderRow(
+            "Reverb", (target.reverbSend * 100).roundToInt(), { "$it%" }
+        ) { target.reverbSend = it / 100f })
+        controls.addView(moreBox)
+
+        // Presets: built-in starting points + My Sounds.
+        controls.addView(label("Sound presets", 18f, bold = true))
+        val presetButton = btn("Starting-point presets ▾", 17f) {
+            val presets = SoundPresets.forInstrument(target.instrument)
+            showChoice(
+                "Presets for ${Names.instrument(target.instrument)}",
+                presets.map { it.name }
+            ) { index ->
+                presets[index].applyTo(target)
+                dialog.dismiss()
+                scheduleAutosave()
+                setStatus("Preset \"${presets[index].name}\" on ${channelLabel(channelIndex)}.")
+                showShapeSound(channelIndex)
+                hear()
+            }
+        }
+        controls.addView(presetButton)
+        val mySoundsButton = btn("My Sounds ▾", 17f) {
+            val all = (mySounds + project.userSoundPresets)
+                .distinctBy { it.name }
+            if (all.isEmpty()) {
+                setStatus("No saved sounds yet. Shape a sound you love, then tap Save This Sound.")
+            } else {
+                showChoice(
+                    "My Sounds (tap to use)",
+                    all.map { "${it.name} — ${Names.instrument(it.instrument)}" }
+                ) { index ->
+                    all[index].applyTo(target)
+                    dialog.dismiss()
+                    scheduleAutosave()
+                    setStatus("Your sound \"${all[index].name}\" is on ${channelLabel(channelIndex)}.")
+                    showShapeSound(channelIndex)
+                    hear()
+                }
+            }
+        }
+        controls.addView(mySoundsButton)
+        val saveSoundButton = btn("Save This Sound (My Sounds)", 17f) {
+            showTextInput(
+                "Name this sound",
+                uniqueChannelName(target.displayName() + " sound"), false
+            ) { name ->
+                val preset = UserSoundPreset.fromChannel(name, target)
+                mySounds.removeAll { it.name == name }
+                mySounds.add(preset)
+                saveMySounds()
+                project.userSoundPresets.removeAll { it.name == name }
+                project.userSoundPresets.add(preset.copy())
+                scheduleAutosave()
+                setStatus("Saved \"$name\" in My Sounds. Use it in any song.")
+            }
+        }
+        controls.addView(saveSoundButton)
+
+        // Copy / paste / reset / use everywhere / freeze.
+        controls.addView(label("Copy, reset, freeze", 18f, bold = true))
+        val copyButton = btn("Copy This Sound", 17f) {
+            shapeClipboard = UserSoundPreset.fromChannel("copied", target)
+            setStatus("Sound copied. Open Shape Sound on another channel and tap Paste.")
+        }
+        val pasteButton = btn("Paste Copied Sound", 17f) {
+            val clip = shapeClipboard
+            if (clip == null) {
+                setStatus("Nothing copied yet. Tap Copy This Sound on a channel first.")
+            } else {
+                val keepInstrument = target.instrument
+                clip.applyTo(target)
+                target.instrument = keepInstrument
+                dialog.dismiss()
+                scheduleAutosave()
+                setStatus("Copied sound pasted onto ${channelLabel(channelIndex)}.")
+                showShapeSound(channelIndex)
+                hear()
+            }
+        }
+        controls.addView(row(copyButton, pasteButton))
+        val everywhereButton = btn("Use This Sound In Every Pattern", 17f) {
+            for (eachPattern in project.patterns) {
+                val ch = eachPattern.channels.getOrNull(channelIndex) ?: continue
+                if (ch === target) continue
+                ch.instrument = target.instrument
+                ch.shape = target.shape.copy()
+                ch.volume = target.volume; ch.pan = target.pan
+                ch.drive = target.drive; ch.cutoff = target.cutoff
+                ch.delaySend = target.delaySend; ch.reverbSend = target.reverbSend
+                ch.chorusSend = target.chorusSend
+                ch.sampleFileName = target.sampleFileName
+                ch.sampleDisplayName = target.sampleDisplayName
+                ch.sampleRootMidi = target.sampleRootMidi
+            }
+            scheduleAutosave()
+            setStatus("${channelLabel(channelIndex)} now sounds the same in every pattern.")
+        }
+        controls.addView(everywhereButton)
+        val resetButton = btn("Reset To Original Sound", 17f) {
+            val fresh = Channel.defaultFor(target.instrument)
+            target.shape = SoundShape()
+            target.volume = fresh.volume; target.pan = fresh.pan
+            target.drive = fresh.drive; target.cutoff = fresh.cutoff
+            target.delaySend = fresh.delaySend; target.reverbSend = fresh.reverbSend
+            target.chorusSend = fresh.chorusSend
+            dialog.dismiss()
+            scheduleAutosave()
+            setStatus("${channelLabel(channelIndex)} is back to its original sound.")
+            showShapeSound(channelIndex)
+            hear()
+        }
+        controls.addView(resetButton)
+        val applyAllButton = btn("Apply Main Sound To All Blocks (clears ★ tweaks)", 17f) {
+            val adjusted = project.patterns.sumOf { eachPattern ->
+                eachPattern.channels.getOrNull(channelIndex)?.notes
+                    ?.count { it.hasBlockAdjustments() } ?: 0
+            }
+            showConfirm(
+                "Clear block tweaks?",
+                "This row has $adjusted blocks with their own tweak (★) in the song. " +
+                    "Clear them all so every block follows the main sound exactly?",
+                "Yes, clear tweaks"
+            ) {
+                for (eachPattern in project.patterns) {
+                    eachPattern.channels.getOrNull(channelIndex)?.notes
+                        ?.forEach { it.clearBlockAdjustments() }
+                }
+                dialog.dismiss()
+                scheduleAutosave()
+                refreshContent()
+                setStatus("Every block on ${channelLabel(channelIndex)} now follows the main sound.")
+            }
+        }
+        controls.addView(applyAllButton)
+        val freezeButton = btn("Freeze This Channel To Audio (saves phone power)", 17f) {
+            dialog.dismiss()
+            freezeChannel(channelIndex)
+        }
+        controls.addView(freezeButton)
+        controls.addView(
+            hint(
+                "Freeze renders this channel's whole song part to an audio clip " +
+                    "and mutes the channel, so the phone does less work. " +
+                    "Unmute the channel and delete the clip to go back."
+            )
+        )
+        controls.addView(hint(cpuHintText()))
+
+        val scroll = ScrollView(this)
+        scroll.addView(controls)
+        column.addView(
+            scroll,
+            LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f)
+        )
+        val closeButton = btn("Close", 18f) {
+            dialog.dismiss()
+            scheduleAutosave()
+            refreshContent()
+        }
+        column.addView(
+            closeButton,
+            LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(60)).apply {
+                setMargins(0, dp(10), 0, 0)
+            }
+        )
+        dialog.setContentView(column)
+        dialog.window?.setLayout(
+            ViewGroup.LayoutParams.MATCH_PARENT,
+            ViewGroup.LayoutParams.MATCH_PARENT
+        )
+        dialog.show()
+    }
+
+    /** Render one channel row's song part to a clip and mute the row. */
+    private fun freezeChannel(channelIndex: Int) {
+        if (project.blocks.isEmpty()) {
+            setStatus("Put some pattern blocks in the Playlist first, then freeze.")
+            return
+        }
+        setStatus("Freezing ${channelLabel(channelIndex)} to audio...")
+        val labelText = channelLabel(channelIndex)
+        val thread = Thread({
+            try {
+                val stereo = Engine.renderStemByIndex(
+                    project, channelIndex, vocalAudio, clipAudio, sampleAudio,
+                    bundledSamples
+                )
+                handler.post {
+                    val fileName = uniqueMediaName(
+                        clipsDir(), "frozen-" + safeFileName(labelText))
+                    File(clipsDir(), fileName).writeBytes(
+                        EngineBridge.writeWav(stereo, 2))
+                    clipAudio[fileName] = stereo
+                    val songSec = project.songLengthBars() * 4.0 * 60.0 / project.bpm
+                    project.audioClips.add(
+                        AudioClip(
+                            fileName = fileName,
+                            displayName = "Frozen: $labelText",
+                            startBar = 0,
+                            trimEndSec = songSec,
+                            durationSec = stereo.size / 2.0 / AudioPlayer.SAMPLE_RATE
+                        )
+                    )
+                    for (eachPattern in project.patterns) {
+                        eachPattern.channels.getOrNull(channelIndex)?.mute = true
+                    }
+                    refreshPlayerMedia()
+                    scheduleAutosave()
+                    refreshContent()
+                    setStatus(
+                        "\"$labelText\" frozen to audio and muted. " +
+                            "The frozen clip is on the Playlist."
+                    )
+                }
+            } catch (e: Exception) {
+                handler.post {
+                    setStatus("Freeze failed: ${e.message}")
+                }
+            }
+        }, "darktonedaw-freeze")
+        thread.isDaemon = true
+        thread.start()
+    }
+
+    // ---- Per-block adjustments: this hit only ----
+
+    private fun showBlockAdjust(channelIndex: Int, note: NoteEvent) {
+        selectedChannelIndex = channelIndex
+        val target = pattern.channels[channelIndex]
+        val dialog = Dialog(this)
+        val column = LinearLayout(this)
+        column.orientation = LinearLayout.VERTICAL
+        column.background = screenBackground()
+        column.setPadding(dp(14), dp(14), dp(14), dp(14))
+        column.addView(
+            label(
+                "This Block Only — ${channelLabel(channelIndex)}, " +
+                    "step ${note.startStep.roundToInt() + 1}",
+                20f, bold = true
+            )
+        )
+        column.addView(
+            hint(
+                "Block tweak = just this one hit, on top of the main sound. " +
+                    "The main sound and other blocks do not change. " +
+                    "Adjusted blocks get a ★ marker."
+            )
+        )
+        val controls = LinearLayout(this)
+        controls.orientation = LinearLayout.VERTICAL
+        fun hear() {
+            if (!player.playing) {
+                // Preview through a temporary note copy is not possible live;
+                // the channel preview still shows pitch direction honestly.
+                previewNote(
+                    target.instrument,
+                    (note.midi + note.blockPitch.roundToInt()).coerceIn(0, 127),
+                    channelIndex
+                )
+            }
+        }
+        controls.addView(btn("▶ Hear This Block's Pitch", 18f) { hear() })
+        controls.addView(sliderRow(
+            "Pitch",
+            ((note.blockPitch + 24.0) / 48.0 * 100).roundToInt(),
+            { percent ->
+                val semis = (percent / 100.0 * 48.0 - 24.0).roundToInt()
+                if (semis == 0) "Normal" else "%+d notes".format(semis)
+            }
+        ) { percent ->
+            note.blockPitch = (percent / 100.0 * 48.0 - 24.0).roundToInt().toDouble()
+        })
+        controls.addView(sliderRow(
+            "Tone",
+            ((note.blockTone + 1f) * 50f).roundToInt(),
+            { percent ->
+                when {
+                    percent < 45 -> "Darker ${50 - percent}"
+                    percent > 55 -> "Brighter ${percent - 50}"
+                    else -> "Normal"
+                }
+            }
+        ) { percent -> note.blockTone = (percent / 50f - 1f).coerceIn(-1f, 1f) })
+        controls.addView(sliderRow(
+            "Distortion",
+            if (note.blockDistortion < 0f) 0
+            else (note.blockDistortion * 100).roundToInt(),
+            { percent ->
+                if (percent == 0 && note.blockDistortion < 0f) "Channel's"
+                else "$percent%"
+            }
+        ) { percent ->
+            note.blockDistortion = if (percent == 0) -1f else percent / 100f
+        })
+        controls.addView(hint("Distortion at 0 means: use the channel's distortion."))
+        val blockDistTypeButton = btn(
+            "Distortion kind for this block: " +
+                (note.blockDistortionType?.displayName ?: "Channel's") + " ▾", 17f
+        ) { button ->
+            showChoice(
+                "Distortion kind for this block only",
+                listOf("Channel's kind") + DistortionType.values().map { it.displayName }
+            ) { index ->
+                note.blockDistortionType =
+                    if (index == 0) null else DistortionType.values()[index - 1]
+                if (note.blockDistortionType != null && note.blockDistortion < 0f) {
+                    note.blockDistortion = target.shape.distortion
+                        .takeIf { it > 0f } ?: 0.55f
+                }
+                (button as? Button)?.text =
+                    "Distortion kind for this block: " +
+                        (note.blockDistortionType?.displayName ?: "Channel's") + " ▾"
+                scheduleAutosave()
+                hear()
+            }
+        }
+        controls.addView(blockDistTypeButton)
+        controls.addView(
+            hint("Grit, Crunch, Fuzz, Bitcrush, Wavefold, Tube Warmth or Harsh Clip — just for this block.")
+        )
+        controls.addView(sliderRow(
+            "Volume",
+            (note.velocity / 1.5f * 100).roundToInt(),
+            { percent -> "${(percent * 1.5).roundToInt()}%" }
+        ) { percent -> note.velocity = (percent / 100f * 1.5f).coerceIn(0.01f, 1.5f) })
+        controls.addView(sliderRow(
+            "Length",
+            ((kotlin.math.ln(note.blockLength) / kotlin.math.ln(5.0)) * 50 + 50)
+                .roundToInt(),
+            { percent ->
+                val scale = Math.pow(5.0, (percent - 50) / 50.0)
+                if (kotlin.math.abs(scale - 1.0) < 0.06) "Normal"
+                else "%.0f%%".format(scale * 100)
+            }
+        ) { percent ->
+            note.blockLength = Math.pow(5.0, (percent - 50) / 50.0).coerceIn(0.08, 5.0)
+        })
+        controls.addView(sliderRow(
+            "Pan",
+            ((note.blockPan + 1f) * 50f).roundToInt(),
+            { percent ->
+                when {
+                    percent < 45 -> "Left ${50 - percent}"
+                    percent > 55 -> "Right ${percent - 50}"
+                    else -> "Normal"
+                }
+            }
+        ) { percent -> note.blockPan = (percent / 50f - 1f).coerceIn(-1f, 1f) })
+
+        val copyButton = btn("Copy Block Settings", 17f) {
+            blockClipboard = note.copy()
+            setStatus("Block settings copied. Open another block and tap Paste.")
+        }
+        val pasteButton = btn("Paste Block Settings", 17f) {
+            val clip = blockClipboard
+            if (clip == null) {
+                setStatus("Nothing copied yet. Tap Copy Block Settings on a block first.")
+            } else {
+                note.blockPitch = clip.blockPitch
+                note.blockTone = clip.blockTone
+                note.blockDistortion = clip.blockDistortion
+                note.blockDistortionType = clip.blockDistortionType
+                note.blockLength = clip.blockLength
+                note.blockPan = clip.blockPan
+                note.velocity = clip.velocity
+                dialog.dismiss()
+                scheduleAutosave()
+                refreshContent()
+                setStatus("Block settings pasted onto this block.")
+            }
+        }
+        controls.addView(row(copyButton, pasteButton))
+        val carryButton = btn("Carry This Sound — paint it onto other blocks ▾", 17f) {
+            showChoice(
+                "Carry what, exactly?",
+                listOf(
+                    "Whole block sound (everything)",
+                    "Pitch only", "Tone only", "Distortion only",
+                    "Volume only", "Length only", "Pan only"
+                )
+            ) { index ->
+                carrySetting = listOf(
+                    "Whole block sound", "Pitch", "Tone", "Distortion",
+                    "Volume", "Length", "Pan"
+                )[index]
+                carryBlock = note.copy()
+                blockClipboard = note.copy()
+                dialog.dismiss()
+                refreshContent()
+                setStatus(
+                    "Carrying: $carrySetting. Tap blocks on the Pattern tab " +
+                        "to paint it onto them. Tap Done Carrying when finished."
+                )
+            }
+        }
+        styleButton(carryButton, DarkColors.PANEL, DarkColors.ACCENT)
+        controls.addView(carryButton)
+        controls.addView(
+            hint(
+                "Carry: tap other blocks and they get this block's exact tweak. " +
+                    "Blocks you do not tap keep following the main sound."
+            )
+        )
+        val clearButton = btn("Clear Block Adjustments", 17f) {
+            note.clearBlockAdjustments()
+            dialog.dismiss()
+            scheduleAutosave()
+            refreshContent()
+            setStatus("This block is back to the channel's normal sound.")
+        }
+        controls.addView(clearButton)
+        val deleteButton = btn("Delete This Block", 17f) {
+            target.notes.remove(note)
+            dialog.dismiss()
+            scheduleAutosave()
+            refreshContent()
+            setStatus("Block deleted.")
+        }
+        styleButton(deleteButton, DarkColors.RED_DARK, DarkColors.RED)
+        controls.addView(deleteButton)
+
+        val scroll = ScrollView(this)
+        scroll.addView(controls)
+        column.addView(
+            scroll,
+            LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f)
+        )
+        val closeButton = btn("Close", 18f) {
+            dialog.dismiss()
+            scheduleAutosave()
+            refreshContent()
+        }
+        column.addView(
+            closeButton,
+            LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(60)).apply {
+                setMargins(0, dp(10), 0, 0)
+            }
+        )
+        dialog.setContentView(column)
+        dialog.window?.setLayout(
+            ViewGroup.LayoutParams.MATCH_PARENT,
+            ViewGroup.LayoutParams.MATCH_PARENT
+        )
+        dialog.show()
+    }
+
+
+    // ---- Step input: select block/row/column, play keys, blocks fill in ----
+
+    private fun stepInputStatus(): String {
+        val where = when (stepInput.mode) {
+            StepInputMode.BLOCK ->
+                "block: ${channelLabel(stepInput.channelIndex)}, step ${stepInput.step + 1}"
+            StepInputMode.ROW ->
+                "row: ${channelLabel(stepInput.channelIndex)}, at step ${stepInput.step + 1}"
+            StepInputMode.COLUMN ->
+                "column: step ${stepInput.step + 1}, at ${channelLabel(stepInput.channelIndex)}"
+        }
+        return "Step Input ON ($where). Play the keys — each key fills the " +
+            "selected ${stepInput.mode.displayName.lowercase()} and moves on. " +
+            "Hold several keys for a chord."
+    }
+
+    private fun toggleStepInput() {
+        stepInputOn = !stepInputOn
+        if (stepInputOn) {
+            stepInput.channelIndex = selectedChannelIndex
+            openKeyboardPanel()
+            setStatus(stepInputStatus())
+        } else {
+            setStatus("Step Input off. Tapping blocks turns notes on and off again.")
+        }
+        refreshContent()
+    }
+
+    private fun showStepInputMenu() {
+        val options = listOf(
+            "Mode: Block (one block, then next block)",
+            "Mode: Row (fill along one channel)",
+            "Mode: Column (fill down one step, chord stack)",
+            "Move on after each key: ${if (stepInput.advance) "Yes" else "No"}",
+            "Direction: ${if (stepInput.direction > 0) "Forward" else "Backward"}",
+            "At the end: ${if (stepInput.wrap) "Wrap to start" else "Stop at end"}",
+            "Rest / skip one",
+            "Back one",
+            "Erase selected block",
+            "Erase selected row",
+            "Erase selected column",
+            "Fill row with one note (last key played)",
+            "Fill column with one note (last key played)",
+            "Hear selected block"
+        )
+        showChoice("Step Input — how keys fill blocks", options) { index ->
+            when (index) {
+                0 -> stepInput.mode = StepInputMode.BLOCK
+                1 -> stepInput.mode = StepInputMode.ROW
+                2 -> stepInput.mode = StepInputMode.COLUMN
+                3 -> stepInput.advance = !stepInput.advance
+                4 -> stepInput.direction = -stepInput.direction
+                5 -> stepInput.wrap = !stepInput.wrap
+                6 -> stepInput.rest(pattern)
+                7 -> stepInput.back(pattern)
+                8 -> setStatus("Erased ${stepInput.eraseSelected(pattern)} notes from the selected block.")
+                9 -> setStatus("Erased the row (${stepInput.eraseRow(pattern)} notes).")
+                10 -> setStatus("Erased the column (${stepInput.eraseColumn(pattern)} notes).")
+                11 -> setStatus("Row filled with ${stepInput.fillRow(pattern, lastStepInputMidi)} blocks.")
+                12 -> setStatus("Column filled with ${stepInput.fillColumn(pattern, lastStepInputMidi)} blocks.")
+                13 -> {
+                    val ch = pattern.channels.getOrNull(stepInput.channelIndex)
+                    val note = ch?.notes?.firstOrNull {
+                        floor(it.startStep).toInt() == stepInput.step
+                    }
+                    if (ch != null && note != null) {
+                        previewNote(ch.instrument, note.midi, stepInput.channelIndex)
+                    } else {
+                        setStatus("That block is empty. Play a key to fill it.")
+                    }
+                }
+            }
+            selectedChannelIndex = stepInput.channelIndex
+                .coerceIn(0, pattern.channels.size - 1)
+            scheduleAutosave()
+            refreshContent()
+            if (index <= 7) setStatus(stepInputStatus())
+        }
+    }
+
+    private var lastStepInputMidi: Int = 60
+
+    /** A key was played while Step Input is on: fill the selected place. */
+    private fun stepInputKey(midi: Int, velocity: Float) {
+        lastStepInputMidi = midi
+        val chord = heldKeys.size > 1
+        val wrote = stepInput.writeKey(pattern, midi, velocity, chord = chord)
+        if (wrote) {
+            stepInputChordPending = chord
+            selectedChannelIndex = stepInput.channelIndex
+                .coerceIn(0, pattern.channels.size - 1)
+            scheduleAutosave()
+            refreshStepColors(lastPlayheadColumn)
+            setStatus(stepInputStatus())
+        }
+    }
+
+    // ---- Overdub layers ----
+
+    private fun beginOverdubPass(reason: String) {
+        passCount++
+        val name = "Pass $passCount — ${channelLabel(selectedChannelIndex)}"
+        currentPassLayerId = Overdub.beginPass(project, name)
+        setStatus(
+            "Recording $name ($reason). Play over the loop — every pass adds " +
+                "a layer, nothing is erased. Switch channel/sound for a new layer."
+        )
+    }
+
+    private fun showLayersDialog() {
+        val dialog = Dialog(this)
+        val column = LinearLayout(this)
+        column.orientation = LinearLayout.VERTICAL
+        column.background = screenBackground()
+        column.setPadding(dp(14), dp(14), dp(14), dp(14))
+        column.addView(label("Layers — play over it, layer upon layer", 20f, bold = true))
+        column.addView(
+            hint(
+                "Turn Record ON, press Play, and play keys or pads over the loop. " +
+                    "Each pass is a layer. Switch instrument between passes to layer " +
+                    "different sounds. Vocal takes live on the Vocals tab the same way."
+            )
+        )
+        val controls = LinearLayout(this)
+        controls.orientation = LinearLayout.VERTICAL
+        controls.addView(btn("Quantize: ${quantizeStrength.displayName} ▾", 17f) { button ->
+            showChoice(
+                "How exactly should played notes land on blocks?",
+                QuantizeStrength.values().map { it.displayName }
+            ) { index ->
+                quantizeStrength = QuantizeStrength.values()[index]
+                (button as? Button)?.text = "Quantize: ${quantizeStrength.displayName} ▾"
+            }
+        })
+        controls.addView(btn("Count-in before recording: ${if (overdubCountIn) "Yes" else "No"} ▾", 17f) { button ->
+            showChoice("Count-in (one bar of clicks before Play starts)?",
+                listOf("Yes — count me in", "No — start straight away")) { index ->
+                overdubCountIn = index == 0
+                (button as? Button)?.text =
+                    "Count-in before recording: ${if (overdubCountIn) "Yes" else "No"} ▾"
+            }
+        })
+        controls.addView(btn("Metronome clicks while recording: ${if (overdubMetronome) "On" else "Off"} ▾", 17f) { button ->
+            showChoice("Metronome clicks while the loop plays?",
+                listOf("On", "Off")) { index ->
+                overdubMetronome = index == 0
+                (button as? Button)?.text =
+                    "Metronome clicks while recording: ${if (overdubMetronome) "On" else "Off"} ▾"
+            }
+        })
+        controls.addView(btn("Undo Last Pass", 17f) {
+            val name = Overdub.undoLastPass(project)
+            if (name == null) {
+                setStatus("No passes to undo yet.")
+            } else {
+                if (currentPassLayerId != null &&
+                    project.beatboxLayers.none { it.id == currentPassLayerId }
+                ) currentPassLayerId = null
+                scheduleAutosave()
+                dialog.dismiss()
+                refreshContent()
+                setStatus("Undid \"$name\". Earlier layers are untouched.")
+            }
+        })
+        if (project.beatboxLayers.isEmpty()) {
+            controls.addView(hint("No layers yet. Record a pass and it will show here."))
+        }
+        for (layer in project.beatboxLayers.toList()) {
+            val count = Overdub.layerNoteCount(project, layer.id)
+            controls.addView(label("${layer.name} — $count notes", 17f, bold = true))
+            val muteButton = btn(if (layer.mute) "Muted" else "Mute", 16f) { button ->
+                layer.mute = !layer.mute
+                (button as? Button)?.text = if (layer.mute) "Muted" else "Mute"
+                scheduleAutosave()
+            }
+            val soloButton = btn(if (layer.solo) "Solo ON" else "Solo", 16f) { button ->
+                layer.solo = !layer.solo
+                (button as? Button)?.text = if (layer.solo) "Solo ON" else "Solo"
+                scheduleAutosave()
+            }
+            val deleteButton = btn("Delete layer", 16f) {
+                showConfirm(
+                    "Delete layer?",
+                    "Delete \"${layer.name}\" and its $count notes?",
+                    "Yes, delete it"
+                ) {
+                    Overdub.removeLayer(project, layer.id)
+                    scheduleAutosave()
+                    dialog.dismiss()
+                    refreshContent()
+                    setStatus("\"${layer.name}\" deleted.")
+                }
+            }
+            controls.addView(row(muteButton, soloButton, deleteButton))
+        }
+        val scroll = ScrollView(this)
+        scroll.addView(controls)
+        column.addView(
+            scroll,
+            LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f)
+        )
+        column.addView(
+            btn("Close", 18f) { dialog.dismiss(); refreshContent() },
+            LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(60)).apply {
+                setMargins(0, dp(10), 0, 0)
+            }
+        )
+        dialog.setContentView(column)
+        dialog.window?.setLayout(
+            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT
+        )
+        dialog.show()
+    }
+
+
+    private fun undoEdit() {
+        if (undoStack.size < 2) {
+            setStatus("Nothing to undo yet.")
+            return
+        }
+        val current = undoStack.removeAt(undoStack.size - 1)
+        redoStack.add(current)
+        restoringUndo = true
+        try {
+            val restored = EngineBridge.loadProject(undoStack.last())
+            project = restored
+            normalizeProject(project)
+            loadMediaCache()
+            player.updateProject(project, vocalAudio, clipAudio, sampleAudio)
+            player.syncLivePattern(pattern)
+            autosaveFile().writeText(undoStack.last())
+            refreshContent()
+            setStatus("Undone. Redo is in the Edit menu.")
+        } catch (e: Exception) {
+            setStatus("Undo failed: ${e.message}")
+        } finally {
+            restoringUndo = false
+        }
+    }
+
+    private fun redoEdit() {
+        val snapshot = redoStack.removeLastOrNull() ?: run {
+            setStatus("Nothing to redo.")
+            return
+        }
+        undoStack.add(snapshot)
+        restoringUndo = true
+        try {
+            project = EngineBridge.loadProject(snapshot)
+            normalizeProject(project)
+            loadMediaCache()
+            player.updateProject(project, vocalAudio, clipAudio, sampleAudio)
+            player.syncLivePattern(pattern)
+            autosaveFile().writeText(snapshot)
+            refreshContent()
+            setStatus("Redone.")
+        } catch (e: Exception) {
+            setStatus("Redo failed: ${e.message}")
+        } finally {
+            restoringUndo = false
+        }
+    }
+
+    /** Desktop-style menu bar menus, plain words. */
+    private fun showDesktopMenu(menuName: String) {
+        when (menuName) {
+            "File" -> showChoice("File", listOf(
+                "Save Song", "Load a Saved Song", "New Empty Song",
+                "New Demo Song", "Templates (starter songs)",
+                "Load From Other Places", "Export WAV / M4A / MP3",
+                "Export MIDI / Stems / Project", "Project tab (all file things)"
+            )) { index ->
+                when (index) {
+                    0 -> saveProjectToFile()
+                    1 -> showLoadChoice()
+                    2 -> replaceProject(
+                        ProjectFactory.emptyProject(),
+                        "New empty song. Tap squares on the Pattern tab, or load a loop."
+                    )
+                    3 -> replaceProject(
+                        try { DemoProject.create() } catch (e: Exception) {
+                            ProjectFactory.emptyProject()
+                        },
+                        "Demo song loaded. Press Play to hear it, pull it apart to learn."
+                    )
+                    4 -> showTemplates()
+                    5 -> showLoadFromMenu()
+                    6, 7, 8 -> showTab(Tab.MENU)
+                }
+            }
+            "Edit" -> showChoice("Edit", listOf(
+                "Undo", "Redo", "Step Input — keys fill blocks",
+                "Carry a block sound (hold a block first)",
+                "Layers / Overdub", "Groove: swing + humanize",
+                "Automation lanes (draw curves)", "Chord stamp / arpeggiator",
+                "Fill / roll / velocity paint"
+            )) { index ->
+                when (index) {
+                    0 -> undoEdit()
+                    1 -> redoEdit()
+                    2 -> if (stepInputOn) showStepInputMenu() else toggleStepInput()
+                    3 -> setStatus(
+                        "Hold any block on the Pattern tab, tap Carry This Sound, " +
+                            "then tap other blocks to paint it on."
+                    )
+                    4 -> showLayersDialog()
+                    5 -> showGrooveDialog()
+                    6 -> showAutomationDialog()
+                    7 -> showChordArpDialog()
+                    8 -> showFillDialog()
+                }
+            }
+            "View" -> showChoice("View", listOf(
+                "Pattern (channel rack)", "Keys", "Piano Roll", "Playlist",
+                "Instruments", "Effects", "Vocals", "Loops", "Mixer", "Project",
+                "Theme: ${DarkColors.themeName}", "Pop-up keyboard on/off"
+            )) { index ->
+                when (index) {
+                    10 -> showChoice("Choose the look", DarkColors.THEMES) { themeIndex ->
+                        DarkColors.applyTheme(DarkColors.THEMES[themeIndex])
+                        savePreferences()
+                        rebuildUi()
+                        setStatus("Look changed to ${DarkColors.themeName}.")
+                    }
+                    11 -> toggleKeyboardPanel()
+                    else -> showTab(Tab.values()[index])
+                }
+            }
+            "Tools" -> showChoice("Tools", listOf(
+                "Beatbox It — mouth beat to blocks",
+                "Shape Sound (main sound for chosen channel)",
+                "Add Channel", "Automation lanes (draw curves)",
+                "Groove: swing + humanize", "Mastering + loudness",
+                "Sections + time signature", "Vocal rack (all voice effects)",
+                "Pitch Correction + cleanup", "Performance pads (launch patterns)"
+            )) { index ->
+                when (index) {
+                    0 -> showBeatboxDialog()
+                    1 -> showShapeSound(selectedChannelIndex)
+                    2 -> showAddChannel()
+                    3 -> showAutomationDialog()
+                    4 -> showGrooveDialog()
+                    5 -> showMasteringDialog()
+                    6 -> showSectionsDialog()
+                    7 -> showVocalRackDialog()
+                    8 -> showVocalRackDialog()
+                    9 -> showPerformancePads()
+                }
+            }
+            else -> showChoice("Help", listOf(
+                "Guided tour (5 quick steps)", "About and Licences",
+                "Email / report a problem: zoeflapjacks@gmail.com",
+                "Voice safety (read before screaming)"
+            )) { index ->
+                when (index) {
+                    0 -> showGuidedTour(0)
+                    1 -> showAbout()
+                    2 -> reportProblem()
+                    3 -> showVoiceSafety()
+                }
+            }
+        }
+    }
+
+    private fun showVoiceSafety() {
+        showChoice(
+            "Voice safety — plain words",
+            listOf(
+                "Forced/loud whispering and screaming can strain your voice.",
+                "Warm up, drink water, short takes with rests.",
+                "Stop if it hurts or you go hoarse.",
+                "Let the effect be loud instead of you — record quieter, turn the rack up.",
+                "That is literally how the classic hellektro sound is made.",
+                "Pain or hoarseness that does not clear: see a doctor.",
+                "General information, not medical advice. Tap Close."
+            )
+        ) { }
+    }
+
+    private fun showGuidedTour(step: Int) {
+        val steps = listOf(
+            "1 of 5: Press Play (top) to hear the pattern. Tap squares on the Pattern tab to change the beat.",
+            "2 of 5: Tap Sound on a row to pick from 90 sounds. Dark Industrial / Hellektro is first. Tap Shape to change distortion, pitch and tone.",
+            "3 of 5: Hold a block to tweak just that block. Carry paints that sound onto other blocks.",
+            "4 of 5: Beatbox It turns your mouth beat into blocks. Vocals tab has the hellektro voice presets.",
+            "5 of 5: Project tab exports WAV to play anywhere, and MIDI/stems for other music makers. Donate link is at the very bottom."
+        )
+        if (step >= steps.size) {
+            setStatus("Tour done. Make something dark and loud.")
+            return
+        }
+        showChoice("Guided tour", listOf(steps[step], if (step < 4) "Next" else "Finish")) { index ->
+            if (index == 1) showGuidedTour(step + 1)
+        }
+    }
+
+    private fun showTemplates() {
+        showChoice("Starter songs", listOf(
+            "Hellektro Club starter (140 BPM, stomping rows ready)",
+            "Goth Rock starter (110 BPM, choir + piano rows)",
+            "Emo starter (3/4 waltz, clean rows)",
+            "Dark Electro starter (128 BPM, whisper-ready)"
+        )) { index ->
+            val template = ProjectFactory.template(index)
+            replaceProject(template, "Starter song loaded: ${template.name}. Press Play, then make it yours.")
+        }
+    }
+
+    private fun showPerformancePads() {
+        val dialog = Dialog(this)
+        val column = LinearLayout(this)
+        column.orientation = LinearLayout.VERTICAL
+        column.background = screenBackground()
+        column.setPadding(dp(14), dp(14), dp(14), dp(14))
+        column.addView(label("Performance pads — tap a pattern to launch it", 20f, bold = true))
+        column.addView(hint("Patterns launch straight away. Play/Stop is in the top bar."))
+        val grid = LinearLayout(this)
+        grid.orientation = LinearLayout.VERTICAL
+        var rowLayout: LinearLayout? = null
+        for ((index, eachPattern) in project.patterns.withIndex()) {
+            if (index % 2 == 0) {
+                rowLayout = LinearLayout(this)
+                rowLayout.orientation = LinearLayout.HORIZONTAL
+                grid.addView(rowLayout)
+            }
+            val pad = btn("${index + 1}\\n${eachPattern.name}", 17f) {
+                selectPattern(index)
+                modeSong = false
+                player.play(false, index)
+                updateTransport()
+                setStatus("Launched \"${eachPattern.name}\".")
+            }
+            styleButton(pad, DarkColors.PANEL, DarkColors.channelColor(index))
+            rowLayout?.addView(
+                pad,
+                LinearLayout.LayoutParams(0, dp(96), 1f).apply {
+                    setMargins(dp(4), dp(4), dp(4), dp(4))
+                }
+            )
+        }
+        val scroll = ScrollView(this)
+        scroll.addView(grid)
+        column.addView(scroll, LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f))
+        column.addView(btn("Close", 18f) { dialog.dismiss() },
+            LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(60)))
+        dialog.setContentView(column)
+        dialog.window?.setLayout(
+            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT)
+        dialog.show()
+    }
+
+
+    private fun simpleDialog(
+        title: String, hintText: String, build: (LinearLayout, Dialog) -> Unit
+    ) {
+        val dialog = Dialog(this)
+        val column = LinearLayout(this)
+        column.orientation = LinearLayout.VERTICAL
+        column.background = screenBackground()
+        column.setPadding(dp(14), dp(14), dp(14), dp(14))
+        column.addView(label(title, 20f, bold = true))
+        if (hintText.isNotEmpty()) column.addView(hint(hintText))
+        val controls = LinearLayout(this)
+        controls.orientation = LinearLayout.VERTICAL
+        build(controls, dialog)
+        val scroll = ScrollView(this)
+        scroll.addView(controls)
+        column.addView(scroll, LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f))
+        column.addView(btn("Close", 18f) {
+            dialog.dismiss(); scheduleAutosave(); refreshContent()
+        }, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(60)).apply {
+            setMargins(0, dp(10), 0, 0)
+        })
+        dialog.setContentView(column)
+        dialog.window?.setLayout(
+            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT)
+        dialog.show()
+    }
+
+    private fun showGrooveDialog() {
+        simpleDialog(
+            "Groove — swing + humanize",
+            "Swing delays the off-beat blocks (shuffle). Humanize adds tiny " +
+                "human timing and loudness differences. Both play live and export."
+        ) { controls, _ ->
+            controls.addView(sliderRow(
+                "Swing", (project.swing / 0.6f * 100).roundToInt(), { "$it%" }
+            ) { project.swing = it / 100f * 0.6f })
+            controls.addView(sliderRow(
+                "Humanize", (project.humanize * 100).roundToInt(), { "$it%" }
+            ) { project.humanize = it / 100f })
+            controls.addView(btn("Groove preset ▾", 17f) {
+                showChoice("Groove presets", listOf(
+                    "Straight (no swing)", "MPC Swing", "Industrial March",
+                    "Loose Emo", "Heavy Shuffle"
+                )) { index ->
+                    when (index) {
+                        0 -> { project.swing = 0f; project.humanize = 0f }
+                        1 -> { project.swing = 0.32f; project.humanize = 0.25f }
+                        2 -> { project.swing = 0.08f; project.humanize = 0.05f }
+                        3 -> { project.swing = 0.18f; project.humanize = 0.65f }
+                        4 -> { project.swing = 0.5f; project.humanize = 0.35f }
+                    }
+                    scheduleAutosave()
+                    setStatus("Groove set. Press Play to feel it.")
+                }
+            })
+            controls.addView(btn("Tap Tempo", 17f) {
+                val now = System.currentTimeMillis()
+                val last = lastTapTempoAt
+                lastTapTempoAt = now
+                if (last > 0 && now - last in 250..2000) {
+                    project.bpm = (60000.0 / (now - last)).coerceIn(40.0, 240.0)
+                    updateTransport()
+                    scheduleAutosave()
+                    setStatus("Tempo tapped: ${project.bpm.roundToInt()} BPM.")
+                } else {
+                    setStatus("Tap Tap Tempo in time with the beat, a few times.")
+                }
+            })
+        }
+    }
+
+    private var lastTapTempoAt = 0L
+
+    private fun showAutomationDialog() {
+        var param = "volume"
+        simpleDialog(
+            "Automation — draw curves",
+            "Pick a channel and what moves, then drag on the lane to draw " +
+                "how it changes over the song. Verse quiet, chorus bright — that kind of thing."
+        ) { controls, dialog ->
+            val laneView = com.bunny.darktonedawlite.ui.AutomationView(this)
+            laneView.songSteps = maxOf(64.0,
+                project.songLengthBars() * project.stepsPerBar.toDouble())
+            fun currentLane(): AutomationLane {
+                return project.automation.firstOrNull {
+                    it.channelIndex == selectedChannelIndex && it.param == param
+                } ?: AutomationLane(selectedChannelIndex, param).also {
+                    project.automation.add(it)
+                }
+            }
+            fun refreshLane() {
+                val lane = currentLane()
+                laneView.lane = lane
+                when (param) {
+                    "tone" -> { laneView.minValue = -1f; laneView.maxValue = 1f }
+                    "volume" -> { laneView.minValue = 0f; laneView.maxValue = 1.2f }
+                    else -> { laneView.minValue = 0f; laneView.maxValue = 1f }
+                }
+                laneView.invalidate()
+            }
+            controls.addView(btn("Channel: ${channelLabel(selectedChannelIndex)} ▾", 17f) { button ->
+                showChannelChoice {
+                    (button as? Button)?.text =
+                        "Channel: ${channelLabel(selectedChannelIndex)} ▾"
+                    refreshLane()
+                }
+            })
+            controls.addView(btn("What moves: Volume ▾", 17f) { button ->
+                showChoice("What should the curve move?", listOf(
+                    "Volume", "Tone (dark to bright)", "Distortion",
+                    "Reverb send", "Delay send"
+                )) { index ->
+                    param = listOf("volume", "tone", "distortion", "reverb", "delay")[index]
+                    (button as? Button)?.text = "What moves: ${
+                        listOf("Volume", "Tone", "Distortion", "Reverb", "Delay")[index]
+                    } ▾"
+                    refreshLane()
+                }
+            })
+            laneView.onChanged = { scheduleAutosave() }
+            controls.addView(laneView, LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, dp(240)))
+            controls.addView(btn("Clear This Curve", 17f) {
+                currentLane().points.clear()
+                refreshLane()
+                scheduleAutosave()
+                setStatus("Automation curve cleared for ${channelLabel(selectedChannelIndex)}.")
+            })
+            refreshLane()
+        }
+    }
+
+    private fun showMasteringDialog() {
+        simpleDialog(
+            "Mastering — finishing loudness",
+            "Master preset shapes the exported song: compression, limiter, " +
+                "loudness. Raw Demo leaves it mostly alone."
+        ) { controls, _ ->
+            controls.addView(btn("Master preset: ${project.masterPreset} ▾", 17f) { button ->
+                showChoice("Mastering preset", listOf(
+                    "Raw Demo (gentle)", "Streaming (balanced loud)",
+                    "Club Loud (maximum punch)"
+                )) { index ->
+                    project.masterPreset =
+                        listOf("Raw Demo", "Streaming", "Club Loud")[index]
+                    (button as? Button)?.text = "Master preset: ${project.masterPreset} ▾"
+                    scheduleAutosave()
+                }
+            })
+            controls.addView(btn(
+                "Normalize on export: ${if (project.exportNormalize) "Yes" else "No"} ▾", 17f
+            ) { button ->
+                showChoice("Normalize (bring peak up to the ceiling)?",
+                    listOf("Yes", "No")) { index ->
+                    project.exportNormalize = index == 0
+                    (button as? Button)?.text =
+                        "Normalize on export: ${if (project.exportNormalize) "Yes" else "No"} ▾"
+                    scheduleAutosave()
+                }
+            })
+            controls.addView(btn(
+                "Fade out at song end: ${if (project.exportFadeOut) "Yes" else "No"} ▾", 17f
+            ) { button ->
+                showChoice("Fade out the last 2 seconds on export?",
+                    listOf("Yes", "No")) { index ->
+                    project.exportFadeOut = index == 0
+                    (button as? Button)?.text =
+                        "Fade out at song end: ${if (project.exportFadeOut) "Yes" else "No"} ▾"
+                    scheduleAutosave()
+                }
+            })
+            controls.addView(btn("Check Loudness Now", 17f) {
+                setStatus("Rendering to measure loudness...")
+                Thread({
+                    try {
+                        val stereo = renderSongPcm()
+                        val result = StudioTools.master(
+                            stereo, AudioPlayer.SAMPLE_RATE, project.masterPreset,
+                            project.exportNormalize, project.exportFadeOut
+                        )
+                        handler.post {
+                            setStatus(
+                                "Master check (${project.masterPreset}): peak " +
+                                    "%.1f dB, average %.1f dB. ".format(
+                                        result.peakDb, result.rmsDb) +
+                                    when {
+                                        result.rmsDb > -9 -> "Very loud, club territory."
+                                        result.rmsDb > -14 -> "Loud like streaming songs."
+                                        result.rmsDb > -20 -> "Comfortable, room to breathe."
+                                        else -> "Quiet — normalize or raise master volume."
+                                    }
+                            )
+                        }
+                    } catch (e: Exception) {
+                        handler.post { setStatus("Loudness check failed: ${e.message}") }
+                    }
+                }, "darktonedaw-master-check").apply { isDaemon = true }.start()
+            })
+            controls.addView(hint(cpuHintText()))
+        }
+    }
+
+    private fun showSectionsDialog() {
+        simpleDialog(
+            "Sections + time signature",
+            "Label parts of the song (Intro, Verse, Chorus, Drop) and jump " +
+                "to them. Time signature: 4/4 normal, 3/4 goth waltz, 6/8 emo sway."
+        ) { controls, dialog ->
+            controls.addView(btn(
+                "Time signature: ${when (project.stepsPerBar) {
+                    12 -> "3/4 (waltz)"; 24 -> "6/8 (sway)"; else -> "4/4"
+                }} ▾", 17f
+            ) { button ->
+                showChoice("Time signature", listOf(
+                    "4/4 — normal", "3/4 — goth waltz", "6/8 — emo sway"
+                )) { index ->
+                    project.stepsPerBar = listOf(16, 12, 24)[index]
+                    (button as? Button)?.text =
+                        "Time signature: ${listOf("4/4", "3/4 (waltz)", "6/8 (sway)")[index]} ▾"
+                    scheduleAutosave()
+                    setStatus("Time signature set. Playlist bars follow it.")
+                }
+            })
+            controls.addView(btn("Add Section Label ▾", 17f) {
+                showChoice("Label which bar?", (1..16).map { "Bar $it" }) { barIndex ->
+                    showChoice("Section name", listOf(
+                        "Intro", "Verse", "Pre-Chorus", "Chorus", "Drop",
+                        "Breakdown", "Bridge", "Outro"
+                    )) { nameIndex ->
+                        val name = listOf(
+                            "Intro", "Verse", "Pre-Chorus", "Chorus", "Drop",
+                            "Breakdown", "Bridge", "Outro"
+                        )[nameIndex]
+                        project.sections.removeAll { it.bar == barIndex }
+                        project.sections.add(SectionLabel(barIndex, name))
+                        project.sections.sortBy { it.bar }
+                        scheduleAutosave()
+                        dialog.dismiss()
+                        refreshContent()
+                        setStatus("Section \"$name\" at bar ${barIndex + 1}.")
+                    }
+                }
+            })
+            for (section in project.sections.toList()) {
+                controls.addView(btn(
+                    "${section.name} — bar ${section.bar + 1} (tap to jump, hold to delete)",
+                    17f
+                ) {
+                    modeSong = true
+                    player.playFromBar(section.bar, project.stepsPerBar)
+                    updateTransport()
+                    setStatus("Jumped to ${section.name}, bar ${section.bar + 1}.")
+                }.apply {
+                    setOnLongClickListener {
+                        project.sections.remove(section)
+                        scheduleAutosave()
+                        dialog.dismiss()
+                        refreshContent()
+                        setStatus("Section \"${section.name}\" removed.")
+                        true
+                    }
+                })
+            }
+            if (project.sections.isEmpty()) {
+                controls.addView(hint("No sections yet. Add Intro / Verse / Chorus labels."))
+            }
+        }
+    }
+
+    private fun showChordArpDialog() {
+        simpleDialog(
+            "Chord stamp + arpeggiator",
+            "Chord stamp writes a whole chord into the selected block. " +
+                "Arpeggiator turns a chord into a running pattern on this row."
+        ) { controls, dialog ->
+            controls.addView(hint(
+                "Row: ${channelLabel(selectedChannelIndex)}, step ${stepInput.step + 1}, " +
+                    "root ${Names.noteName(lastStepInputMidi)} (play a key to change root)."
+            ))
+            for ((name, intervals) in StudioTools.CHORDS) {
+                controls.addView(btn("Stamp $name chord", 17f) {
+                    val written = StudioTools.chordStamp(
+                        pattern, selectedChannelIndex, stepInput.step,
+                        lastStepInputMidi, intervals
+                    )
+                    scheduleAutosave()
+                    dialog.dismiss()
+                    refreshContent()
+                    setStatus("$name chord stamped ($written notes) at step ${stepInput.step + 1}.")
+                })
+            }
+            controls.addView(label("Arpeggiator", 18f, bold = true))
+            for (mode in listOf("Up", "Down", "Up-Down", "Random")) {
+                controls.addView(btn("Arp $mode (minor chord, whole pattern)", 17f) {
+                    val chord = listOf(0, 3, 7).map { lastStepInputMidi + it }
+                    val written = StudioTools.arpeggiate(
+                        pattern, selectedChannelIndex, chord, mode, 1.0, 2
+                    )
+                    scheduleAutosave()
+                    dialog.dismiss()
+                    refreshContent()
+                    setStatus("Arpeggiator wrote $written notes ($mode) on ${channelLabel(selectedChannelIndex)}.")
+                })
+            }
+        }
+    }
+
+    private fun showFillDialog() {
+        simpleDialog(
+            "Fills, rolls, velocity paint",
+            "Fill adds fast hits at the end of the pattern. Roll turns one " +
+                "block into fast repeats. Velocity paint makes a row swell or fade."
+        ) { controls, dialog ->
+            controls.addView(hint("Row: ${channelLabel(selectedChannelIndex)}"))
+            controls.addView(btn("Add Fill (last bar, this row)", 17f) {
+                val added = StudioTools.addFill(pattern, selectedChannelIndex, 2)
+                scheduleAutosave(); dialog.dismiss(); refreshContent()
+                setStatus("Fill added: $added hits at the end of ${channelLabel(selectedChannelIndex)}.")
+            })
+            controls.addView(btn("Add Fast Fill (double speed)", 17f) {
+                val added = StudioTools.addFill(pattern, selectedChannelIndex, 4)
+                scheduleAutosave(); dialog.dismiss(); refreshContent()
+                setStatus("Fast fill added: $added hits.")
+            })
+            controls.addView(btn("Make Roll at selected step (4 hits)", 17f) {
+                val hits = StudioTools.makeRoll(
+                    pattern, selectedChannelIndex, stepInput.step, 4)
+                scheduleAutosave(); dialog.dismiss(); refreshContent()
+                setStatus(
+                    if (hits > 0) "Roll made: $hits fast hits at step ${stepInput.step + 1}."
+                    else "No block at step ${stepInput.step + 1} on this row to roll."
+                )
+            })
+            controls.addView(btn("Velocity Paint: quiet → loud (this row)", 17f) {
+                val painted = StudioTools.velocityPaint(
+                    pattern, selectedChannelIndex, 0, pattern.lengthSteps - 1,
+                    0.35f, 1.1f)
+                scheduleAutosave(); dialog.dismiss(); refreshContent()
+                setStatus("Velocity painted on $painted notes, quiet to loud.")
+            })
+            controls.addView(btn("Velocity Paint: loud → quiet (this row)", 17f) {
+                val painted = StudioTools.velocityPaint(
+                    pattern, selectedChannelIndex, 0, pattern.lengthSteps - 1,
+                    1.1f, 0.35f)
+                scheduleAutosave(); dialog.dismiss(); refreshContent()
+                setStatus("Velocity painted on $painted notes, loud to quiet.")
+            })
+            controls.addView(btn("Duplicate Pattern (make unique copy)", 17f) {
+                val copy = pattern.copy(pattern.name + " copy")
+                project.patterns.add(copy)
+                selectPattern(project.patterns.size - 1)
+                scheduleAutosave(); dialog.dismiss(); refreshContent()
+                setStatus("Pattern duplicated as \"${copy.name}\" — edit it without changing the original.")
+            })
+        }
+    }
+
+
+    /** Full vocal rack: every knob adjustable, plain words. */
+    private fun showVocalRackDialog() {
+        captureVoiceUndo()
+        val params = vocalParams
+        simpleDialog(
+            "Vocal Rack — every voice effect",
+            "Preset: ${Names.vocalPreset(vocalPreset)}. Macros Cluster / Monster / " +
+                "Grit / Metal / Space / Words are on the Vocals tab; everything " +
+                "else lives here. Every knob is heard live while the vocal plays."
+        ) { controls, _ ->
+            fun pct(name: String, get: () -> Float, set: (Float) -> Unit) {
+                controls.addView(sliderRow(
+                    name, (get() * 100).roundToInt(), { "$it%" }
+                ) { set(it / 100f); applyVocalTweaksToClip() })
+            }
+            controls.addView(label("Pitch Correction (generic, scale-aware)", 18f, bold = true))
+            pct("Correction strength", { params.correctionStrength }) {
+                params.correctionStrength = it
+            }
+            pct("Correction speed (natural → hard robot)", { params.correctionSpeed }) {
+                params.correctionSpeed = it
+            }
+            controls.addView(btn(
+                "Key: ${Names.ROOT_NAMES[params.correctionKey]} " +
+                    "${if (params.correctionMinor) "Minor" else "Major"} ▾", 17f
+            ) { button ->
+                showChoice("Song key for pitch correction",
+                    Names.ROOT_NAMES.flatMap { listOf("$it Minor", "$it Major") }
+                ) { index ->
+                    params.correctionKey = index / 2
+                    params.correctionMinor = index % 2 == 0
+                    (button as? Button)?.text =
+                        "Key: ${Names.ROOT_NAMES[params.correctionKey]} " +
+                            "${if (params.correctionMinor) "Minor" else "Major"} ▾"
+                    applyVocalTweaksToClip()
+                }
+            })
+            controls.addView(btn("Correction preset ▾", 17f) {
+                showChoice("Pitch Correction presets", listOf(
+                    "Clean & Natural", "Pop Polish", "Hard Tune Robot", "Emo Clean"
+                )) { index ->
+                    when (index) {
+                        0 -> { params.correctionStrength = 0.45f; params.correctionSpeed = 0.25f }
+                        1 -> { params.correctionStrength = 0.75f; params.correctionSpeed = 0.55f }
+                        2 -> { params.correctionStrength = 1f; params.correctionSpeed = 0.98f }
+                        3 -> { params.correctionStrength = 0.35f; params.correctionSpeed = 0.2f }
+                    }
+                    applyVocalTweaksToClip()
+                    setStatus("Pitch Correction preset set. Close and reopen to see sliders.")
+                }
+            })
+            controls.addView(label("Cleanup", 18f, bold = true))
+            pct("Noise gate", { params.gateAmount }) { params.gateAmount = it }
+            pct("De-esser (tame harsh S sounds)", { params.deEss }) { params.deEss = it }
+            pct("Breath reducer", { params.breathReduce }) { params.breathReduce = it }
+            pct("Hum remover (50/60 Hz)", { params.humRemove }) { params.humRemove = it }
+            pct("Mouth-click reducer", { params.clickReduce }) { params.clickReduce = it }
+            controls.addView(btn("Cleanup EQ preset ▾", 17f) {
+                showChoice("Vocal EQ preset", listOf(
+                    "Clean Vocal", "Bright Pop", "Warm", "Podcast-ish"
+                )) { index ->
+                    params.toneEq = listOf(0.1f, 0.45f, -0.3f, 0.25f)[index]
+                    applyVocalTweaksToClip()
+                    setStatus("EQ preset applied as tone shaping.")
+                }
+            })
+            controls.addView(btn(
+                "Loudness normalize: ${if (params.normalize) "Yes" else "No"} ▾", 17f
+            ) { button ->
+                showChoice("Normalize vocal loudness?", listOf("Yes", "No")) { index ->
+                    params.normalize = index == 0
+                    (button as? Button)?.text =
+                        "Loudness normalize: ${if (params.normalize) "Yes" else "No"} ▾"
+                    applyVocalTweaksToClip()
+                }
+            })
+            controls.addView(label("Shape the voice more", 18f, bold = true))
+            controls.addView(sliderRow(
+                "Pitch shift",
+                ((params.pitchShift + 12) / 24 * 100).roundToInt(),
+                { percent ->
+                    val semis = (percent / 100.0 * 24 - 12).roundToInt()
+                    if (semis == 0) "Normal" else "%+d notes".format(semis)
+                }
+            ) { percent ->
+                params.pitchShift = (percent / 100.0 * 24 - 12).roundToInt().toDouble()
+                applyVocalTweaksToClip()
+            })
+            controls.addView(sliderRow(
+                "Formant (voice size)",
+                ((params.formantShift + 6) / 10 * 100).roundToInt(),
+                { percent ->
+                    val semis = (percent / 100.0 * 10 - 6).roundToInt()
+                    if (semis == 0) "Normal" else "%+d".format(semis)
+                }
+            ) { percent ->
+                params.formantShift = (percent / 100.0 * 10 - 6).roundToInt().toDouble()
+                applyVocalTweaksToClip()
+            })
+            controls.addView(hint("Formant is approximated with tone shaping in this version."))
+            controls.addView(sliderRow(
+                "Tone EQ",
+                ((params.toneEq + 1) * 50).roundToInt(),
+                { percent ->
+                    when {
+                        percent < 45 -> "Darker"
+                        percent > 55 -> "Brighter"
+                        else -> "Original"
+                    }
+                }
+            ) { percent ->
+                params.toneEq = (percent / 50f - 1f).coerceIn(-1f, 1f)
+                applyVocalTweaksToClip()
+            })
+            pct("Extra distortion", { params.distortionAmount }) {
+                params.distortionAmount = it
+            }
+            controls.addView(btn(
+                "Distortion kind: ${params.distortionType.displayName} ▾", 17f
+            ) { button ->
+                showChoice("Vocal distortion kind",
+                    DistortionType.values().map { it.displayName }) { index ->
+                    params.distortionType = DistortionType.values()[index]
+                    (button as? Button)?.text =
+                        "Distortion kind: ${params.distortionType.displayName} ▾"
+                    applyVocalTweaksToClip()
+                }
+            })
+            controls.addView(label("Effects", 18f, bold = true))
+            pct("Harmonizer (third/fifth/octave copies)", { params.harmonizer }) {
+                params.harmonizer = it
+            }
+            pct("Vocoder (true filterbank)", { params.vocoderAmount }) {
+                params.vocoderAmount = it
+            }
+            pct("Flanger", { params.flanger }) { params.flanger = it }
+            pct("Phaser", { params.phaser }) { params.phaser = it }
+            pct("Telephone", { params.telephone }) { params.telephone = it }
+            pct("Megaphone", { params.megaphone }) { params.megaphone = it }
+            pct("Whisper enhancer (air)", { params.whisperEnhance }) {
+                params.whisperEnhance = it
+            }
+            pct("Growl enhancer (low weight)", { params.growlEnhance }) {
+                params.growlEnhance = it
+            }
+            pct("Stutter", { params.stutter }) { params.stutter = it }
+            controls.addView(btn(
+                "Reverse vocal: ${if (params.reverse) "Yes" else "No"} ▾", 17f
+            ) { button ->
+                showChoice("Play the vocal backwards?", listOf("Yes", "No")) { index ->
+                    params.reverse = index == 0
+                    (button as? Button)?.text =
+                        "Reverse vocal: ${if (params.reverse) "Yes" else "No"} ▾"
+                    applyVocalTweaksToClip()
+                }
+            })
+            controls.addView(btn("Voice safety — read before screaming", 17f) {
+                showVoiceSafety()
+            })
+            controls.addView(hint(
+                "Takes: record again to keep another take; punch-in by recording " +
+                    "over one section from the Playlist vocal row. Input meter and " +
+                    "latency calibration are on the Vocals tab."
+            ))
         }
     }
 
@@ -1155,9 +3267,28 @@ class MainActivity : Activity() {
     }
 
     /** Hear one note briefly (step taps, piano-roll adds, sound swaps). */
-    private fun previewNote(instrument: InstrumentId, midi: Int) {
-        player.liveNoteOn(instrument, midi, 0.9f)
+    private fun previewNote(instrument: InstrumentId, midi: Int, channelIndex: Int = -1) {
+        player.syncLivePattern(pattern)
+        player.liveNoteOn(instrument, midi, 0.9f, channelIndex)
         handler.postDelayed({ player.liveNoteOff(instrument, midi) }, 450)
+    }
+
+    private fun channelLabel(index: Int): String {
+        val ch = pattern.channels.getOrNull(index) ?: return "Channel ${index + 1}"
+        val loaded = if (ch.sampleFileName != null) " — loaded: ${ch.sampleDisplayName}" else ""
+        return "${index + 1}. ${ch.displayName()}$loaded"
+    }
+
+    private fun cpuHintText(): String {
+        val cpu = player.cpuPercent
+        return when {
+            cpu > 85f -> "Phone load: ${cpu.roundToInt()}% — struggling. " +
+                "Mute some channels, or freeze a heavy channel to audio " +
+                "(Shape Sound → Freeze) to save power."
+            cpu > 65f -> "Phone load: ${cpu.roundToInt()}% — working hard. " +
+                "If it crackles, mute a channel or freeze one to audio."
+            else -> "Phone load: ${cpu.roundToInt()}% — comfortable."
+        }
     }
 
     // =====================================================================
@@ -1168,22 +3299,44 @@ class MainActivity : Activity() {
         if (target.patterns.isEmpty()) {
             target.patterns.add(ProjectFactory.emptyPattern("Pattern 1", 16))
         }
+        // Channel rows are song-wide: every pattern has the same number of
+        // rows (1..24), so a row means the same sound everywhere.
+        var rowCount = target.patterns.maxOfOrNull { it.channels.size } ?: 10
+        rowCount = rowCount.coerceIn(1, MAX_CHANNELS)
+        val template = target.patterns.firstOrNull { it.channels.size == rowCount }
         for (eachPattern in target.patterns) {
             eachPattern.lengthSteps = eachPattern.lengthSteps.coerceIn(16, 64)
-            val instruments = InstrumentId.values()
-            while (eachPattern.channels.size < instruments.size) {
-                eachPattern.channels.add(
-                    ProjectFactory.defaultChannel(instruments[eachPattern.channels.size])
-                )
-            }
-            while (eachPattern.channels.size > instruments.size) {
+            while (eachPattern.channels.size > rowCount) {
                 eachPattern.channels.removeAt(eachPattern.channels.size - 1)
+            }
+            while (eachPattern.channels.size < rowCount) {
+                val idx = eachPattern.channels.size
+                val copy = template?.channels?.getOrNull(idx)?.copy()
+                    ?: Channel.defaultFor(InstrumentId.CORE[idx % InstrumentId.CORE.size])
+                copy.notes.clear()
+                eachPattern.channels.add(copy)
             }
         }
         target.blocks.removeAll { it.patternIndex !in target.patterns.indices }
         target.bpm = target.bpm.coerceIn(40.0, 240.0)
         currentPatternIndex = currentPatternIndex.coerceIn(0, target.patterns.size - 1)
-        selectedChannelIndex = selectedChannelIndex.coerceIn(0, 9)
+        selectedChannelIndex = selectedChannelIndex.coerceIn(0, rowCount - 1)
+    }
+
+    /** Pad a pattern (e.g. a loaded loop) to the song's channel-row count. */
+    private fun padPatternToSongRows(target: Pattern) {
+        val rowCount = pattern.channels.size.coerceIn(1, MAX_CHANNELS)
+        while (target.channels.size > rowCount) {
+            target.channels.removeAt(target.channels.size - 1)
+        }
+        while (target.channels.size < rowCount) {
+            val idx = target.channels.size
+            val copy = pattern.channels.getOrNull(idx)?.copy()
+                ?: Channel.defaultFor(InstrumentId.CORE[idx % InstrumentId.CORE.size])
+            copy.notes.clear()
+            target.channels.add(copy)
+        }
+        target.lengthSteps = target.lengthSteps.coerceIn(16, 64)
     }
 
     private fun autosaveFile(): File = File(filesDir, "autosave.json")
@@ -1207,6 +3360,18 @@ class MainActivity : Activity() {
 
     private fun autosave() {
         try {
+            if (!restoringUndo) {
+                val now = System.currentTimeMillis()
+                if (now - lastUndoSnapshotAt > 2500) {
+                    val snapshot = EngineBridge.saveProject(project)
+                    if (undoStack.lastOrNull() != snapshot) {
+                        undoStack.add(snapshot)
+                        if (undoStack.size > 30) undoStack.removeAt(0)
+                        redoStack.clear()
+                    }
+                    lastUndoSnapshotAt = now
+                }
+            }
             autosaveFile().writeText(EngineBridge.saveProject(project))
             if (::savedText.isInitialized) savedText.text = "Saved ✓"
         } catch (e: Exception) {
@@ -1280,7 +3445,7 @@ class MainActivity : Activity() {
     }
 
     private fun restorePreferences() {
-        val prefs = getSharedPreferences("darktonedawlite", Context.MODE_PRIVATE)
+        val prefs = getSharedPreferences("darktonedaw", Context.MODE_PRIVATE)
         val presetName = prefs.getString("vocalPreset", null)
         vocalPreset = VocalPreset.values().firstOrNull { it.name == presetName }
             ?: VocalPreset.CLASSIC_HELLEKTRO
@@ -1314,7 +3479,8 @@ class MainActivity : Activity() {
         scaleLock = prefs.getBoolean("scaleLock", false)
         rootPc = prefs.getInt("rootPc", 0).coerceIn(0, 11)
         scaleIndex = prefs.getInt("scaleIndex", 0).coerceIn(0, Names.SCALES.size - 1)
-        selectedChannelIndex = prefs.getInt("selectedChannel", 5).coerceIn(0, 9)
+        selectedChannelIndex = prefs.getInt("selectedChannel", 5).coerceIn(0, MAX_CHANNELS - 1)
+        DarkColors.applyTheme(prefs.getString("theme", "Violet Dark") ?: "Violet Dark")
         currentPatternIndex = prefs.getInt("currentPattern", 0).coerceAtLeast(0)
         modeSong = prefs.getBoolean("modeSong", false)
         vocalStartBar = prefs.getInt("vocalStartBar", 0).coerceIn(0, 31)
@@ -1333,7 +3499,7 @@ class MainActivity : Activity() {
 
     private fun savePreferences() {
         try {
-            getSharedPreferences("darktonedawlite", Context.MODE_PRIVATE).edit()
+            getSharedPreferences("darktonedaw", Context.MODE_PRIVATE).edit()
                 .putString("vocalPreset", vocalPreset.name)
                 .putFloat("macroCluster", vocalParams.cluster)
                 .putFloat("macroGrit", vocalParams.grit)
@@ -1354,6 +3520,7 @@ class MainActivity : Activity() {
                 .putBoolean("modeSong", modeSong)
                 .putInt("vocalStartBar", vocalStartBar)
                 .putString("currentUserPresetName", currentUserPresetName)
+                .putString("theme", DarkColors.themeName)
                 .putFloat(
                     "macroWords",
                     try {
@@ -1375,8 +3542,21 @@ class MainActivity : Activity() {
     private fun pollPlayhead() {
         if (recording) {
             val seconds = (System.currentTimeMillis() - recordStartedAt) / 1000
+            val peak = synchronized(recordedChunks) {
+                recordedChunks.lastOrNull()?.maxOfOrNull {
+                    kotlin.math.abs(it.toInt())
+                } ?: 0
+            } / 32768f
+            val bars = (peak * 20).roundToInt().coerceIn(0, 20)
+            val meter = "█".repeat(bars) + "░".repeat(20 - bars)
+            val guidance = when {
+                peak > 0.92f -> "TOO LOUD — move back a little."
+                peak > 0.35f -> "Good level."
+                peak > 0.08f -> "A bit quiet — closer or louder."
+                else -> "Very quiet — check the mic."
+            }
             recordStatusText?.text =
-                "Recording your voice... $seconds seconds. Tap Stop Recording when you are done."
+                "Recording... $seconds s  [$meter] $guidance"
         }
         if (!player.playing) {
             if (lastPlayheadColumn != -1) {
@@ -1390,6 +3570,23 @@ class MainActivity : Activity() {
                 }
             }
             return
+        }
+        if (overdubMetronome && recordArm) {
+            val beat = floor(player.currentStep / 4.0).toInt()
+            if (beat != lastBeatHeard) {
+                lastBeatHeard = beat
+                previewNote(InstrumentId.RIM, if (beat % 4 == 0) 84 else 72)
+            }
+        }
+        // CPU guard: plain words, at most once a minute, never a pop-up.
+        val now = System.currentTimeMillis()
+        if (player.cpuPercent > 85f && now - cpuWarnedAt > 60_000) {
+            cpuWarnedAt = now
+            setStatus(
+                "The phone is working very hard (${player.cpuPercent.roundToInt()}%). " +
+                    "If the sound crackles, mute a channel, or freeze one to audio " +
+                    "(Shape Sound → Freeze This Channel)."
+            )
         }
         val step = player.currentStep
         if (currentTab == Tab.PATTERN && stepButtons.isNotEmpty()) {
@@ -1518,7 +3715,7 @@ class MainActivity : Activity() {
         headerRow.orientation = LinearLayout.HORIZONTAL
         headerRow.gravity = Gravity.CENTER_VERTICAL
         val headerSpacer = label("Channel", 16f, bold = true)
-        headerRow.addView(headerSpacer, LinearLayout.LayoutParams(dp(246), dp(44)))
+        headerRow.addView(headerSpacer, LinearLayout.LayoutParams(dp(340), dp(44)))
         for (column in 0 until 16) {
             val stepNumber = stepPage * 16 + column + 1
             val numberLabel = label(
@@ -1527,7 +3724,7 @@ class MainActivity : Activity() {
             )
             numberLabel.gravity = Gravity.CENTER
             if ((stepNumber - 1) % 4 == 0) {
-                numberLabel.setTextColor(CryptColors.PURPLE_BRIGHT)
+                numberLabel.setTextColor(DarkColors.PURPLE_BRIGHT)
             }
             headerRow.addView(numberLabel, LinearLayout.LayoutParams(dp(56), dp(44)))
         }
@@ -1542,21 +3739,21 @@ class MainActivity : Activity() {
 
             val nameButton = btn(
                 (if (rowIndex == selectedChannelIndex) "▶ " else "") +
-                    Names.instrument(eachChannel.instrument),
+                    "${rowIndex + 1}. ${eachChannel.displayName()}",
                 16f
             ) {
                 selectedChannelIndex = rowIndex
                 refreshContent()
                 setStatus(
-                    "${Names.instrument(eachChannel.instrument)} channel chosen. " +
+                    "${channelLabel(rowIndex)} chosen. " +
                         "Keys, Piano Roll and Mixer now work on this channel."
                 )
             }
             nameButton.gravity = Gravity.CENTER_VERTICAL or Gravity.START
-            // Bonus only: long-press also opens the sound menu. The visible
-            // "Sound ▾" button next to it is the main way.
+            // Bonus only: long-press also opens Shape Sound. The visible
+            // "Shape" button next to it is the main way.
             nameButton.setOnLongClickListener {
-                showInstrumentChoice(rowIndex)
+                showShapeSound(rowIndex)
                 true
             }
             stepChannelButtons[rowIndex] = nameButton
@@ -1573,11 +3770,40 @@ class MainActivity : Activity() {
                     setMargins(dp(2), dp(2), dp(2), dp(2))
                 }
             )
+            val shapeButton = btn("Shape", 15f) { showShapeSound(rowIndex) }
+            styleButton(shapeButton, DarkColors.PANEL, DarkColors.channelColor(rowIndex))
+            gridRow.addView(
+                shapeButton,
+                LinearLayout.LayoutParams(dp(92), dp(56)).apply {
+                    setMargins(dp(2), dp(2), dp(2), dp(2))
+                }
+            )
 
             for (column in 0 until 16) {
                 val stepIndex = stepPage * 16 + column
                 val stepButton = btn("", 20f) {
                     toggleStep(rowIndex, stepIndex)
+                }
+                // Hold a block to adjust that block only.
+                stepButton.setOnLongClickListener {
+                    if (stepIndex < currentPattern.lengthSteps) {
+                        var note = eachChannel.notes.firstOrNull {
+                            it.startStep == stepIndex.toDouble()
+                        }
+                        if (note == null) {
+                            note = NoteEvent(
+                                stepIndex.toDouble(),
+                                ProjectFactory.defaultLength(eachChannel.instrument),
+                                ProjectFactory.defaultMidi(eachChannel.instrument),
+                                0.9f
+                            )
+                            eachChannel.notes.add(note)
+                            refreshStepColors(lastPlayheadColumn)
+                            scheduleAutosave()
+                        }
+                        showBlockAdjust(rowIndex, note)
+                    }
+                    true
                 }
                 stepButtons[rowIndex][column] = stepButton
                 gridRow.addView(
@@ -1595,18 +3821,51 @@ class MainActivity : Activity() {
         val beatboxButton = btn("Beatbox It — mouth beat to blocks", 18f) {
             showBeatboxDialog()
         }
-        styleButton(beatboxButton, CryptColors.RED_DARK, CryptColors.RED)
+        styleButton(beatboxButton, DarkColors.RED_DARK, DarkColors.RED)
         val loadButton = btn("Load From Other Places ▾", 17f) { showLoadFromMenu() }
+        val carryBanner: View? = if (carryBlock != null) {
+            val banner = LinearLayout(this)
+            banner.orientation = LinearLayout.VERTICAL
+            banner.addView(
+                label(
+                    "Carrying ($carrySetting) — tap blocks to paint it on. " +
+                        "Untapped blocks keep following the main sound.",
+                    17f, bold = true
+                )
+            )
+            banner.addView(btn("Done Carrying", 17f) {
+                carryBlock = null
+                refreshContent()
+                setStatus("Done carrying. Blocks keep the settings you painted.")
+            })
+            banner
+        } else null
+        val stepInputButton = btn(
+            if (stepInputOn) "Step Input: ON (${stepInput.mode.displayName}) ▾"
+            else "Step Input — keys fill blocks", 17f
+        ) {
+            if (stepInputOn) showStepInputMenu() else toggleStepInput()
+        }
+        setButtonActive(stepInputButton, stepInputOn)
+        val layersButton = btn("Layers / Overdub ▾", 17f) { showLayersDialog() }
+        val addChannelButton = btn(
+            "＋ Add Channel (${currentPattern.channels.size} of $MAX_CHANNELS)", 17f
+        ) { showAddChannel() }
         val view = scrollColumn(
             stretchRow(patternChoiceButton, addPatternButton),
             row(beatboxButton, loadButton),
+            addChannelButton,
+            row(stepInputButton, layersButton),
+            *(if (carryBanner != null) arrayOf<View>(carryBanner) else emptyArray()),
             row(renameButton, deleteButton, lengthButton),
             row(pageDownButton, pageLabel, pageUpButton, clearButton),
             hint(
-                "Tap a square to turn a note on or off. Tap a channel name to choose it. " +
-                    "\"Sound ▾\" changes that channel's instrument — the notes stay, so loops " +
-                    "can wear any sounds you like. Scroll the grid sideways if it does not fit."
+                "Tap a square to turn a note on or off. HOLD a square to adjust that " +
+                    "one block (★ means adjusted). Tap a channel name to choose it. " +
+                    "\"Sound ▾\" changes the instrument, \"Shape\" changes distortion, " +
+                    "pitch and tone — notes stay. Scroll sideways or down for more channels."
             ),
+            hint(cpuHintText()),
             gridScroll
         )
         refreshStepColors(-1)
@@ -1614,6 +3873,69 @@ class MainActivity : Activity() {
     }
 
     private fun toggleStep(channelIndex: Int, stepIndex: Int) {
+        if (stepInputOn && carryBlock == null) {
+            stepInput.channelIndex = channelIndex
+            stepInput.step = stepIndex
+            selectedChannelIndex = channelIndex
+            refreshStepColors(lastPlayheadColumn)
+            setStatus(stepInputStatus())
+            return
+        }
+        val carry = carryBlock
+        if (carry != null) {
+            if (stepIndex >= pattern.lengthSteps) {
+                setStatus("That step is past the end of this pattern.")
+                return
+            }
+            val targetChannel = pattern.channels[channelIndex]
+            selectedChannelIndex = channelIndex
+            var note = targetChannel.notes.firstOrNull {
+                it.startStep == stepIndex.toDouble()
+            }
+            if (note == null) {
+                note = NoteEvent(
+                    stepIndex.toDouble(),
+                    ProjectFactory.defaultLength(targetChannel.instrument),
+                    ProjectFactory.defaultMidi(targetChannel.instrument),
+                    0.9f
+                )
+                targetChannel.notes.add(note)
+            }
+            when (carrySetting) {
+                "Pitch" -> note.blockPitch = carry.blockPitch
+                "Tone" -> note.blockTone = carry.blockTone
+                "Distortion" -> {
+                    note.blockDistortion = carry.blockDistortion
+                    note.blockDistortionType = carry.blockDistortionType
+                }
+                "Volume" -> note.velocity = carry.velocity
+                "Length" -> note.blockLength = carry.blockLength
+                "Pan" -> note.blockPan = carry.blockPan
+                else -> {
+                    note.blockPitch = carry.blockPitch
+                    note.blockTone = carry.blockTone
+                    note.blockDistortion = carry.blockDistortion
+                    note.blockDistortionType = carry.blockDistortionType
+                    note.blockLength = carry.blockLength
+                    note.blockPan = carry.blockPan
+                    note.velocity = carry.velocity
+                }
+            }
+            refreshStepColors(lastPlayheadColumn)
+            scheduleAutosave()
+            setStatus(
+                "$carrySetting carried onto ${channelLabel(channelIndex)}, step ${stepIndex + 1}. " +
+                    "Tap more blocks, or Done Carrying."
+            )
+            if (!player.playing) {
+                previewNote(
+                    targetChannel.instrument,
+                    (note.midi + note.blockPitch.roundToInt()).coerceIn(0, 127),
+                    channelIndex
+                )
+            }
+            return
+        }
         val targetPattern = pattern
         if (stepIndex >= targetPattern.lengthSteps) {
             setStatus("That step is past the end of this pattern. Make the pattern longer first.")
@@ -1624,7 +3946,7 @@ class MainActivity : Activity() {
         val existing = targetChannel.notes.filter { it.startStep == stepIndex.toDouble() }
         if (existing.isNotEmpty()) {
             targetChannel.notes.removeAll(existing)
-            setStatus("Note off: ${Names.instrument(targetChannel.instrument)}, step ${stepIndex + 1}.")
+            setStatus("Note off: ${channelLabel(channelIndex)}, step ${stepIndex + 1}.")
         } else {
             val midi = ProjectFactory.defaultMidi(targetChannel.instrument)
             targetChannel.notes.add(
@@ -1635,8 +3957,8 @@ class MainActivity : Activity() {
                     0.9f
                 )
             )
-            setStatus("Note on: ${Names.instrument(targetChannel.instrument)}, step ${stepIndex + 1}.")
-            if (!player.playing) previewNote(targetChannel.instrument, midi)
+            setStatus("Note on: ${channelLabel(channelIndex)}, step ${stepIndex + 1}.")
+            if (!player.playing) previewNote(targetChannel.instrument, midi, channelIndex)
         }
         refreshStepColors(lastPlayheadColumn)
         scheduleAutosave()
@@ -1645,7 +3967,7 @@ class MainActivity : Activity() {
             if (button != null) {
                 val eachChannel = targetPattern.channels[index]
                 button.text = (if (index == selectedChannelIndex) "▶ " else "") +
-                    Names.instrument(eachChannel.instrument)
+                    "${index + 1}. ${eachChannel.displayName()}"
                 setButtonActive(button, index == selectedChannelIndex)
             }
         }
@@ -1663,21 +3985,43 @@ class MainActivity : Activity() {
             for (column in 0 until 16) {
                 val button = stepButtons[rowIndex].getOrNull(column) ?: continue
                 val stepIndex = stepPage * 16 + column
-                val active = eachChannel.notes.any { it.startStep == stepIndex.toDouble() }
+                val noteHere = eachChannel.notes.firstOrNull {
+                    floor(it.startStep).toInt() == stepIndex
+                }
+                val active = noteHere != null
                 val isPlayhead = column == playheadColumn
                 val beyond = stepIndex >= currentPattern.lengthSteps
-                button.text = if (active) "●" else ""
+                button.text = when {
+                    noteHere?.hasBlockAdjustments() == true -> "★"
+                    active -> "●"
+                    else -> ""
+                }
+                if (noteHere?.hasBlockAdjustments() == true) {
+                    button.setTextColor(0xFFFFD54F.toInt())
+                }
                 val fill = when {
-                    beyond -> CryptColors.BG
-                    active && isPlayhead -> CryptColors.RED
-                    active -> CryptColors.PURPLE_BRIGHT
+                    beyond -> DarkColors.BG
+                    active && isPlayhead -> DarkColors.RED
+                    active -> DarkColors.channelColor(rowIndex)
                     isPlayhead -> 0xFF4A2A6E.toInt()
-                    stepIndex % 4 == 0 -> CryptColors.PANEL
-                    else -> CryptColors.PANEL_DARK
+                    stepIndex % 4 == 0 -> DarkColors.PANEL
+                    else -> DarkColors.PANEL_DARK
+                }
+                val isSelected = stepInputOn && when (stepInput.mode) {
+                    StepInputMode.BLOCK, StepInputMode.ROW ->
+                        rowIndex == stepInput.channelIndex && stepIndex == stepInput.step
+                    StepInputMode.COLUMN -> stepIndex == stepInput.step
+                }
+                val inSelectedRowCol = stepInputOn && when (stepInput.mode) {
+                    StepInputMode.ROW -> rowIndex == stepInput.channelIndex
+                    StepInputMode.COLUMN -> stepIndex == stepInput.step
+                    StepInputMode.BLOCK -> false
                 }
                 val stroke = when {
-                    isPlayhead -> CryptColors.PLAYHEAD
-                    active -> CryptColors.MAGENTA
+                    isSelected -> 0xFFFFD54F.toInt()
+                    inSelectedRowCol -> DarkColors.ACCENT
+                    isPlayhead -> DarkColors.PLAYHEAD
+                    active -> DarkColors.MAGENTA
                     else -> 0xFF3A1C66.toInt()
                 }
                 styleButton(button, fill, stroke)
@@ -1705,7 +4049,7 @@ class MainActivity : Activity() {
         val beatboxButton = btn("Beatbox It — mouth beat to blocks", 18f) {
             showBeatboxDialog()
         }
-        styleButton(beatboxButton, CryptColors.RED_DARK, CryptColors.RED)
+        styleButton(beatboxButton, DarkColors.RED_DARK, DarkColors.RED)
         views.add(beatboxButton)
         if (project.audioClips.isNotEmpty()) {
             views.add(label("Loaded audio clips", 18f, bold = true))
@@ -1785,14 +4129,7 @@ class MainActivity : Activity() {
     }
 
     private fun normalizePatternChannels(target: Pattern) {
-        val instruments = InstrumentId.values()
-        while (target.channels.size < instruments.size) {
-            target.channels.add(ProjectFactory.defaultChannel(instruments[target.channels.size]))
-        }
-        while (target.channels.size > instruments.size) {
-            target.channels.removeAt(target.channels.size - 1)
-        }
-        target.lengthSteps = target.lengthSteps.coerceIn(16, 64)
+        padPatternToSongRows(target)
     }
 
     // =====================================================================
@@ -1800,7 +4137,7 @@ class MainActivity : Activity() {
     // =====================================================================
 
     private fun buildKeysTab(): View {
-        val channelButton = btn("Channel: ${Names.instrument(channel.instrument)} ▾", 17f) {
+        val channelButton = btn("Channel: ${channelLabel(selectedChannelIndex)} ▾", 17f) {
             showChannelChoice()
         }
         val soundButton = btn("Sound ▾", 17f) { showInstrumentChoice(selectedChannelIndex) }
@@ -1864,7 +4201,12 @@ class MainActivity : Activity() {
         val column = LinearLayout(this)
         column.orientation = LinearLayout.VERTICAL
         column.setPadding(dp(8), dp(8), dp(8), dp(8))
-        column.addView(stretchRow(channelButton, soundButton))
+        column.addView(
+            stretchRow(
+                channelButton, soundButton,
+                btn("Shape Sound", 17f) { showShapeSound(selectedChannelIndex) }
+            )
+        )
         column.addView(row(octaveDown, octaveLabel, octaveUp, keySizeButton))
         column.addView(row(scaleLockButton, rootButton, scaleButton, sustainButton))
         val popUpButton = btn("Pop-up Keyboard (play over any tab)", 17f) {
@@ -1879,6 +4221,40 @@ class MainActivity : Activity() {
         }
         setButtonActive(labelsButton, showKeyLabels)
         column.addView(row(popUpButton, labelsButton))
+        val stepInputKeysButton = btn(
+            if (stepInputOn) "Step Input: ON (${stepInput.mode.displayName}) ▾"
+            else "Step Input — keys fill blocks", 17f
+        ) {
+            if (stepInputOn) showStepInputMenu() else toggleStepInput()
+        }
+        setButtonActive(stepInputKeysButton, stepInputOn)
+        column.addView(
+            row(stepInputKeysButton, btn("Layers / Overdub ▾", 17f) { showLayersDialog() })
+        )
+        // Drum pads: tap to play (and record / step-input) each channel.
+        column.addView(label("Pads — tap a channel to play it", 17f, bold = true))
+        val padsRow = LinearLayout(this)
+        padsRow.orientation = LinearLayout.HORIZONTAL
+        for ((index, eachChannel) in pattern.channels.withIndex()) {
+            val pad = btn("${index + 1}\n${eachChannel.displayName()}", 14f) {
+                selectedChannelIndex = index
+                val midi = eachChannel.instrument.defaultMidi
+                keysNoteOn(midi, 0.95f)
+                handler.postDelayed({ keysNoteOff(midi) }, 220)
+                setStatus("${channelLabel(index)} pad.")
+            }
+            styleButton(pad, DarkColors.PANEL, DarkColors.channelColor(index))
+            padsRow.addView(
+                pad,
+                LinearLayout.LayoutParams(dp(104), dp(84)).apply {
+                    setMargins(dp(3), dp(3), dp(3), dp(3))
+                }
+            )
+        }
+        val padsScroll = HorizontalScrollView(this)
+        padsScroll.isHorizontalScrollBarEnabled = false
+        padsScroll.addView(padsRow)
+        column.addView(padsScroll)
         column.addView(
             hint(
                 "Play low on a key for louder, high on a key for softer. " +
@@ -1905,7 +4281,12 @@ class MainActivity : Activity() {
 
     private fun keysNoteOn(midi: Int, velocity: Float) {
         sustainedNotes.remove(midi)
-        player.liveNoteOn(channel.instrument, midi, velocity)
+        heldKeys.add(midi)
+        player.liveNoteOn(channel.instrument, midi, velocity, selectedChannelIndex)
+        if (stepInputOn) {
+            stepInputKey(midi, velocity)
+            return
+        }
         if (recordArm && player.playing) {
             val length = maxOf(1, pattern.lengthSteps)
             val startStep = floor(player.currentStep).toInt().mod(length)
@@ -1918,6 +4299,17 @@ class MainActivity : Activity() {
     }
 
     private fun keysNoteOff(midi: Int) {
+        heldKeys.remove(midi)
+        if (stepInputOn && heldKeys.isEmpty() && stepInputChordPending &&
+            stepInput.advance
+        ) {
+            stepInputChordPending = false
+            stepInput.advanceSelection(pattern)
+            selectedChannelIndex = stepInput.channelIndex
+                .coerceIn(0, pattern.channels.size - 1)
+            refreshStepColors(lastPlayheadColumn)
+            setStatus(stepInputStatus())
+        }
         if (sustainOn) {
             sustainedNotes.add(midi)
             return
@@ -1933,18 +4325,20 @@ class MainActivity : Activity() {
         val length = maxOf(1, targetPattern.lengthSteps)
         var heldSteps = player.currentStep - recorded.startStepFloat
         if (heldSteps < 0) heldSteps += length
-        val noteLength = heldSteps.coerceIn(1.0, length.toDouble())
-        // Replace any note already starting on that step with this pitch.
-        targetChannel.notes.removeAll {
-            it.midi == midi && it.startStep == recorded.startStep.toDouble()
+        val noteLength = heldSteps.coerceIn(0.25, length.toDouble())
+        val layerId = currentPassLayerId ?: run {
+            beginOverdubPass("new pass")
+            currentPassLayerId!!
         }
-        targetChannel.notes.add(
-            NoteEvent(recorded.startStep.toDouble(), noteLength, midi, recorded.velocity)
+        Overdub.recordNote(
+            targetPattern, recorded.channelIndex, midi, recorded.velocity,
+            recorded.startStepFloat, noteLength, layerId, quantizeStrength
         )
         scheduleAutosave()
         setStatus(
-            "Recorded ${Names.noteName(midi)} into \"${targetPattern.name}\" " +
-                "at step ${recorded.startStep + 1}."
+            "Layered ${Names.noteName(midi)} into \"${targetPattern.name}\" " +
+                "at step ${recorded.startStep + 1}. Keep playing over it, " +
+                "or switch sound for a new layer."
         )
     }
 
@@ -2130,14 +4524,16 @@ class MainActivity : Activity() {
             }
         }
         controlsRow.addView(control(bpmBtn))
-        val channelBtn = btn("Channel: ${Names.instrument(channel.instrument)} ▾", 16f) {
+        val channelBtn = btn("Channel: ${channelLabel(selectedChannelIndex)} ▾", 16f) {
             showChannelChoice()
         }
         controlsRow.addView(control(channelBtn))
-        val soundBtn = btn("Sound: ${Names.instrument(channel.instrument)} ▾", 16f) {
+        val soundBtn = btn("Sound ▾", 16f) {
             showInstrumentChoice(selectedChannelIndex)
         }
         controlsRow.addView(control(soundBtn))
+        val shapeBtn = btn("Shape", 16f) { showShapeSound(selectedChannelIndex) }
+        controlsRow.addView(control(shapeBtn))
         val octaveDown = btn("Octave −", 16f) {
             keyboardOctave = (keyboardOctave - 1).coerceIn(1, 6)
             savePreferences()
@@ -2310,7 +4706,7 @@ class MainActivity : Activity() {
         val pageCount = maxOf(1, (currentPattern.lengthSteps + pianoVisibleSteps - 1) / pianoVisibleSteps)
         pianoPage = pianoPage.coerceIn(0, pageCount - 1)
 
-        val channelButton = btn("Channel: ${Names.instrument(channel.instrument)} ▾", 17f) {
+        val channelButton = btn("Channel: ${channelLabel(selectedChannelIndex)} ▾", 17f) {
             showChannelChoice()
         }
         val soundButton = btn("Sound ▾", 17f) { showInstrumentChoice(selectedChannelIndex) }
@@ -2390,22 +4786,39 @@ class MainActivity : Activity() {
         roll.onChanged = {
             scheduleAutosave()
             setStatus(
-                "${Names.instrument(channel.instrument)} in \"${currentPattern.name}\": " +
+                "${channelLabel(selectedChannelIndex)} in \"${currentPattern.name}\": " +
                     "${channel.notes.size} notes."
             )
         }
+        roll.noteColor = DarkColors.channelColor(selectedChannelIndex)
+        roll.onEditNote = { note -> showBlockAdjust(selectedChannelIndex, note) }
         roll.onPreviewNote = { midi ->
-            if (!player.playing) previewNote(channel.instrument, midi)
+            if (!player.playing) {
+                previewNote(channel.instrument, midi, selectedChannelIndex)
+            }
         }
         pianoView = roll
 
         return scrollColumn(
-            stretchRow(channelButton, soundButton),
+            stretchRow(
+                channelButton, soundButton,
+                btn("Shape Sound", 17f) { showShapeSound(selectedChannelIndex) }
+            ),
             row(rootButton, scaleButton),
             row(pageDown, pageLabel, pageUp, zoomButton),
             row(lowerButton, higherButton, noteLengthButton, clearChannelButton),
+            row(
+                btn(
+                    if (stepInputOn) "Step Input: ON (${stepInput.mode.displayName}) ▾"
+                    else "Step Input — keys fill blocks", 17f
+                ) {
+                    if (stepInputOn) showStepInputMenu() else toggleStepInput()
+                },
+                btn("Layers / Overdub ▾", 17f) { showLayersDialog() }
+            ),
             hint(
                 "Tap an empty square to add a note. Tap a note to delete it. " +
+                    "HOLD a note to adjust that note only (★ = adjusted). " +
                     "Drag a note to move it. Purple rows are in " +
                     "${Names.ROOT_NAMES[rootPc]} ${Names.SCALES[scaleIndex].first}; " +
                     "the red-tinted row is the root note. Tap a note name on the left to hear it."
@@ -2468,7 +4881,7 @@ class MainActivity : Activity() {
         for (bar in 0 until SONG_BARS) {
             val barLabel = label((bar + 1).toString(), 15f)
             barLabel.gravity = Gravity.CENTER
-            if (bar % 4 == 0) barLabel.setTextColor(CryptColors.PURPLE_BRIGHT)
+            if (bar % 4 == 0) barLabel.setTextColor(DarkColors.PURPLE_BRIGHT)
             headerRow.addView(barLabel, LinearLayout.LayoutParams(dp(56), dp(44)))
         }
         grid.addView(headerRow)
@@ -2512,7 +4925,7 @@ class MainActivity : Activity() {
         vocalRow.gravity = Gravity.CENTER_VERTICAL
         val vocalNameButton = btn("Vocals", 16f) { showTab(Tab.VOCAL) }
         vocalNameButton.gravity = Gravity.CENTER_VERTICAL or Gravity.START
-        styleButton(vocalNameButton, CryptColors.RED_DARK, CryptColors.RED)
+        styleButton(vocalNameButton, DarkColors.RED_DARK, DarkColors.RED)
         vocalRow.addView(
             vocalNameButton,
             LinearLayout.LayoutParams(dp(186), dp(56)).apply {
@@ -2539,7 +4952,7 @@ class MainActivity : Activity() {
         audioRow.gravity = Gravity.CENTER_VERTICAL
         val audioNameButton = btn("Audio Clips", 16f) { showLoadFromMenu() }
         audioNameButton.gravity = Gravity.CENTER_VERTICAL or Gravity.START
-        styleButton(audioNameButton, CryptColors.PANEL, CryptColors.MAGENTA)
+        styleButton(audioNameButton, DarkColors.PANEL, DarkColors.MAGENTA)
         audioRow.addView(
             audioNameButton,
             LinearLayout.LayoutParams(dp(186), dp(56)).apply {
@@ -2553,7 +4966,7 @@ class MainActivity : Activity() {
                 tapAudioBar(bar)
             }
             if (clipsHere.isNotEmpty()) {
-                styleButton(cell, CryptColors.MAGENTA, CryptColors.PURPLE_BRIGHT)
+                styleButton(cell, DarkColors.MAGENTA, DarkColors.PURPLE_BRIGHT)
             }
             audioCells.add(cell)
             audioRow.addView(
@@ -2725,13 +5138,13 @@ class MainActivity : Activity() {
                     else -> ""
                 }
                 val fill = when {
-                    covered && bar == playheadBar -> CryptColors.RED
-                    covered -> CryptColors.PURPLE_BRIGHT
+                    covered && bar == playheadBar -> DarkColors.RED
+                    covered -> DarkColors.PURPLE_BRIGHT
                     bar == playheadBar -> 0xFF4A2A6E.toInt()
-                    bar % 4 == 0 -> CryptColors.PANEL
-                    else -> CryptColors.PANEL_DARK
+                    bar % 4 == 0 -> DarkColors.PANEL
+                    else -> DarkColors.PANEL_DARK
                 }
-                val stroke = if (bar == playheadBar) CryptColors.PLAYHEAD
+                val stroke = if (bar == playheadBar) DarkColors.PLAYHEAD
                 else 0xFF3A1C66.toInt()
                 styleButton(cell, fill, stroke)
                 cell.textSize = 17f
@@ -2741,13 +5154,13 @@ class MainActivity : Activity() {
             val clipCount = project.vocalClips.count { it.startBar == bar }
             cell.text = if (clipCount > 0) "V" else ""
             val fill = when {
-                clipCount > 0 && bar == playheadBar -> CryptColors.RED
-                clipCount > 0 -> CryptColors.RED_DARK
+                clipCount > 0 && bar == playheadBar -> DarkColors.RED
+                clipCount > 0 -> DarkColors.RED_DARK
                 bar == playheadBar -> 0xFF4A2A6E.toInt()
-                bar % 4 == 0 -> CryptColors.PANEL
-                else -> CryptColors.PANEL_DARK
+                bar % 4 == 0 -> DarkColors.PANEL
+                else -> DarkColors.PANEL_DARK
             }
-            val stroke = if (bar == playheadBar) CryptColors.PLAYHEAD else CryptColors.RED_DARK
+            val stroke = if (bar == playheadBar) DarkColors.PLAYHEAD else DarkColors.RED_DARK
             styleButton(cell, fill, stroke)
             cell.textSize = 17f
         }
@@ -2764,12 +5177,13 @@ class MainActivity : Activity() {
             "Use headphones when you record, so the music does not leak into the microphone.",
             17f, bold = true
         )
-        headphones.setTextColor(CryptColors.RED)
+        headphones.setTextColor(DarkColors.RED)
         views.add(headphones)
 
         val presetDisplayName = currentUserPresetName
             ?: Names.vocalPreset(vocalPreset)
         val presetButton = btn("Vocal preset: $presetDisplayName ▾", 18f) {
+            captureVoiceUndo()
             showVocalPresetChoice { preset, params, userName ->
                 vocalPreset = preset
                 vocalParams = params.copy()
@@ -2787,8 +5201,38 @@ class MainActivity : Activity() {
         }
         views.add(presetButton)
         val adjustButton = btn("Adjust Voice Sliders", 18f) { showVocalAdjustPanel() }
+        views.add(btn("Vocal Rack — Pitch Correction, cleanup, all effects ▾", 18f) {
+            showVocalRackDialog()
+        })
+        views.add(btn("Voice safety — read before screaming", 17f) { showVoiceSafety() })
+        views.add(btn(
+            "Latency calibration: ${project.vocalLatencyMs.roundToInt()} ms ▾", 17f
+        ) { button ->
+            showChoice(
+                "If vocals land late, nudge them earlier. How much?",
+                listOf("0 ms (off)", "50 ms", "100 ms", "150 ms", "200 ms", "300 ms")
+            ) { index ->
+                project.vocalLatencyMs =
+                    listOf(0.0, 50.0, 100.0, 150.0, 200.0, 300.0)[index]
+                (button as? Button)?.text =
+                    "Latency calibration: ${project.vocalLatencyMs.roundToInt()} ms ▾"
+                scheduleAutosave()
+                setStatus("Vocal timing nudge set to ${project.vocalLatencyMs.roundToInt()} ms.")
+            }
+        })
+        views.add(hint(
+            "Input meter shows while recording: aim for Good level, never TOO LOUD. " +
+                "Takes: every recording is kept; pick the best on the Playlist vocal row."
+        ))
         val saveVersionButton = btn("Save My Version", 18f) { saveMyVocalVersion() }
         views.add(row(adjustButton, saveVersionButton))
+        views.add(btn("Save Vocals This Way ▾", 18f) { showSaveVocalsThisWay() })
+        views.add(btn("My Vocals ▾", 18f) { showMyVocals() })
+        views.add(hint(
+            "Save Vocals This Way: bake the adjusted vocal as a new clip " +
+                "(original kept), save a named preset, or export the " +
+                "adjusted vocal WAV."
+        ))
         val userPresetsNow = try {
             EngineBridge.userPresets(project)
         } catch (e: Exception) {
@@ -2875,7 +5319,7 @@ class MainActivity : Activity() {
                 requestRecording()
             }
         }
-        styleButton(recordButton, CryptColors.RED_DARK, CryptColors.RED)
+        styleButton(recordButton, DarkColors.RED_DARK, DarkColors.RED)
         recordButton.minHeight = dp(68)
         views.add(recordButton)
         val loadVocalButton = btn("Load a Voice / Audio File ▾", 18f) {
@@ -2906,7 +5350,7 @@ class MainActivity : Activity() {
             if (fileName == null) {
                 setStatus("Record your voice first, then you can hear it with the effect.")
             } else {
-                playVocalWithChain(fileName, vocalPreset, vocalParams)
+                playVocalWithChain(fileName, { vocalPreset }, { vocalParams })
             }
         }
         val stopPreviewButton = btn("Stop Vocal", 18f) {
@@ -2914,6 +5358,35 @@ class MainActivity : Activity() {
             setStatus("Vocal playback stopped.")
         }
         views.add(row(playVocalButton, stopPreviewButton))
+        views.add(hint(
+            "Adjust while you listen: press Play Vocal With Effect (it loops), " +
+                "then move any slider or change preset — you hear it change " +
+                "right away, in the preview and in the song. Your original " +
+                "recording is never changed."
+        ))
+        val loopButton = btn(
+            "Loop Preview: ${if (vocalLoopPreview) "On" else "Off"}", 17f
+        ) { button ->
+            vocalLoopPreview = !vocalLoopPreview
+            (button as? Button)?.text =
+                "Loop Preview: ${if (vocalLoopPreview) "On" else "Off"}"
+        }
+        val bypassButton = btn(
+            "Hear Original: ${if (vocalBypass) "On" else "Off"}", 17f
+        ) { button ->
+            vocalBypass = !vocalBypass
+            (button as? Button)?.text =
+                "Hear Original: ${if (vocalBypass) "On" else "Off"}"
+            setStatus(
+                if (vocalBypass) "Hearing your original recording, no effect."
+                else "Hearing the effect again."
+            )
+        }
+        views.add(row(loopButton, bypassButton))
+        views.add(row(
+            btn("Reset Voice To Preset", 17f) { resetVoiceToPreset() },
+            btn("Undo Voice Changes", 17f) { undoVoiceChanges() }
+        ))
 
         val barButton = btn("Vocal starts at bar: ${vocalStartBar + 1} ▾", 17f) {
             showChoice(
@@ -2948,16 +5421,12 @@ class MainActivity : Activity() {
                 )
             )
             val clipPlay = btn("Play", 17f) {
-                val params = try {
-                    EngineBridge.clipParams(clip).copy()
-                } catch (e: Exception) {
-                    try {
-                        EngineBridge.vocalParams(clip.preset)
-                    } catch (e2: Exception) {
-                        vocalParams
-                    }
-                }
-                playVocalWithChain(clip.fileName, clip.preset, params)
+                // Sliders shape this clip; preview hears tweaks live.
+                captureVoiceUndo()
+                lastVocalFile = clip.fileName
+                vocalPreset = clip.preset
+                vocalParams = clip.params.copy()
+                playVocalWithChain(clip.fileName, { vocalPreset }, { vocalParams })
             }
             val clipMove = btn("Move ▾", 17f) {
                 showChoice(
@@ -3075,7 +5544,11 @@ class MainActivity : Activity() {
             ?: project.vocalClips.lastOrNull()
     }
 
-    /** Slider tweaks land on the current clip too, so the song uses them. */
+    /**
+     * Slider tweaks land on the current clip too, so the song uses them.
+     * Playback reads clip params every block, so this is heard live in
+     * the song as well as in preview. Original recording untouched.
+     */
     private fun applyVocalTweaksToClip() {
         val clip = currentVocalClip() ?: return
         clip.preset = vocalPreset
@@ -3083,6 +5556,377 @@ class MainActivity : Activity() {
             EngineBridge.setClipParams(clip, vocalParams.copy())
         } catch (e: Exception) {
             // ignore
+        }
+        scheduleAutosave()
+    }
+
+    /** Remember the voice settings before a change, for Undo. */
+    private fun captureVoiceUndo() {
+        voiceUndoPreset = vocalPreset
+        voiceUndoParams = vocalParams.copy()
+    }
+
+    private fun undoVoiceChanges() {
+        val preset = voiceUndoPreset
+        val params = voiceUndoParams
+        if (preset == null || params == null) {
+            setStatus("Nothing to undo yet — tweak the voice first.")
+            return
+        }
+        captureVoiceUndo()
+        vocalPreset = preset
+        vocalParams = params
+        applyVocalTweaksToClip()
+        savePreferences()
+        if (currentTab == Tab.VOCAL) refreshContent()
+        setStatus("Voice settings put back how they were. Your recording was never changed.")
+    }
+
+    private fun resetVoiceToPreset() {
+        captureVoiceUndo()
+        vocalParams = VocalChain.paramsFor(vocalPreset)
+        currentUserPresetName = null
+        applyVocalTweaksToClip()
+        savePreferences()
+        if (currentTab == Tab.VOCAL) refreshContent()
+        setStatus(
+            "Voice reset to the plain ${Names.vocalPreset(vocalPreset)} preset. " +
+                "Undo Voice Changes brings your tweaks back."
+        )
+    }
+
+    /**
+     * "Save Vocals This Way" (Bunny, Dec 12): keep the sound she just
+     * dialled in, three explicit ways — bake it as a new clip in the
+     * song (original recording file kept safe), save it as a named
+     * voice preset, and/or export the adjusted vocal as a WAV.
+     */
+    private fun showSaveVocalsThisWay() {
+        val fileName = lastVocalFile
+        if (fileName == null) {
+            setStatus("Record or load a vocal first, adjust it, then save it this way.")
+            return
+        }
+        showChoice(
+            "Save vocals this way — ${Names.vocalPreset(vocalPreset)}",
+            listOf(
+                "Bake as a new clip in the song (keep original)",
+                "Save as a named voice preset",
+                "Export adjusted vocal WAV",
+                "Do all three"
+            )
+        ) { index ->
+            when (index) {
+                0 -> bakeVocalAsNewClip(fileName)
+                1 -> saveMyVocalVersion()
+                2 -> exportAdjustedVocalWav(fileName)
+                else -> {
+                    bakeVocalAsNewClip(fileName)
+                    exportAdjustedVocalWav(fileName)
+                    saveMyVocalVersion()
+                }
+            }
+        }
+    }
+
+    private fun bakeVocalAsNewClip(fileName: String) {
+        loadVocalCache()
+        val input = vocalAudio[fileName]
+        if (input == null) {
+            setStatus("That vocal recording could not be found on the phone.")
+            return
+        }
+        val preset = vocalPreset
+        val params = vocalParams.copy()
+        val originalClip = project.vocalClips.firstOrNull { it.fileName == fileName }
+        val startBar = originalClip?.startBar ?: vocalStartBar
+        setStatus("Baking your adjusted vocal into a new clip...")
+        Thread({
+            try {
+                val stereo = bakeAdjustedVocal(input, preset, params, project.bpm)
+                handler.post {
+                    val bakedName = uniqueMediaName(
+                        clipsDir(),
+                        "Baked vocal ${Names.vocalPreset(preset)}.wav"
+                    )
+                    File(clipsDir(), bakedName)
+                        .writeBytes(EngineBridge.writeWav(stereo, 2))
+                    clipAudio[bakedName] = stereo
+                    project.audioClips.add(
+                        AudioClip(
+                            fileName = bakedName,
+                            displayName = bakedName.removeSuffix(".wav"),
+                            startBar = startBar,
+                            durationSec = stereo.size / 2.0 / AudioPlayer.SAMPLE_RATE
+                        )
+                    )
+                    // Original clip leaves the song so it doesn't double;
+                    // the original recording file is kept, untouched.
+                    if (originalClip != null) project.vocalClips.remove(originalClip)
+                    refreshPlayerMedia()
+                    scheduleAutosave()
+                    if (currentTab == Tab.VOCAL) refreshContent()
+                    setStatus(
+                        "Baked vocal is in the song at bar ${startBar + 1} as " +
+                            "\"$bakedName\". Your original recording is kept safe " +
+                            "and untouched — re-add it any time."
+                    )
+                }
+            } catch (e: Exception) {
+                handler.post { setStatus("Baking the vocal failed: ${e.message}") }
+            }
+        }, "darktonedaw-bake-vocal").apply { isDaemon = true }.start()
+    }
+
+    private fun exportAdjustedVocalWav(fileName: String) {
+        loadVocalCache()
+        val input = vocalAudio[fileName]
+        if (input == null) {
+            setStatus("That vocal recording could not be found on the phone.")
+            return
+        }
+        val preset = vocalPreset
+        val params = vocalParams.copy()
+        runExport("your adjusted vocal WAV") {
+            val stereo = bakeAdjustedVocal(input, preset, params, project.bpm)
+            val file = File(
+                exportsDir(),
+                safeFileName(project.name) + " - adjusted vocal " +
+                    safeFileName(Names.vocalPreset(preset)) + ".wav"
+            )
+            file.writeBytes(EngineBridge.writeWav(stereo, 2))
+            file to "audio/wav"
+        }
+    }
+
+    // ---- My Vocals library ----
+    // Named vocal files live in vocalsDir as WAV + a small sidecar JSON
+    // holding the preset/adjustments they were saved with, so loading
+    // one into a song brings its sound back exactly.
+
+    private fun vocalSidecar(fileName: String): File =
+        File(vocalsDir(), fileName.removeSuffix(".wav") + ".vocal.json")
+
+    private fun saveVocalSidecar(fileName: String) {
+        try {
+            val holder = Project(name = "vocal-library-entry")
+            holder.vocalClips.add(
+                VocalClip(fileName, 0, vocalPreset, 0.9f, vocalParams.copy())
+            )
+            vocalSidecar(fileName).writeText(EngineBridge.saveProject(holder))
+        } catch (e: Exception) {
+            // Sidecar is a bonus; the WAV itself is the library entry.
+        }
+    }
+
+    /** Saved preset/adjustments for a library vocal, if it has them. */
+    private fun loadVocalSidecar(fileName: String): Pair<VocalPreset, VocalParams>? {
+        val sidecar = vocalSidecar(fileName)
+        if (!sidecar.exists()) return null
+        return try {
+            val clip = EngineBridge.loadProject(sidecar.readText())
+                .vocalClips.firstOrNull() ?: return null
+            clip.preset to clip.params.copy()
+        } catch (e: Exception) {
+            null
+        }
+    }
+
+    private fun myVocalFiles(): List<File> =
+        vocalsDir().listFiles { file -> file.name.endsWith(".wav") }
+            ?.sortedByDescending { it.lastModified() } ?: emptyList()
+
+    private fun showMyVocals() {
+        simpleDialog(
+            "My Vocals",
+            "Your saved vocal recordings. Preview them live, load one " +
+                "into the song with its adjustments, rename, export, or " +
+                "delete. Originals are never changed by tweaking."
+        ) { controls, dialog ->
+            controls.addView(btn("Save Current Vocal With A Name", 18f) {
+                dialog.dismiss()
+                saveCurrentVocalNamed()
+            })
+            controls.addView(btn("Import a Vocal File ▾", 18f) {
+                dialog.dismiss()
+                pickImportFile(ImportPurpose.VOCAL_AUDIO)
+            })
+            val files = myVocalFiles()
+            if (files.isEmpty()) {
+                controls.addView(hint("No vocals saved yet. Record one first."))
+            }
+            for (file in files) {
+                val seconds = try {
+                    val audio = vocalAudio[file.name]
+                        ?: EngineBridge.readWav(file.readBytes())
+                            .also { vocalAudio[file.name] = it }
+                    audio.size / AudioPlayer.SAMPLE_RATE
+                } catch (e: Exception) {
+                    0
+                }
+                val saved = loadVocalSidecar(file.name)
+                controls.addView(label(
+                    "${file.name.removeSuffix(".wav")}  ·  ${seconds}s" +
+                        (saved?.let { "  ·  ${Names.vocalPreset(it.first)}" } ?: ""),
+                    17f, bold = true
+                ))
+                controls.addView(row(
+                    btn("Preview", 16f) { previewLibraryVocal(file.name) },
+                    btn("Load Into Song", 16f) {
+                        dialog.dismiss()
+                        loadLibraryVocalIntoSong(file.name)
+                    }
+                ))
+                controls.addView(row(
+                    btn("Rename", 16f) {
+                        dialog.dismiss()
+                        renameLibraryVocal(file.name)
+                    },
+                    btn("Export WAV", 16f) { exportLibraryVocal(file) },
+                    btn("Delete", 16f) {
+                        dialog.dismiss()
+                        deleteLibraryVocal(file.name)
+                    }
+                ))
+            }
+        }
+    }
+
+    private fun saveCurrentVocalNamed() {
+        val fileName = lastVocalFile
+        if (fileName == null) {
+            setStatus("Record or load a vocal first, then save it with a name.")
+            return
+        }
+        loadVocalCache()
+        val input = vocalAudio[fileName]
+        if (input == null) {
+            setStatus("That vocal recording could not be found on the phone.")
+            return
+        }
+        showTextInput(
+            "Name this vocal",
+            fileName.removeSuffix(".wav"),
+            false
+        ) { name ->
+            val clean = safeFileName(name)
+            val newName = uniqueMediaName(vocalsDir(), "$clean.wav")
+            try {
+                File(vocalsDir(), newName)
+                    .writeBytes(EngineBridge.writeWav(input, 1))
+                vocalAudio[newName] = input
+                lastVocalFile = newName
+                saveVocalSidecar(newName)
+                setStatus(
+                    "Saved in My Vocals as \"$newName\" with its " +
+                        "${Names.vocalPreset(vocalPreset)} adjustments."
+                )
+            } catch (e: Exception) {
+                setStatus("Saving the vocal failed: ${e.message}")
+            }
+        }
+    }
+
+    private fun previewLibraryVocal(fileName: String) {
+        captureVoiceUndo()
+        lastVocalFile = fileName
+        loadVocalSidecar(fileName)?.let { (preset, params) ->
+            vocalPreset = preset
+            vocalParams = params
+        }
+        playVocalWithChain(fileName, { vocalPreset }, { vocalParams })
+    }
+
+    private fun loadLibraryVocalIntoSong(fileName: String) {
+        captureVoiceUndo()
+        lastVocalFile = fileName
+        loadVocalCache()
+        val saved = loadVocalSidecar(fileName)
+        if (saved != null) {
+            vocalPreset = saved.first
+            vocalParams = saved.second
+        }
+        val existing = project.vocalClips.firstOrNull { it.fileName == fileName }
+        if (existing != null) {
+            existing.startBar = vocalStartBar
+            existing.preset = vocalPreset
+            existing.params = vocalParams.copy()
+        } else {
+            project.vocalClips.add(
+                VocalClip(fileName, vocalStartBar, vocalPreset, 0.9f, vocalParams.copy())
+            )
+        }
+        refreshPlayerMedia()
+        scheduleAutosave()
+        showTab(Tab.VOCAL)
+        setStatus(
+            "\"${fileName.removeSuffix(".wav")}\" is in the song at bar " +
+                "${vocalStartBar + 1} with its saved adjustments. " +
+                "Tweak the sliders while it plays to change it live."
+        )
+    }
+
+    private fun renameLibraryVocal(fileName: String) {
+        showTextInput("Rename vocal", fileName.removeSuffix(".wav"), false) { name ->
+            val clean = safeFileName(name)
+            if (clean.isEmpty()) return@showTextInput
+            val newName = uniqueMediaName(vocalsDir(), "$clean.wav")
+            try {
+                val oldFile = File(vocalsDir(), fileName)
+                val newFile = File(vocalsDir(), newName)
+                if (!oldFile.renameTo(newFile)) {
+                    newFile.writeBytes(oldFile.readBytes())
+                    oldFile.delete()
+                }
+                val oldSidecar = vocalSidecar(fileName)
+                if (oldSidecar.exists()) {
+                    oldSidecar.renameTo(vocalSidecar(newName))
+                }
+                vocalAudio.remove(fileName)?.let { vocalAudio[newName] = it }
+                if (lastVocalFile == fileName) lastVocalFile = newName
+                for (clip in project.vocalClips) {
+                    if (clip.fileName == fileName) clip.fileName = newName
+                }
+                refreshPlayerMedia()
+                scheduleAutosave()
+                setStatus("Renamed to \"$newName\".")
+                showMyVocals()
+            } catch (e: Exception) {
+                setStatus("Renaming failed: ${e.message}")
+            }
+        }
+    }
+
+    private fun exportLibraryVocal(file: File) {
+        runExport("the vocal \"${file.name}\"") {
+            val out = File(exportsDir(), file.name)
+            out.writeBytes(file.readBytes())
+            out to "audio/wav"
+        }
+    }
+
+    private fun deleteLibraryVocal(fileName: String) {
+        val inSong = project.vocalClips.any { it.fileName == fileName }
+        showConfirm(
+            "Delete this vocal?",
+            "Delete \"${fileName.removeSuffix(".wav")}\" from My Vocals for good?" +
+                if (inSong) " It is in this song, so it will come out of the song too."
+                else "",
+            "Yes, delete it"
+        ) {
+            try {
+                File(vocalsDir(), fileName).delete()
+                vocalSidecar(fileName).delete()
+                vocalAudio.remove(fileName)
+                project.vocalClips.removeAll { it.fileName == fileName }
+                if (lastVocalFile == fileName) lastVocalFile = null
+                refreshPlayerMedia()
+                scheduleAutosave()
+                if (currentTab == Tab.VOCAL) refreshContent()
+                setStatus("Vocal deleted.")
+            } catch (e: Exception) {
+                setStatus("Deleting failed: ${e.message}")
+            }
         }
     }
 
@@ -3113,10 +5957,11 @@ class MainActivity : Activity() {
      * to the current vocal clip and to preview playback.
      */
     private fun showVocalAdjustPanel() {
+        captureVoiceUndo()
         val dialog = Dialog(this)
         val column = LinearLayout(this)
         column.orientation = LinearLayout.VERTICAL
-        column.setBackgroundColor(CryptColors.BG)
+        column.background = screenBackground()
         column.setPadding(dp(14), dp(14), dp(14), dp(14))
         val titleName = currentUserPresetName ?: Names.vocalPreset(vocalPreset)
         column.addView(label("Adjust: $titleName", 20f, bold = true))
@@ -3182,7 +6027,7 @@ class MainActivity : Activity() {
             if (fileName == null) {
                 setStatus("Record your voice first, then you can hear it with the effect.")
             } else {
-                playVocalWithChain(fileName, vocalPreset, vocalParams)
+                playVocalWithChain(fileName, { vocalPreset }, { vocalParams })
             }
         }
         column.addView(
@@ -3191,6 +6036,15 @@ class MainActivity : Activity() {
                 setMargins(0, dp(8), 0, dp(6))
             }
         )
+        column.addView(hint(
+            "Play the vocal, then move sliders while it loops — every " +
+                "change is heard right away."
+        ))
+        column.addView(row(
+            btn("Reset To Preset", 17f) { resetVoiceToPreset() },
+            btn("Undo Changes", 17f) { undoVoiceChanges() }
+        ))
+        column.addView(btn("Save Vocals This Way ▾", 18f) { showSaveVocalsThisWay() })
         val saveButton = btn("Save My Version", 18f) { saveMyVocalVersion() }
         column.addView(
             saveButton,
@@ -3230,7 +6084,7 @@ class MainActivity : Activity() {
         val dialog = Dialog(this)
         val column = LinearLayout(this)
         column.orientation = LinearLayout.VERTICAL
-        column.setBackgroundColor(CryptColors.BG)
+        column.background = screenBackground()
         column.setPadding(dp(16), dp(16), dp(16), dp(16))
         column.addView(label("Recording your voice", 20f, bold = true))
         column.addView(
@@ -3431,7 +6285,19 @@ class MainActivity : Activity() {
 
     // ---- Vocal preview through the effect chain ----
 
-    private fun playVocalWithChain(fileName: String, preset: VocalPreset, params: VocalParams) {
+    /**
+     * Live vocal preview: the raw recording streams through
+     * [LiveVocalProcessor] block by block and the preset/params providers
+     * are read fresh every block, so moving any slider (or changing
+     * preset) is heard while it plays — no stop, no re-render.
+     * Loops until Stop Vocal (toggleable) so she can tweak against it.
+     * The original recording is never changed.
+     */
+    private fun playVocalWithChain(
+        fileName: String,
+        presetProvider: () -> VocalPreset,
+        paramsProvider: () -> VocalParams
+    ) {
         stopPreview()
         loadVocalCache()
         val input = vocalAudio[fileName]
@@ -3439,20 +6305,20 @@ class MainActivity : Activity() {
             setStatus("That vocal recording could not be found on the phone.")
             return
         }
-        // Copy macro values so slider moves during playback do not affect it.
-        val paramsCopy = params.copy()
-        setStatus("Making the ${Names.vocalPreset(preset)} voice...")
+        setStatus(
+            "Playing your vocal live — move the sliders while it plays " +
+                "and hear the change right away."
+        )
         previewPlaying = true
         val thread = Thread({
+            var track: AudioTrack? = null
             try {
-                val stereo = EngineBridge.processVocal(input, preset, paramsCopy, project.bpm)
-                if (!previewPlaying) return@Thread
                 val minBuffer = AudioTrack.getMinBufferSize(
                     AudioPlayer.SAMPLE_RATE,
                     AudioFormat.CHANNEL_OUT_STEREO,
                     AudioFormat.ENCODING_PCM_16BIT
                 )
-                val track = AudioTrack.Builder()
+                track = AudioTrack.Builder()
                     .setAudioAttributes(
                         AudioAttributes.Builder()
                             .setUsage(AudioAttributes.USAGE_MEDIA)
@@ -3471,39 +6337,50 @@ class MainActivity : Activity() {
                     .build()
                 previewTrack = track
                 track.play()
-                handler.post {
-                    setStatus("Playing your vocal with the ${Names.vocalPreset(preset)} effect.")
-                }
-                val chunk = ShortArray(4096)
-                var index = 0
-                while (previewPlaying && index < stereo.size) {
-                    val count = minOf(chunk.size, stereo.size - index)
-                    for (i in 0 until count) {
-                        val value = stereo[index + i].coerceIn(-1f, 1f)
+                val peak = input.maxOfOrNull { kotlin.math.abs(it) } ?: 0f
+                var processor = LiveVocalProcessor(presetProvider())
+                processor.rawPeak = peak
+                val block = 1024
+                val inBuf = FloatArray(block)
+                val outBuf = FloatArray(block * 2)
+                val chunk = ShortArray(block * 2)
+                var pos = 0
+                while (previewPlaying) {
+                    val params = paramsProvider()
+                    processor.setPreset(presetProvider())
+                    for (i in 0 until block) {
+                        val at = pos + i
+                        inBuf[i] = if (at in input.indices) {
+                            if (params.reverse) input[input.size - 1 - at]
+                            else input[at]
+                        } else 0f
+                    }
+                    processor.processBlock(
+                        inBuf, 0, block, params, project.bpm, outBuf, 0,
+                        bypass = vocalBypass
+                    )
+                    for (i in chunk.indices) {
+                        val value = outBuf[i].coerceIn(-1f, 1f)
                         chunk[i] = (value * 32767f).toInt().toShort()
                     }
-                    track.write(chunk, 0, count)
-                    index += count
-                }
-                // Let the tail play out if we finished naturally.
-                if (previewPlaying) {
-                    try {
-                        Thread.sleep(400)
-                    } catch (e: InterruptedException) {
-                        // ignore
+                    track.write(chunk, 0, chunk.size)
+                    pos += block
+                    if (pos >= input.size + processor.tailSamples(params)) {
+                        if (!vocalLoopPreview) break
+                        pos = 0
+                        processor = LiveVocalProcessor(presetProvider())
+                        processor.rawPeak = peak
                     }
                 }
-                try {
-                    track.stop()
-                } catch (e: Exception) {
-                    // ignore
+            } catch (e: Exception) {
+                if (previewPlaying) {
+                    handler.post { setStatus("Vocal playback failed: ${e.message}") }
                 }
-                track.release()
+            } finally {
+                try { track?.stop() } catch (e: Exception) { }
+                try { track?.release() } catch (e: Exception) { }
                 if (previewTrack === track) previewTrack = null
                 previewPlaying = false
-            } catch (e: Exception) {
-                previewPlaying = false
-                handler.post { setStatus("Vocal playback failed: ${e.message}") }
             }
         }, "darktonedaw-vocal-preview")
         thread.isDaemon = true
@@ -3535,18 +6412,30 @@ class MainActivity : Activity() {
         val chosen = channel
         val box = LinearLayout(this)
         box.orientation = LinearLayout.VERTICAL
-        box.setBackgroundColor(CryptColors.PANEL_DARK)
+        box.setBackgroundColor(DarkColors.PANEL_DARK)
         box.setPadding(dp(10), dp(10), dp(10), dp(10))
         box.addView(
             label(
-                "Effects for: ${Names.instrument(chosen.instrument)}",
+                "Effects for: ${channelLabel(selectedChannelIndex)}",
                 18f, bold = true
             )
         )
         val soundButton = btn("Change sound ▾", 17f) {
             showInstrumentChoice(selectedChannelIndex)
         }
-        box.addView(soundButton)
+        val shapeButton = btn("Shape Sound — distortion, pitch, tone", 17f) {
+            showShapeSound(selectedChannelIndex)
+        }
+        styleButton(shapeButton, DarkColors.PANEL, DarkColors.channelColor(selectedChannelIndex))
+        box.addView(row(soundButton, shapeButton))
+        box.addView(
+            sliderRow(
+                "Distortion",
+                (chosen.shape.distortion * 100).roundToInt(),
+                { "$it%" }
+            ) { chosen.shape.distortion = it / 100f }
+        )
+        box.addView(hint("Distortion: grit, crunch, fuzz or bitcrush — pick the kind in Shape Sound."))
         box.addView(
             sliderRow("Drive", (chosen.drive * 100).roundToInt(), { "$it%" }) {
                 chosen.drive = it / 100f
@@ -3577,11 +6466,46 @@ class MainActivity : Activity() {
             }
         )
         box.addView(hint("Reverb: the size of the dark room around the sound."))
+        box.addView(label("EQ + compressor", 17f, bold = true))
+        fun eqRow(name: String, get: () -> Float, set: (Float) -> Unit) {
+            box.addView(sliderRow(
+                name, ((get() + 1f) * 50).roundToInt(),
+                { percent ->
+                    when {
+                        percent < 45 -> "Cut ${50 - percent}"
+                        percent > 55 -> "Boost ${percent - 50}"
+                        else -> "Flat"
+                    }
+                }
+            ) { percent -> set((percent / 50f - 1f).coerceIn(-1f, 1f)) })
+        }
+        eqRow("EQ Low (weight)", { chosen.eqLow }) { chosen.eqLow = it }
+        eqRow("EQ Mid (body)", { chosen.eqMid }) { chosen.eqMid = it }
+        eqRow("EQ High (air)", { chosen.eqHigh }) { chosen.eqHigh = it }
+        box.addView(sliderRow(
+            "Compressor", (chosen.compAmount * 100).roundToInt(), { "$it%" }
+        ) { chosen.compAmount = it / 100f })
+        box.addView(hint("Compressor: evens out loud and quiet hits on this channel."))
+        box.addView(btn(
+            "Mixer bus: ${chosen.bus.ifEmpty { "None" }} ▾", 17f
+        ) { button ->
+            showChoice("Put this channel on a bus (group fader)", listOf(
+                "None", "Drums", "Bass", "Music", "Vocals"
+            )) { index ->
+                chosen.bus = listOf("", "Drums", "Bass", "Music", "Vocals")[index]
+                (button as? Button)?.text =
+                    "Mixer bus: ${chosen.bus.ifEmpty { "None" }} ▾"
+                scheduleAutosave()
+            }
+        })
+        box.addView(btn("Automation lanes for this channel ▾", 17f) {
+            showAutomationDialog()
+        })
         return box
     }
 
     private fun buildEffectsTab(): View {
-        val channelButton = btn("Channel: ${Names.instrument(channel.instrument)} ▾", 18f) {
+        val channelButton = btn("Channel: ${channelLabel(selectedChannelIndex)} ▾", 18f) {
             showChannelChoice()
         }
         return scrollColumn(
@@ -3605,12 +6529,25 @@ class MainActivity : Activity() {
             )
         )
         val chosen = channel
-        views.add(label("Chosen channel: ${Names.instrument(chosen.instrument)}", 18f, bold = true))
+        views.add(label("Chosen channel: ${channelLabel(selectedChannelIndex)}", 18f, bold = true))
         val channelButton = btn("Choose channel ▾", 17f) { showChannelChoice() }
         val soundButton = btn("Instrument: ${Names.instrument(chosen.instrument)} ▾", 17f) {
             showInstrumentChoice(selectedChannelIndex)
         }
         views.add(row(channelButton, soundButton))
+        val shapeButton = btn("Shape Sound — distortion, pitch, tone", 17f) {
+            showShapeSound(selectedChannelIndex)
+        }
+        views.add(shapeButton)
+        views.add(
+            row(
+                btn("＋ Add Channel", 17f) { showAddChannel() },
+                btn("Duplicate", 17f) { duplicateChannel(selectedChannelIndex) },
+                btn("Rename", 17f) { renameChannel(selectedChannelIndex) },
+                btn("Remove", 17f) { removeChannel(selectedChannelIndex) }
+            )
+        )
+        views.add(hint(cpuHintText()))
         views.add(
             sliderRow("Volume", (chosen.volume * 100).roundToInt(), { "$it%" }) {
                 chosen.volume = it / 100f
@@ -3647,7 +6584,8 @@ class MainActivity : Activity() {
             previewNote(
                 chosen.instrument,
                 if (chosen.sampleFileName != null) chosen.sampleRootMidi
-                else ProjectFactory.defaultMidi(chosen.instrument)
+                else ProjectFactory.defaultMidi(chosen.instrument),
+                selectedChannelIndex
             )
         }
         views.add(hearButton)
@@ -3687,12 +6625,13 @@ class MainActivity : Activity() {
         }
         views.add(loadSampleButton)
 
-        views.add(label("All channels", 18f, bold = true))
-        views.add(hint("Tap a channel to choose it. Sound ▾ changes its instrument."))
+        views.add(label("All channels (${pattern.channels.size} of $MAX_CHANNELS)", 18f, bold = true))
+        views.add(hint("Tap a channel to choose it. Sound ▾ changes its instrument. Shape changes distortion, pitch and tone."))
+        views.add(btn("＋ Add Channel — any sound", 17f) { showAddChannel() })
         for ((index, eachChannel) in pattern.channels.withIndex()) {
             val nameButton = btn(
                 (if (index == selectedChannelIndex) "▶ " else "") +
-                    "${index + 1}. ${Names.instrument(eachChannel.instrument)}" +
+                    "${index + 1}. ${eachChannel.displayName()}" +
                     if (eachChannel.sampleFileName != null) {
                         " — loaded: ${eachChannel.sampleDisplayName}"
                     } else "",
@@ -3700,12 +6639,52 @@ class MainActivity : Activity() {
             ) {
                 selectedChannelIndex = index
                 refreshContent()
-                setStatus("${Names.instrument(eachChannel.instrument)} channel chosen.")
+                setStatus("${channelLabel(index)} chosen.")
             }
             nameButton.gravity = Gravity.CENTER_VERTICAL or Gravity.START
             setButtonActive(nameButton, index == selectedChannelIndex)
             val channelSoundButton = btn("Sound ▾", 16f) { showInstrumentChoice(index) }
-            views.add(stretchRow(nameButton, channelSoundButton))
+            val channelShapeButton = btn("Shape", 16f) { showShapeSound(index) }
+            styleButton(channelShapeButton, DarkColors.PANEL, DarkColors.channelColor(index))
+            views.add(stretchRow(nameButton, channelSoundButton, channelShapeButton))
+        }
+        views.add(label("My Sounds", 18f, bold = true))
+        val allSounds = (mySounds + project.userSoundPresets).distinctBy { it.name }
+        if (allSounds.isEmpty()) {
+            views.add(hint("No saved sounds yet. Open Shape Sound, make a sound you love, tap Save This Sound."))
+        } else {
+            views.add(hint("Tap one to put it on the chosen channel. Hold to delete it."))
+            for (preset in allSounds) {
+                val presetButton = btn(
+                    "${preset.name} — ${Names.instrument(preset.instrument)}", 17f
+                ) {
+                    preset.applyTo(channel)
+                    scheduleAutosave()
+                    refreshContent()
+                    setStatus("Your sound \"${preset.name}\" is on ${channelLabel(selectedChannelIndex)}.")
+                    previewNote(
+                        channel.instrument, channel.instrument.defaultMidi,
+                        selectedChannelIndex
+                    )
+                }
+                presetButton.gravity = Gravity.CENTER_VERTICAL or Gravity.START
+                presetButton.setOnLongClickListener {
+                    showConfirm(
+                        "Delete saved sound?",
+                        "Delete \"${preset.name}\" from My Sounds?",
+                        "Yes, delete it"
+                    ) {
+                        mySounds.removeAll { it.name == preset.name }
+                        saveMySounds()
+                        project.userSoundPresets.removeAll { it.name == preset.name }
+                        scheduleAutosave()
+                        refreshContent()
+                        setStatus("\"${preset.name}\" deleted from My Sounds.")
+                    }
+                    true
+                }
+                views.add(presetButton)
+            }
         }
         return scrollColumn(*views.toTypedArray())
     }
@@ -3725,6 +6704,15 @@ class MainActivity : Activity() {
             ) { project.masterVolume = it / 100f }
         )
         views.add(hint("Master volume is the loudness of the whole song."))
+        views.add(hint(cpuHintText()))
+        views.add(btn("Mastering + loudness check ▾", 17f) { showMasteringDialog() })
+        for (busName in listOf("Drums", "Bass", "Music", "Vocals")) {
+            val level = project.busLevels[busName] ?: 1f
+            views.add(sliderRow(
+                "$busName bus", (level * 100).roundToInt(), { "$it%" }
+            ) { project.busLevels[busName] = it / 100f })
+        }
+        views.add(hint("Bus faders move every channel on that bus together. Assign buses in the channel box below."))
 
         // Effects for the chosen channel, in their own box so choosing a
         // channel below can rebuild just this part. Same box as Effects tab.
@@ -3743,20 +6731,20 @@ class MainActivity : Activity() {
         for ((index, eachChannel) in pattern.channels.withIndex()) {
             val nameButton = btn(
                 (if (index == selectedChannelIndex) "▶ " else "") +
-                    Names.instrument(eachChannel.instrument),
+                    "${index + 1}. ${eachChannel.displayName()}",
                 17f
             ) {
                 selectedChannelIndex = index
                 for ((buttonIndex, button) in channelNameButtons.withIndex()) {
                     val other = pattern.channels[buttonIndex]
                     button.text = (if (buttonIndex == selectedChannelIndex) "▶ " else "") +
-                        Names.instrument(other.instrument)
+                        "${buttonIndex + 1}. ${other.displayName()}"
                     setButtonActive(button, buttonIndex == selectedChannelIndex)
                 }
                 fxContainer.removeAllViews()
                 fxContainer.addView(buildSelectedChannelFxBox())
                 setStatus(
-                    "${Names.instrument(eachChannel.instrument)} chosen. " +
+                    "${channelLabel(index)} chosen. " +
                         "Its effects are in the box at the top."
                 )
             }
@@ -3815,13 +6803,19 @@ class MainActivity : Activity() {
 
     private fun buildMenuTab(): View {
         val views = mutableListOf<View>()
+        val headerArt = com.bunny.darktonedawlite.ui.DarkHeaderView(this)
+        headerArt.layoutParams = LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT, dp(150)
+        )
+        views.add(headerArt)
         views.add(label("Menu — your project", 20f, bold = true))
+        views.add(hint(cpuHintText()))
 
         views.add(label("Song name", 17f, bold = true))
         val nameInput = EditText(this)
         nameInput.setText(project.name)
         nameInput.textSize = 19f
-        nameInput.setTextColor(CryptColors.TEXT)
+        nameInput.setTextColor(DarkColors.TEXT)
         nameInput.minHeight = dp(60)
         views.add(nameInput)
         val useNameButton = btn("Use This Name", 17f) {
@@ -3847,7 +6841,7 @@ class MainActivity : Activity() {
         views.add(
             hint(
                 "Audio files (WAV, MP3, M4A, OGG, FLAC — whatever this phone can decode), " +
-                    "MIDI files from other music makers, DarkToneDAW project/stems ZIPs, " +
+                    "MIDI files from other music makers, DarkToneDAW Lite project/stems ZIPs, " +
                     "and one-shot sounds for channels. You can also open or share a file " +
                     "to DarkToneDAW Lite from another app. " +
                     "Only load sounds you have the right to use — your own recordings, " +
@@ -3857,7 +6851,7 @@ class MainActivity : Activity() {
         val beatboxButton = btn("Beatbox It — mouth beat to blocks", 18f) {
             showBeatboxDialog()
         }
-        styleButton(beatboxButton, CryptColors.RED_DARK, CryptColors.RED)
+        styleButton(beatboxButton, DarkColors.RED_DARK, DarkColors.RED)
         views.add(beatboxButton)
         views.add(
             hint("Beatbox with your mouth and the sequencer blocks fill themselves in.")
@@ -3933,7 +6927,11 @@ class MainActivity : Activity() {
         val exportMidiSongButton = btn("Export MIDI Song", 18f) { exportMidiSong() }
         views.add(exportMidiSongButton)
         views.add(
-            hint("MIDI song: all the notes of the whole song, for other music makers.")
+            hint(
+                "MIDI song: all the notes of the whole song, for other music makers. " +
+                    "Pitch changes travel as notes; distortion has no MIDI meaning, " +
+                    "so export WAV or stems for the exact sound."
+            )
         )
         val exportMidiPatternButton = btn(
             "Export MIDI Pattern (\"${pattern.name}\")", 18f
@@ -3960,9 +6958,20 @@ class MainActivity : Activity() {
             )
         )
 
+        views.add(label("Look", 19f, bold = true))
+        val themeButton = btn("Theme: ${DarkColors.themeName} ▾", 18f) {
+            showChoice("Choose the look", DarkColors.THEMES) { index ->
+                DarkColors.applyTheme(DarkColors.THEMES[index])
+                savePreferences()
+                rebuildUi()
+                setStatus("Look changed to ${DarkColors.themeName}.")
+            }
+        }
+        views.add(themeButton)
+        views.add(hint("Blood Red, Violet Dark, Toxic Teal or Mono. Remembered next time."))
         val aboutButton = btn("About and Licences", 18f) { showAbout() }
         views.add(aboutButton)
-        views.add(label("DarkToneDAW Lite version $VERSION", 16f))
+        views.add(label("DarkToneDAW Lite — version $VERSION", 16f))
 
         val reportButton = btn(
             "Email / report a problem: zoeflapjacks@gmail.com", 17f
@@ -3989,7 +6998,7 @@ class MainActivity : Activity() {
             copyDonateTag()
             true
         }
-        styleButton(donateButton, CryptColors.PANEL_DARK, CryptColors.MAGENTA)
+        styleButton(donateButton, DarkColors.PANEL_DARK, DarkColors.MAGENTA)
         views.add(donateButton)
         views.add(hint("Tap to open Cash App. Long-press to copy the tag."))
 
@@ -4082,8 +7091,14 @@ class MainActivity : Activity() {
         }, "darktonedaw-export").apply { isDaemon = true }.start()
     }
 
-    private fun renderSongPcm(): FloatArray =
-        EngineBridge.renderSong(project, vocalAudio, clipAudio, sampleAudio)
+    private fun renderSongPcm(): FloatArray {
+        val raw = EngineBridge.renderSong(
+            project, vocalAudio, clipAudio, sampleAudio, bundledSamples)
+        return StudioTools.master(
+            raw, AudioPlayer.SAMPLE_RATE, project.masterPreset,
+            project.exportNormalize, project.exportFadeOut
+        ).audio
+    }
 
     private fun exportWav() {
         runExport("a WAV file") {
@@ -4139,7 +7154,7 @@ class MainActivity : Activity() {
 
     private fun exportStems() {
         runExport("stems (one WAV per track, zipped)") {
-            val stems = EngineBridge.renderStems(project, vocalAudio, clipAudio, sampleAudio)
+            val stems = EngineBridge.renderStems(project, vocalAudio, clipAudio, sampleAudio, bundledSamples)
             if (stems.isEmpty()) {
                 throw IllegalStateException("No tracks to export yet.")
             }
@@ -4321,7 +7336,7 @@ class MainActivity : Activity() {
             listOf(
                 "Load an audio file (WAV, MP3, M4A, OGG, FLAC)",
                 "Load a MIDI file from another music maker (.mid)",
-                "Load a DarkToneDAW project or stems ZIP",
+                "Load a DarkToneDAW Lite project or stems ZIP",
                 "Load a one-shot sound for a channel",
                 "Load audio as a vocal (with vocal presets)"
             )
@@ -4521,7 +7536,7 @@ class MainActivity : Activity() {
         val dialog = Dialog(this)
         val column = LinearLayout(this)
         column.orientation = LinearLayout.VERTICAL
-        column.setBackgroundColor(CryptColors.BG)
+        column.background = screenBackground()
         column.setPadding(dp(16), dp(16), dp(16), dp(16))
         column.addView(label("Loaded \"$displayName\"", 20f, bold = true))
         column.addView(
@@ -4764,7 +7779,7 @@ class MainActivity : Activity() {
             }
             showConfirm(
                 "Load project \"${loaded.name}\"?",
-                "This ZIP holds a whole DarkToneDAW project with ${zip.media.size} audio " +
+                "This ZIP holds a whole DarkToneDAW Lite project with ${zip.media.size} audio " +
                     "file(s). Loading it replaces the song you are working on. " +
                     "Save first if you want to keep it.$warnings",
                 "Yes, load it"
@@ -4882,7 +7897,7 @@ class MainActivity : Activity() {
         val dialog = Dialog(this)
         val column = LinearLayout(this)
         column.orientation = LinearLayout.VERTICAL
-        column.setBackgroundColor(CryptColors.BG)
+        column.background = screenBackground()
         column.setPadding(dp(16), dp(16), dp(16), dp(16))
         column.addView(label("MIDI file: \"$displayName\"", 20f, bold = true))
         val bars = maxOf(1, kotlin.math.ceil(result.durationSteps / 16.0).toInt())
@@ -4890,7 +7905,7 @@ class MainActivity : Activity() {
             label(
                 "${result.totalNotes} notes, ${result.tracks.size} track(s), about $bars bar(s), " +
                     "tempo ${result.bpm.roundToInt()} BPM.\n" +
-                    "Choose which DarkToneDAW sound plays each track. " +
+                    "Choose which DarkToneDAW Lite sound plays each track. " +
                     "Drum tracks can split by drum note (kick/snare/hat/clap/pipe)." +
                     if (result.warnings.isEmpty()) ""
                     else "\n\n" + result.warnings.joinToString("\n"),
@@ -5011,7 +8026,7 @@ class MainActivity : Activity() {
                 setStatus(e.message ?: "Those notes could not be loaded.")
             }
         }
-        styleButton(loadButton, CryptColors.RED_DARK, CryptColors.RED)
+        styleButton(loadButton, DarkColors.RED_DARK, DarkColors.RED)
         column.addView(
             loadButton,
             LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(64)).apply {
@@ -5036,7 +8051,7 @@ class MainActivity : Activity() {
         val dialog = Dialog(this)
         val column = LinearLayout(this)
         column.orientation = LinearLayout.VERTICAL
-        column.setBackgroundColor(CryptColors.BG)
+        column.background = screenBackground()
         column.setPadding(dp(16), dp(16), dp(16), dp(16))
         column.addView(label("Clip: ${clip.displayName}", 20f, bold = true))
         val duration = maxOf(0.1, clip.durationSec)
@@ -5112,6 +8127,50 @@ class MainActivity : Activity() {
         controls.addView(
             hint("Speed: faster/slower like tape — the pitch moves with it. 100% is normal.")
         )
+        controls.addView(
+            sliderRow(
+                "Time-stretch (pitch stays)",
+                ((clip.stretch - 0.5) / 1.5 * 100).roundToInt(),
+                { "${((0.5 + it / 100.0 * 1.5) * 100).roundToInt()}% long" }
+            ) {
+                clip.stretch = 0.5 + it / 100.0 * 1.5
+                changed()
+            }
+        )
+        controls.addView(hint("Time-stretch: fit a loop to the song tempo without chipmunk pitch."))
+        controls.addView(btn(
+            "Reverse clip: ${if (clip.reversed) "Yes" else "No"} ▾", 17f
+        ) { button ->
+            showChoice("Play this clip backwards?", listOf("Yes", "No")) { index ->
+                clip.reversed = index == 0
+                (button as? Button)?.text =
+                    "Reverse clip: ${if (clip.reversed) "Yes" else "No"} ▾"
+                changed()
+            }
+        })
+        controls.addView(sliderRow(
+            "Fade in", (clip.fadeInSec / 2.0 * 100).roundToInt(),
+            { "${"%.1f".format(it / 100.0 * 2)}s" }
+        ) { clip.fadeInSec = it / 100.0 * 2; changed() })
+        controls.addView(sliderRow(
+            "Fade out", (clip.fadeOutSec / 2.0 * 100).roundToInt(),
+            { "${"%.1f".format(it / 100.0 * 2)}s" }
+        ) { clip.fadeOutSec = it / 100.0 * 2; changed() })
+        controls.addView(btn("Slice By Hits → drum rows", 17f) {
+            val stereo = clipAudio[clip.fileName]
+            if (stereo == null) {
+                setStatus("Clip audio is not loaded yet.")
+            } else {
+                val mono = FloatArray(stereo.size / 2) {
+                    (stereo[it * 2] + stereo[it * 2 + 1]) * 0.5f
+                }
+                val points = StudioTools.sliceByHits(mono, AudioPlayer.SAMPLE_RATE)
+                setStatus(
+                    "Found ${points.size} hits in this clip. Use Chop from " +
+                        "Load From Other Places to put slices on drum rows."
+                )
+            }
+        })
         controls.addView(
             sliderRow("Volume", (clip.volume * 100).roundToInt(), { "$it%" }) {
                 clip.volume = it / 100f
@@ -5308,12 +8367,12 @@ class MainActivity : Activity() {
         val dialog = Dialog(this)
         val column = LinearLayout(this)
         column.orientation = LinearLayout.VERTICAL
-        column.setBackgroundColor(CryptColors.BG)
+        column.background = screenBackground()
         column.setPadding(dp(16), dp(16), dp(16), dp(16))
         column.addView(label("Beatbox it", 22f, bold = true))
         column.addView(
             label(
-                "Make the beat with your mouth and DarkToneDAW fills in the blocks.\n\n" +
+                "Make the beat with your mouth and DarkToneDAW Lite fills in the blocks.\n\n" +
                     "Use headphones so the music does not leak into the microphone. " +
                     "Hold the phone close. Big separate sounds work best:\n" +
                     "• \"boom\" — low thump becomes Kick\n" +
@@ -5394,11 +8453,15 @@ class MainActivity : Activity() {
             val rowButton = btn(
                 "${kind.displayName} → ${Names.instrument(current)} ▾", 17f
             ) { button ->
-                showChoice(
+                showInstrumentPicker(
                     "${kind.displayName} hits play as...",
-                    InstrumentId.values().map { Names.instrument(it) }
-                ) { index ->
-                    val chosen = InstrumentId.values()[index]
+                    beatboxRowInstruments[kind] ?: kind.instrument,
+                    onClose = {
+                        val chosen = beatboxRowInstruments[kind] ?: kind.instrument
+                        (button as? Button)?.text =
+                            "${kind.displayName} → ${Names.instrument(chosen)} ▾"
+                    }
+                ) { chosen ->
                     beatboxRowInstruments[kind] = chosen
                     (button as? Button)?.text =
                         "${kind.displayName} → ${Names.instrument(chosen)} ▾"
@@ -5444,7 +8507,7 @@ class MainActivity : Activity() {
             dialog.dismiss()
             requestMicThen { recordBeatbox() }
         }
-        styleButton(recordButton, CryptColors.RED_DARK, CryptColors.RED)
+        styleButton(recordButton, DarkColors.RED_DARK, DarkColors.RED)
         column.addView(
             recordButton,
             LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(68)).apply {
@@ -5475,7 +8538,7 @@ class MainActivity : Activity() {
         val dialog = Dialog(this)
         val column = LinearLayout(this)
         column.orientation = LinearLayout.VERTICAL
-        column.setBackgroundColor(CryptColors.BG)
+        column.background = screenBackground()
         column.setPadding(dp(16), dp(16), dp(16), dp(16))
         column.addView(label("Using the microphone", 20f, bold = true))
         column.addView(
@@ -5689,6 +8752,17 @@ class MainActivity : Activity() {
                     showBeatboxDialog()
                     return@post
                 }
+                // Make sure every row sound has a channel row to land on.
+                for (kind in BeatboxKind.values()) {
+                    val inst = beatboxRowInstruments[kind] ?: kind.instrument
+                    if (pattern.channels.none { it.instrument == inst } &&
+                        pattern.channels.size < MAX_CHANNELS
+                    ) {
+                        for (eachPattern in project.patterns) {
+                            eachPattern.channels.add(Channel.defaultFor(inst))
+                        }
+                    }
+                }
                 val layer = Beatbox.applyToPattern(
                     project, pattern, result.hits, bars,
                     strength = beatboxStrength,
@@ -5735,21 +8809,21 @@ class MainActivity : Activity() {
         val dialog = Dialog(this)
         val column = LinearLayout(this)
         column.orientation = LinearLayout.VERTICAL
-        column.setBackgroundColor(CryptColors.BG)
+        column.background = screenBackground()
         column.setPadding(dp(16), dp(16), dp(16), dp(16))
         column.addView(label("About DarkToneDAW Lite", 20f, bold = true))
         val text = label(
-            "DarkToneDAW Lite version $VERSION\n\n" +
-                "FREE lite edition, designed for very low-performance phones: tiny (about 1 MB), " +
-                "fast, offline, no account and no subscription. A music maker for goth, " +
-                "industrial, hellektro and emo metal, made to be easy to use: " +
+            "DarkToneDAW Lite (version $VERSION)\n\n" +
+                "FREE DAW for Android — a music maker for goth, industrial and hellektro, " +
+                "designed for very low-performance phones: tiny, offline, no account, " +
+                "no subscription, no ads. Made to be easy to use: " +
                 "big buttons, plain words, and a drop-down menu for every choice.\n\n" +
                 "Everything in here was made for this app: all the instrument sounds are " +
-                "synthesised in code (no samples), all loops were composed for DarkToneDAW " +
-                "Lite, and all effect and preset names are generic descriptions. " +
+                "synthesised in code (no bundled samples, so it stays tiny), " +
+                "all loops were composed for DarkToneDAW Lite, " +
+                "and all effect and preset names are generic descriptions. " +
                 "No other music program's sounds, loops, presets, artwork or names are used.\n\n" +
-                "Licences: DarkToneDAW Lite is free and open source (MIT licence). Its code " +
-                "and sounds are the work of its maker. " +
+                "Licences: DarkToneDAW Lite is free and open source (MIT licence). " +
                 "The app uses only the Android platform itself — no outside libraries are " +
                 "bundled, so there are no third-party licence texts to include. " +
                 "Music you make with it is yours.\n\n" +

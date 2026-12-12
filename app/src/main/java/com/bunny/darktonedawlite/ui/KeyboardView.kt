@@ -198,21 +198,21 @@ class KeyboardView(context: Context) : View(context) {
         for (i in whites.indices) {
             val midi = whites[i]
             val rect = RectF(i * whiteW + 1f, 0f, (i + 1) * whiteW - 1f, height.toFloat())
-            fillPaint.color = if (pressed.contains(midi)) CryptColors.RED else CryptColors.KEY_WHITE
+            fillPaint.color = if (pressed.contains(midi)) DarkColors.RED else DarkColors.KEY_WHITE
             canvas.drawRoundRect(rect, corner, corner, fillPaint)
-            strokePaint.color = CryptColors.PURPLE
+            strokePaint.color = DarkColors.PURPLE
             canvas.drawRoundRect(rect, corner, corner, strokePaint)
 
             // Scale dot.
             if (scaleLock && Names.inScale(midi, rootPc, scaleIntervals)) {
-                dotPaint.color = if (pressed.contains(midi)) CryptColors.TEXT else CryptColors.PURPLE
+                dotPaint.color = if (pressed.contains(midi)) DarkColors.TEXT else DarkColors.PURPLE
                 canvas.drawCircle(rect.centerX(), height - dp(52f), dp(6f), dotPaint)
             }
             // Note label, big and readable (can be turned off).
             if (showLabels) {
                 textPaint.textSize = sp(16f)
                 textPaint.color =
-                    if (pressed.contains(midi)) CryptColors.TEXT else CryptColors.PANEL
+                    if (pressed.contains(midi)) DarkColors.TEXT else DarkColors.PANEL
                 canvas.drawText(Names.noteName(midi), rect.centerX(), height - dp(14f), textPaint)
             }
         }
@@ -226,17 +226,17 @@ class KeyboardView(context: Context) : View(context) {
             if (midi > 127) continue
             val centerX = (i + 1) * whiteW
             val rect = RectF(centerX - blackW / 2f, 0f, centerX + blackW / 2f, blackH)
-            fillPaint.color = if (pressed.contains(midi)) CryptColors.RED else CryptColors.KEY_BLACK
+            fillPaint.color = if (pressed.contains(midi)) DarkColors.RED else DarkColors.KEY_BLACK
             canvas.drawRoundRect(rect, corner, corner, fillPaint)
-            strokePaint.color = CryptColors.PURPLE_BRIGHT
+            strokePaint.color = DarkColors.PURPLE_BRIGHT
             canvas.drawRoundRect(rect, corner, corner, strokePaint)
             if (scaleLock && Names.inScale(midi, rootPc, scaleIntervals)) {
-                dotPaint.color = CryptColors.PURPLE_BRIGHT
+                dotPaint.color = DarkColors.PURPLE_BRIGHT
                 canvas.drawCircle(rect.centerX(), blackH - dp(34f), dp(5f), dotPaint)
             }
             if (showLabels && blackW >= dp(40f)) {
                 textPaint.textSize = sp(13f)
-                textPaint.color = CryptColors.MUTED
+                textPaint.color = DarkColors.MUTED
                 canvas.drawText(Names.noteName(midi), rect.centerX(), blackH - dp(10f), textPaint)
             }
         }

@@ -85,7 +85,7 @@ class EngineTest {
             assertTrue("missing loop $expected in $names", expected in names)
         }
         for (pattern in lib) {
-            assertEquals(InstrumentId.values().size, pattern.channels.size)
+            assertEquals(InstrumentId.CORE.size, pattern.channels.size)
             assertTrue(pattern.lengthSteps in listOf(16, 32, 64))
             val noteCount = pattern.channels.sumOf { it.notes.size }
             assertTrue("${pattern.name} has no notes", noteCount > 0)
@@ -492,7 +492,7 @@ class EngineTest {
         assertTrue("note-ons ${info.noteOnCount}", info.noteOnCount > 100)
         assertEquals(140.0, info.tempoBpm, 0.5)
         assertTrue("track names ${info.trackNames}",
-            info.trackNames.contains("Club Kick") && info.trackNames.contains("Hellektro Bass"))
+            info.trackNames.any { it.endsWith("Club Kick") } && info.trackNames.any { it.endsWith("Hellektro Bass") })
 
         val pattern = MidiExport.exportPattern(demo, 0)
         val pInfo = MidiExport.readInfo(pattern)

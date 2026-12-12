@@ -56,6 +56,25 @@ class AudioPlayer(
     var patternIndex: Int = 0
         private set
 
+    /**
+     * How hard the phone is working to render audio, 0..100+ percent of
+     * real time. Over about 70% the phone may start to struggle.
+     */
+    @Volatile
+    var cpuPercent: Float = 0f
+        private set
+
+    private var bundled: Map<InstrumentId, Pair<FloatArray, Int>> = emptyMap()
+
+    /** Our own bundled rendered sounds (loaded from app assets by the UI). */
+    fun setBundledSamples(samples: Map<InstrumentId, Pair<FloatArray, Int>>) {
+        synchronized(lock) {
+            bundled = samples
+            session.bundledSamples = samples
+            liveSession.bundledSamples = samples
+        }
+    }
+
     private val lock = Any()
     private var project: Project = initialProject
     private var vocals: Map<String, FloatArray> = initialVocals
@@ -177,6 +196,18 @@ class AudioPlayer(
         playing = true
     }
 
+    /** Play the song from a bar (section jump). */
+    fun playFromBar(bar: Int, stepsPerBar: Int) {
+        synchronized(lock) {
+            modeSong = true
+            session.mode = PlayMode.SONG
+            val step = bar.coerceAtLeast(0) * stepsPerBar.coerceIn(4, 32).toDouble()
+            session.seekStep(step)
+            currentStep = step
+        }
+        playing = true
+    }
+
     fun stopTransport() {
         playing = false
         synchronized(lock) {
@@ -211,10 +242,13 @@ class AudioPlayer(
         }
     }
 
-    fun liveNoteOn(instrument: InstrumentId, midi: Int, velocity: Float) {
+    fun liveNoteOn(
+        instrument: InstrumentId, midi: Int, velocity: Float,
+        channelIndex: Int = -1
+    ) {
         synchronized(lock) {
             val target = if (playing) session else liveSession
-            target.liveNoteOn(instrument, midi, velocity)
+            target.liveNoteOn(instrument, midi, velocity, channelIndex)
         }
     }
 
@@ -308,13 +342,18 @@ class AudioPlayer(
             while (running) {
                 val samples: FloatArray
                 synchronized(lock) {
-                    samples = if (playing) {
+                    val renderStart = System.nanoTime()
+                samples = if (playing) {
                         val rendered = session.renderBlock(BLOCK_FRAMES)
                         currentStep = session.playheadStep
                         rendered
                     } else {
                         liveSession.renderBlock(BLOCK_FRAMES)
                     }
+                val renderMs = (System.nanoTime() - renderStart) / 1_000_000.0
+                val blockMs = BLOCK_FRAMES * 1000.0 / SAMPLE_RATE
+                val instant = (renderMs / blockMs * 100.0).toFloat()
+                cpuPercent = cpuPercent * 0.92f + instant * 0.08f
                 }
                 val count = minOf(shorts.size, samples.size)
                 for (i in 0 until count) {
