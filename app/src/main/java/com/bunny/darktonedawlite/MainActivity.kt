@@ -34,6 +34,7 @@ import android.os.ParcelFileDescriptor
 import android.provider.MediaStore
 import android.provider.OpenableColumns
 import android.text.InputType
+import android.text.TextUtils
 import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup
@@ -61,6 +62,9 @@ import com.bunny.darktonedawlite.engine.SoundPresets
 import com.bunny.darktonedawlite.engine.SoundShape
 import com.bunny.darktonedawlite.engine.UserSoundPreset
 import com.bunny.darktonedawlite.engine.ImportDetect
+import com.bunny.darktonedawlite.engine.KeyboardLayout
+import com.bunny.darktonedawlite.engine.ScrollMemory
+import com.bunny.darktonedawlite.engine.ScrollPosition
 import com.bunny.darktonedawlite.engine.ImportKind
 import com.bunny.darktonedawlite.engine.ImportLimits
 import com.bunny.darktonedawlite.engine.Loops
@@ -433,6 +437,13 @@ class MainActivity : Activity() {
     private var recordStatusText: TextView? = null
     private lateinit var bpmRowView: LinearLayout
     private lateinit var statusRowView: LinearLayout
+    private var statusDismissed = false
+    // v2.1 scroll law: manual scroll only, never auto-jump. Every
+    // scroll view registers under a stable key; positions are saved
+    // as you scroll and before any rebuild, restored after it.
+    private val scrollMemory = ScrollMemory()
+    private val scrollViewsByKey = mutableMapOf<String, View>()
+    private var panelAnimator: ValueAnimator? = null
     private lateinit var keyboardPanel: LinearLayout
     private lateinit var keysToggleButton: Button
     private var panelKeyboard: KeyboardView? = null
@@ -479,9 +490,8 @@ class MainActivity : Activity() {
         buildRootLayout()
         showTab(Tab.PATTERN)
         setStatus(
-            "Welcome to DarkToneDAW Lite. Press Play to hear \"${project.name}\". " +
-                "Tap Loops for ready-made patterns, Keys to play, Vocal to record your voice, " +
-                    "or Load from other places in the Project tab."
+            "Welcome to DarkToneDAW Lite — \"${project.name}\" is loaded. " +
+                "Tap Loops, Keys or Vocals to start. (✕ hides this message.)"
         )
         handleImportIntent(intent)
     }
@@ -709,6 +719,39 @@ class MainActivity : Activity() {
         return layout
     }
 
+    /**
+     * Register a scroll view under a stable [key]: its position is
+     * remembered as the user scrolls and restored (post-layout, clamped
+     * to the rebuilt content) whenever the screen is rebuilt — menus,
+     * dialogs, adjustments, refreshContent and rotation all keep the
+     * user exactly where they were working. Nothing ever scrolls a
+     * view back to the top except the user's own finger.
+     */
+    private fun preserveScroll(view: View, key: String): View {
+        scrollViewsByKey[key] = view
+        view.setOnScrollChangeListener { _, scrollX, scrollY, _, _ ->
+            scrollMemory.save(key, scrollX, scrollY)
+        }
+        val saved = scrollMemory.restore(key)
+        if (saved != ScrollPosition.TOP) {
+            view.post {
+                val child = (view as? ViewGroup)?.getChildAt(0)
+                val maxX = ((child?.width ?: 0) - view.width).coerceAtLeast(0)
+                val maxY = ((child?.height ?: 0) - view.height).coerceAtLeast(0)
+                val target = saved.clamped(maxX, maxY)
+                view.scrollTo(target.x, target.y)
+            }
+        }
+        return view
+    }
+
+    /** Save every live scroll position before a rebuild tears views down. */
+    private fun captureScrollPositions() {
+        for ((key, view) in scrollViewsByKey) {
+            scrollMemory.save(key, view.scrollX, view.scrollY)
+        }
+    }
+
     private fun scrollColumn(vararg views: View): ScrollView {
         val column = LinearLayout(this)
         column.orientation = LinearLayout.VERTICAL
@@ -730,6 +773,7 @@ class MainActivity : Activity() {
                 ViewGroup.LayoutParams.WRAP_CONTENT
             )
         )
+        preserveScroll(scroll, "tab:$currentTab")
         return scroll
     }
 
@@ -762,6 +806,7 @@ class MainActivity : Activity() {
         }
         val optionsScroll = ScrollView(this)
         optionsScroll.addView(optionsColumn)
+        preserveScroll(optionsScroll, "choice:$title")
         column.addView(
             optionsScroll,
             LinearLayout.LayoutParams(
@@ -870,6 +915,7 @@ class MainActivity : Activity() {
         name: String,
         initialPercent: Int,
         formatValue: (Int) -> String,
+        onDone: (() -> Unit)? = null,
         onChange: (Int) -> Unit
     ): LinearLayout {
         val layout = LinearLayout(this)
@@ -900,7 +946,12 @@ class MainActivity : Activity() {
                 }
             }
             override fun onStartTrackingTouch(seekBar: SeekBar?) {}
-            override fun onStopTrackingTouch(seekBar: SeekBar?) {}
+            override fun onStopTrackingTouch(seekBar: SeekBar?) {
+                // e.g. volume sliders preview the sound at its new
+                // level when the finger lifts (while playing, the
+                // change is already heard live on the next hits).
+                onDone?.invoke()
+            }
         })
         layout.addView(
             seek,
@@ -914,7 +965,15 @@ class MainActivity : Activity() {
     }
 
     private fun setStatus(message: String) {
+        // A fresh message always brings the status row back, even if the
+        // last one was dismissed with ✕. While the pop-up keyboard is up
+        // the row stays hidden (the panel needs the room); closing the
+        // keyboard sets a status, which shows it again.
+        statusDismissed = false
         if (::statusText.isInitialized) statusText.text = message
+        if (::statusRowView.isInitialized && !keyboardPanelOpen) {
+            statusRowView.visibility = View.VISIBLE
+        }
     }
 
     // =====================================================================
@@ -923,10 +982,17 @@ class MainActivity : Activity() {
 
     /** Rebuild the whole interface (theme change). Song and playback stay. */
     private fun rebuildUi() {
+        captureScrollPositions()
         val tab = currentTab
         buildRootLayout()
         showTab(tab)
-        if (keyboardPanelOpen) refreshKeyboardPanel()
+        if (keyboardPanelOpen) {
+            bpmRowView.visibility = View.GONE
+            statusRowView.visibility = View.GONE
+            refreshKeyboardPanel()
+            keyboardPanel.visibility = View.VISIBLE
+            applyKeyboardPanelHeight(animate = false)
+        }
         updateTransport()
     }
 
@@ -1036,6 +1102,7 @@ class MainActivity : Activity() {
         val tabsScroll = HorizontalScrollView(this)
         tabsScroll.isHorizontalScrollBarEnabled = false
         tabsScroll.addView(tabsRow)
+        preserveScroll(tabsScroll, "root:tabs")
         root.addView(tabsScroll)
 
         contentFrame = FrameLayout(this)
@@ -1051,7 +1118,12 @@ class MainActivity : Activity() {
 
         statusText = label("", 16f)
         statusText.setTextColor(DarkColors.MUTED)
-        statusText.minHeight = dp(52)
+        // Never let a long message eat the screen (v2.1: the long
+        // welcome looked stuck at the bottom and squeezed the Keys
+        // tab). Two lines max, ellipsised, dismissible with ✕.
+        statusText.maxLines = 2
+        statusText.ellipsize = TextUtils.TruncateAt.END
+        statusText.setPadding(dp(6), dp(4), dp(6), dp(4))
         savedText = label("", 15f, bold = true)
         savedText.setTextColor(DarkColors.PURPLE_BRIGHT)
         savedText.gravity = Gravity.CENTER
@@ -1067,6 +1139,21 @@ class MainActivity : Activity() {
             savedText,
             LinearLayout.LayoutParams(dp(92), ViewGroup.LayoutParams.WRAP_CONTENT)
         )
+        val dismissStatusButton = btn("✕", 18f) {
+            statusDismissed = true
+            statusRowView.visibility = View.GONE
+        }
+        dismissStatusButton.contentDescription = "Hide status message"
+        dismissStatusButton.setPadding(dp(4), dp(4), dp(4), dp(4))
+        statusRow.addView(
+            dismissStatusButton,
+            LinearLayout.LayoutParams(dp(52), dp(52)).apply {
+                setMargins(dp(2), dp(2), dp(4), dp(2))
+            }
+        )
+        if (statusDismissed || keyboardPanelOpen) {
+            statusRow.visibility = View.GONE
+        }
         statusRowView = statusRow
         root.addView(
             statusRow,
@@ -1094,6 +1181,9 @@ class MainActivity : Activity() {
     }
 
     private fun showTab(tab: Tab) {
+        // Keep the user's place: remember every scroll position before
+        // the rebuild, the new views restore theirs (see preserveScroll).
+        captureScrollPositions()
         if (currentTab == Tab.KEYS && tab != Tab.KEYS) {
             keyboardView?.releaseAll()
         }
@@ -1320,6 +1410,7 @@ class MainActivity : Activity() {
         val listColumn = LinearLayout(this)
         listColumn.orientation = LinearLayout.VERTICAL
         val listScroll = ScrollView(this)
+        preserveScroll(listScroll, "dialog:showInstrumentPicker:listScroll")
         listScroll.addView(listColumn)
         var chosen = current
         var currentCategory: InstrumentCategory? = null
@@ -1399,6 +1490,7 @@ class MainActivity : Activity() {
             override fun afterTextChanged(s: android.text.Editable?) {}
         })
         val categoryScroll = HorizontalScrollView(this)
+        preserveScroll(categoryScroll, "dialog:instrument:categories")
         categoryScroll.isHorizontalScrollBarEnabled = false
         categoryScroll.addView(categoryRow)
         column.addView(categoryScroll)
@@ -1662,8 +1754,13 @@ class MainActivity : Activity() {
         val hearButton = btn("▶ Hear This Sound", 18f) { hear() }
         controls.addView(hearButton)
 
-        // Main six big controls.
+        // Main controls. Volume first: every sound's own loudness must
+        // be obvious and reachable, never buried down the list.
         controls.addView(label("Main shaping", 18f, bold = true))
+        controls.addView(sliderRow(
+            "Volume", (target.volume * 100).roundToInt(), { "$it%" },
+            onDone = { hear() }
+        ) { target.volume = it / 100f })
         val distTypeButton = btn(
             "Distortion kind: ${shape.distortionType.displayName} ▾", 17f
         ) { button ->
@@ -1716,9 +1813,6 @@ class MainActivity : Activity() {
             shape.lengthScale = Math.pow(5.0, (percent - 50) / 50.0).toFloat()
                 .coerceIn(0.08f, 5f)
         })
-        controls.addView(sliderRow(
-            "Volume", (target.volume * 100).roundToInt(), { "$it%" }
-        ) { target.volume = it / 100f })
         controls.addView(sliderRow(
             "Pan",
             ((target.pan + 1f) * 50f).roundToInt(),
@@ -1973,6 +2067,7 @@ class MainActivity : Activity() {
         controls.addView(hint(cpuHintText()))
 
         val scroll = ScrollView(this)
+        preserveScroll(scroll, "dialog:shape:$channelIndex")
         scroll.addView(controls)
         column.addView(
             scroll,
@@ -2086,6 +2181,13 @@ class MainActivity : Activity() {
             }
         }
         controls.addView(btn("▶ Hear This Block's Pitch", 18f) { hear() })
+        // This block's own volume first — obvious, never buried.
+        controls.addView(sliderRow(
+            "Volume",
+            (note.velocity / 1.5f * 100).roundToInt(),
+            { percent -> "${(percent * 1.5).roundToInt()}%" },
+            onDone = { hear() }
+        ) { percent -> note.velocity = (percent / 100f * 1.5f).coerceIn(0.01f, 1.5f) })
         controls.addView(sliderRow(
             "Pitch",
             ((note.blockPitch + 24.0) / 48.0 * 100).roundToInt(),
@@ -2144,11 +2246,6 @@ class MainActivity : Activity() {
         controls.addView(
             hint("Grit, Crunch, Fuzz, Bitcrush, Wavefold, Tube Warmth or Harsh Clip — just for this block.")
         )
-        controls.addView(sliderRow(
-            "Volume",
-            (note.velocity / 1.5f * 100).roundToInt(),
-            { percent -> "${(percent * 1.5).roundToInt()}%" }
-        ) { percent -> note.velocity = (percent / 100f * 1.5f).coerceIn(0.01f, 1.5f) })
         controls.addView(sliderRow(
             "Length",
             ((kotlin.math.ln(note.blockLength) / kotlin.math.ln(5.0)) * 50 + 50)
@@ -2246,6 +2343,7 @@ class MainActivity : Activity() {
         controls.addView(deleteButton)
 
         val scroll = ScrollView(this)
+        preserveScroll(scroll, "dialog:block:$channelIndex:${note.startStep}")
         scroll.addView(controls)
         column.addView(
             scroll,
@@ -2467,6 +2565,7 @@ class MainActivity : Activity() {
             controls.addView(row(muteButton, soloButton, deleteButton))
         }
         val scroll = ScrollView(this)
+        preserveScroll(scroll, "dialog:showLayersDialog:scroll")
         scroll.addView(controls)
         column.addView(
             scroll,
@@ -2712,6 +2811,7 @@ class MainActivity : Activity() {
             )
         }
         val scroll = ScrollView(this)
+        preserveScroll(scroll, "dialog:showPerformancePads:scroll")
         scroll.addView(grid)
         column.addView(scroll, LinearLayout.LayoutParams(
             ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f))
@@ -2738,6 +2838,7 @@ class MainActivity : Activity() {
         controls.orientation = LinearLayout.VERTICAL
         build(controls, dialog)
         val scroll = ScrollView(this)
+        preserveScroll(scroll, "dialog:simple:$title")
         scroll.addView(controls)
         column.addView(scroll, LinearLayout.LayoutParams(
             ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f))
@@ -3480,6 +3581,18 @@ class MainActivity : Activity() {
         rootPc = prefs.getInt("rootPc", 0).coerceIn(0, 11)
         scaleIndex = prefs.getInt("scaleIndex", 0).coerceIn(0, Names.SCALES.size - 1)
         selectedChannelIndex = prefs.getInt("selectedChannel", 5).coerceIn(0, MAX_CHANNELS - 1)
+        stepPage = prefs.getInt("stepPage", 0).coerceAtLeast(0)
+        pianoPage = prefs.getInt("pianoPage", 0).coerceAtLeast(0)
+        // Scroll places survive recreation too: "key=x,y;key=x,y".
+        prefs.getString("scrollPositions", null)?.split(";")?.forEach { entry ->
+            val parts = entry.split("=")
+            val xy = parts.getOrNull(1)?.split(",")
+            val x = xy?.getOrNull(0)?.toIntOrNull()
+            val y = xy?.getOrNull(1)?.toIntOrNull()
+            if (parts.isNotEmpty() && x != null && y != null) {
+                scrollMemory.save(parts[0], x, y)
+            }
+        }
         DarkColors.applyTheme(prefs.getString("theme", "Violet Dark") ?: "Violet Dark")
         currentPatternIndex = prefs.getInt("currentPattern", 0).coerceAtLeast(0)
         modeSong = prefs.getBoolean("modeSong", false)
@@ -3498,6 +3611,7 @@ class MainActivity : Activity() {
     }
 
     private fun savePreferences() {
+        captureScrollPositions()
         try {
             getSharedPreferences("darktonedaw", Context.MODE_PRIVATE).edit()
                 .putString("vocalPreset", vocalPreset.name)
@@ -3516,6 +3630,14 @@ class MainActivity : Activity() {
                 .putInt("rootPc", rootPc)
                 .putInt("scaleIndex", scaleIndex)
                 .putInt("selectedChannel", selectedChannelIndex)
+                .putInt("stepPage", stepPage)
+                .putInt("pianoPage", pianoPage)
+                .putString(
+                    "scrollPositions",
+                    scrollMemory.snapshot().entries.joinToString(";") {
+                        "${it.key}=${it.value.x},${it.value.y}"
+                    }
+                )
                 .putInt("currentPattern", currentPatternIndex)
                 .putBoolean("modeSong", modeSong)
                 .putInt("vocalStartBar", vocalStartBar)
@@ -3714,8 +3836,8 @@ class MainActivity : Activity() {
         val headerRow = LinearLayout(this)
         headerRow.orientation = LinearLayout.HORIZONTAL
         headerRow.gravity = Gravity.CENTER_VERTICAL
-        val headerSpacer = label("Channel", 16f, bold = true)
-        headerRow.addView(headerSpacer, LinearLayout.LayoutParams(dp(340), dp(44)))
+        val headerSpacer = label("Channel · Sound · Shape · Vol (this sound's volume)", 16f, bold = true)
+        headerRow.addView(headerSpacer, LinearLayout.LayoutParams(dp(512), dp(44)))
         for (column in 0 until 16) {
             val stepNumber = stepPage * 16 + column + 1
             val numberLabel = label(
@@ -3778,6 +3900,66 @@ class MainActivity : Activity() {
                     setMargins(dp(2), dp(2), dp(2), dp(2))
                 }
             )
+            // This sound's own volume, right in its rack row — obvious
+            // and reachable, not buried in a menu. Same value Shape
+            // Sound and the Mixer move; heard live while playing (the
+            // engine reads channel volume at every hit), previewed at
+            // the new level when the finger lifts, saved + exported.
+            val volBox = LinearLayout(this)
+            volBox.orientation = LinearLayout.HORIZONTAL
+            volBox.gravity = Gravity.CENTER_VERTICAL
+            val volLabel = label("Vol", 15f, bold = true)
+            volLabel.setPadding(dp(4), dp(4), dp(2), dp(4))
+            volBox.addView(volLabel, LinearLayout.LayoutParams(dp(40), dp(56)))
+            val volValue = label("${(eachChannel.volume * 100).roundToInt()}%", 15f)
+            volValue.gravity = Gravity.CENTER
+            volValue.setPadding(dp(2), dp(4), dp(4), dp(4))
+            val volSeek = SeekBar(this)
+            volSeek.max = 100
+            volSeek.progress = (eachChannel.volume * 100).roundToInt().coerceIn(0, 100)
+            volSeek.contentDescription =
+                "Volume for ${eachChannel.displayName()}"
+            volSeek.progressTintList = ColorStateList.valueOf(DarkColors.ACCENT)
+            volSeek.thumbTintList = ColorStateList.valueOf(DarkColors.PURPLE_BRIGHT)
+            volSeek.progressBackgroundTintList =
+                ColorStateList.valueOf(DarkColors.ACCENT_SOFT)
+            volSeek.setPadding(dp(12), dp(14), dp(12), dp(14))
+            volSeek.setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
+                override fun onProgressChanged(
+                    seekBar: SeekBar?, progress: Int, fromUser: Boolean
+                ) {
+                    if (fromUser) {
+                        eachChannel.volume = progress / 100f
+                        volValue.text = "$progress%"
+                        scheduleAutosave()
+                    }
+                }
+                override fun onStartTrackingTouch(seekBar: SeekBar?) {
+                    // Dragging Vol must not scroll the grid sideways.
+                    seekBar?.parent?.requestDisallowInterceptTouchEvent(true)
+                }
+                override fun onStopTrackingTouch(seekBar: SeekBar?) {
+                    if (!player.playing) {
+                        previewNote(
+                            eachChannel.instrument,
+                            if (eachChannel.sampleFileName != null) {
+                                eachChannel.sampleRootMidi
+                            } else {
+                                eachChannel.instrument.defaultMidi
+                            },
+                            rowIndex
+                        )
+                    }
+                }
+            })
+            volBox.addView(volSeek, LinearLayout.LayoutParams(0, dp(56), 1f))
+            volBox.addView(volValue, LinearLayout.LayoutParams(dp(52), dp(56)))
+            gridRow.addView(
+                volBox,
+                LinearLayout.LayoutParams(dp(172), dp(56)).apply {
+                    setMargins(dp(2), dp(2), dp(2), dp(2))
+                }
+            )
 
             for (column in 0 until 16) {
                 val stepIndex = stepPage * 16 + column
@@ -3817,6 +3999,7 @@ class MainActivity : Activity() {
         }
         val gridScroll = HorizontalScrollView(this)
         gridScroll.addView(grid)
+        preserveScroll(gridScroll, "pattern:grid")
 
         val beatboxButton = btn("Beatbox It — mouth beat to blocks", 18f) {
             showBeatboxDialog()
@@ -3863,7 +4046,8 @@ class MainActivity : Activity() {
                 "Tap a square to turn a note on or off. HOLD a square to adjust that " +
                     "one block (★ means adjusted). Tap a channel name to choose it. " +
                     "\"Sound ▾\" changes the instrument, \"Shape\" changes distortion, " +
-                    "pitch and tone — notes stay. Scroll sideways or down for more channels."
+                    "pitch and tone — notes stay. \"Vol\" is that sound's own volume. " +
+                    "Scroll sideways or down for more channels."
             ),
             hint(cpuHintText()),
             gridScroll
@@ -4137,9 +4321,35 @@ class MainActivity : Activity() {
     // =====================================================================
 
     private fun buildKeysTab(): View {
+        // v2.1 layout guarantee: two compact rows (channel/sound, then
+        // octave/key-size), then the piano keys at a FIXED height, then
+        // everything else in a ScrollView below. Before, every control
+        // row + pads + hint sat above a weighted keyboard, so the fixed
+        // rows ate the whole content height and the keys collapsed to
+        // 0dp — the Keys page showed no piano at all.
+        val landscape =
+            resources.configuration.orientation == Configuration.ORIENTATION_LANDSCAPE
+
+        fun weightedRow(heightDp: Int, vararg weighted: Pair<View, Float>): LinearLayout {
+            val layout = LinearLayout(this)
+            layout.orientation = LinearLayout.HORIZONTAL
+            layout.gravity = Gravity.CENTER_VERTICAL
+            for ((view, weight) in weighted) {
+                layout.addView(
+                    view,
+                    LinearLayout.LayoutParams(0, dp(heightDp), weight).apply {
+                        setMargins(dp(3), dp(3), dp(3), dp(3))
+                    }
+                )
+            }
+            return layout
+        }
+
         val channelButton = btn("Channel: ${channelLabel(selectedChannelIndex)} ▾", 17f) {
             showChannelChoice()
         }
+        channelButton.maxLines = 1
+        channelButton.ellipsize = TextUtils.TruncateAt.END
         val soundButton = btn("Sound ▾", 17f) { showInstrumentChoice(selectedChannelIndex) }
 
         val octaveDown = btn("Octave −", 17f) {
@@ -4167,7 +4377,17 @@ class MainActivity : Activity() {
                 setStatus("Keyboard now shows $visibleOctaves octaves.")
             }
         }
+        keySizeButton.maxLines = 1
+        keySizeButton.ellipsize = TextUtils.TruncateAt.END
 
+        val keyboard = KeyboardView(this)
+        configureKeyboard(keyboard)
+        keyboardView = keyboard
+        val keyboardHeightDp = KeyboardLayout.keysTabKeyboardHeightDp(landscape)
+        keyboard.minimumHeight = dp(keyboardHeightDp)
+
+        // Everything below the keys scrolls, so it can never squeeze
+        // the piano out of existence again.
         val scaleLockButton = btn(
             if (scaleLock) "Scale lock: ON" else "Scale lock: Off", 17f
         ) {
@@ -4193,22 +4413,6 @@ class MainActivity : Activity() {
             refreshContent()
         }
         setButtonActive(sustainButton, sustainOn)
-
-        val keyboard = KeyboardView(this)
-        configureKeyboard(keyboard)
-        keyboardView = keyboard
-
-        val column = LinearLayout(this)
-        column.orientation = LinearLayout.VERTICAL
-        column.setPadding(dp(8), dp(8), dp(8), dp(8))
-        column.addView(
-            stretchRow(
-                channelButton, soundButton,
-                btn("Shape Sound", 17f) { showShapeSound(selectedChannelIndex) }
-            )
-        )
-        column.addView(row(octaveDown, octaveLabel, octaveUp, keySizeButton))
-        column.addView(row(scaleLockButton, rootButton, scaleButton, sustainButton))
         val popUpButton = btn("Pop-up Keyboard (play over any tab)", 17f) {
             openKeyboardPanel()
         }
@@ -4220,7 +4424,6 @@ class MainActivity : Activity() {
             refreshContent()
         }
         setButtonActive(labelsButton, showKeyLabels)
-        column.addView(row(popUpButton, labelsButton))
         val stepInputKeysButton = btn(
             if (stepInputOn) "Step Input: ON (${stepInput.mode.displayName}) ▾"
             else "Step Input — keys fill blocks", 17f
@@ -4228,11 +4431,33 @@ class MainActivity : Activity() {
             if (stepInputOn) showStepInputMenu() else toggleStepInput()
         }
         setButtonActive(stepInputKeysButton, stepInputOn)
-        column.addView(
-            row(stepInputKeysButton, btn("Layers / Overdub ▾", 17f) { showLayersDialog() })
+
+        val restColumn = LinearLayout(this)
+        restColumn.orientation = LinearLayout.VERTICAL
+        restColumn.setPadding(0, dp(4), 0, dp(16))
+        restColumn.addView(
+            weightedRow(
+                56,
+                scaleLockButton to 1.2f, rootButton to 1f,
+                scaleButton to 1.2f, sustainButton to 1f
+            )
+        )
+        restColumn.addView(
+            weightedRow(
+                56,
+                btn("Shape Sound", 17f) { showShapeSound(selectedChannelIndex) } to 1f,
+                popUpButton to 1.7f, labelsButton to 1.1f
+            )
+        )
+        restColumn.addView(
+            weightedRow(
+                56,
+                stepInputKeysButton to 1.5f,
+                btn("Layers / Overdub ▾", 17f) { showLayersDialog() } to 1f
+            )
         )
         // Drum pads: tap to play (and record / step-input) each channel.
-        column.addView(label("Pads — tap a channel to play it", 17f, bold = true))
+        restColumn.addView(label("Pads — tap a channel to play it", 17f, bold = true))
         val padsRow = LinearLayout(this)
         padsRow.orientation = LinearLayout.HORIZONTAL
         for ((index, eachChannel) in pattern.channels.withIndex()) {
@@ -4254,8 +4479,9 @@ class MainActivity : Activity() {
         val padsScroll = HorizontalScrollView(this)
         padsScroll.isHorizontalScrollBarEnabled = false
         padsScroll.addView(padsRow)
-        column.addView(padsScroll)
-        column.addView(
+        preserveScroll(padsScroll, "keys:pads")
+        restColumn.addView(padsScroll)
+        restColumn.addView(
             hint(
                 "Play low on a key for louder, high on a key for softer. " +
                     if (recordArm) {
@@ -4267,18 +4493,45 @@ class MainActivity : Activity() {
                     }
             )
         )
+        val restScroll = ScrollView(this)
+        preserveScroll(restScroll, "keys:rest")
+        restScroll.addView(
+            restColumn,
+            ViewGroup.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            )
+        )
+
+        val column = LinearLayout(this)
+        column.orientation = LinearLayout.VERTICAL
+        column.setPadding(dp(8), dp(6), dp(8), dp(6))
+        column.addView(weightedRow(52, channelButton to 1.7f, soundButton to 1f))
+        column.addView(
+            weightedRow(
+                52,
+                octaveDown to 1f, octaveLabel to 0.9f,
+                octaveUp to 1f, keySizeButton to 1.5f
+            )
+        )
+        // Fixed height, never weighted: the keys always show.
         column.addView(
             keyboard,
             LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
-                0,
-                1f
+                dp(keyboardHeightDp)
             ).apply { setMargins(0, dp(6), 0, 0) }
         )
-        keyboard.minimumHeight = dp(300)
+        column.addView(
+            restScroll,
+            LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                0,
+                1f
+            )
+        )
         return column
     }
-
     private fun keysNoteOn(midi: Int, velocity: Float) {
         sustainedNotes.remove(midi)
         heldKeys.add(midi)
@@ -4397,10 +4650,12 @@ class MainActivity : Activity() {
         bpmRowView.visibility = View.GONE
         statusRowView.visibility = View.GONE
         refreshKeyboardPanel()
+        // v2.1: set the target height SYNCHRONOUSLY, before showing.
+        // Before, the panel started at height 0 and only grew inside a
+        // posted runnable, so it could sit invisible/stuck at 0.
+        applyKeyboardPanelHeight(animate = false)
         keyboardPanel.visibility = View.VISIBLE
-        keyboardPanel.layoutParams.height = 0
         keyboardPanel.requestLayout()
-        keyboardPanel.post { applyKeyboardPanelHeight(animate = true) }
         updateTransport()
     }
 
@@ -4409,12 +4664,15 @@ class MainActivity : Activity() {
         keyboardPanelOpen = false
         panelKeyboard?.releaseAll()
         bpmRowView.visibility = View.VISIBLE
-        statusRowView.visibility = View.VISIBLE
+        statusRowView.visibility =
+            if (statusDismissed) View.GONE else View.VISIBLE
+        panelAnimator?.cancel()
         val startHeight = keyboardPanel.height
         if (startHeight <= 0) {
             keyboardPanel.visibility = View.GONE
         } else {
             val animator = ValueAnimator.ofInt(startHeight, 0)
+            panelAnimator = animator
             animator.duration = 200
             animator.addUpdateListener { animation ->
                 keyboardPanel.layoutParams.height = animation.animatedValue as Int
@@ -4432,42 +4690,39 @@ class MainActivity : Activity() {
     }
 
     /**
-     * Panel height: 1/3 or 1/2 of the screen (control strip included, keys
-     * keep at least 84dp), or Full (working screen hidden, transport and
-     * tab bar still visible). The working screen above shrinks to fit.
+     * Panel height: 1/3 or 1/2 of the screen (control strip included),
+     * or Full (working screen hidden, transport and tab bar still
+     * visible). The working screen above shrinks to fit.
+     *
+     * v2.1: the target is applied SYNCHRONOUSLY — never animated up
+     * from 0 in a posted runnable — and is at least header + 180dp in
+     * both rotations, so the keys inside always keep at least 160dp
+     * (see KeyboardLayout). [animate] is kept for call-site clarity;
+     * the height is set immediately either way so the panel and its
+     * Size buttons are simply there, at full size, on the first frame.
      */
     private fun applyKeyboardPanelHeight(animate: Boolean) {
         if (!::keyboardPanel.isInitialized || !keyboardPanelOpen) return
-        val rootHeight = (keyboardPanel.parent as? View)?.height
+        panelAnimator?.cancel()
+        panelAnimator = null
+        val density = resources.displayMetrics.density
+        val rootHeightPx = (keyboardPanel.parent as? View)?.height
             ?.takeIf { it > 0 } ?: resources.displayMetrics.heightPixels
         val landscape =
             resources.configuration.orientation == Configuration.ORIENTATION_LANDSCAPE
-        val headerHeight = dp(if (landscape) 64 else 124)
-        val target = if (keyboardSizeFraction >= 0.99) {
-            rootHeight - dp(124)
-        } else {
-            maxOf(
-                (rootHeight * keyboardSizeFraction).toInt(),
-                headerHeight + dp(84)
-            )
-        }.coerceAtLeast(dp(140))
-        if (!animate) {
-            keyboardPanel.layoutParams.height = target
-            keyboardPanel.requestLayout()
-            return
-        }
-        val animator = ValueAnimator.ofInt(keyboardPanel.height, target)
-        animator.duration = 220
-        animator.addUpdateListener { animation ->
-            keyboardPanel.layoutParams.height = animation.animatedValue as Int
-            keyboardPanel.requestLayout()
-        }
-        animator.start()
+        val targetDp = KeyboardLayout.panelTargetHeightDp(
+            rootHeightDp = (rootHeightPx / density).roundToInt(),
+            fraction = keyboardSizeFraction,
+            landscape = landscape
+        )
+        keyboardPanel.layoutParams.height = dp(targetDp)
+        keyboardPanel.requestLayout()
     }
 
     /** Rebuild the control strip + keys from current state (panel stays up). */
     private fun refreshKeyboardPanel() {
         if (!::keyboardPanel.isInitialized) return
+        captureScrollPositions()
         panelKeyboard?.releaseAll()
         keyboardPanel.removeAllViews()
         panelTabButtons.clear()
@@ -4496,12 +4751,94 @@ class MainActivity : Activity() {
         }
 
         // Control strip: everything reachable without closing the keyboard.
+        // v2.1 order: Close, Size 1/3-1/2-Full, Octave, Keys count and
+        // Key width come FIRST, sized to fit a portrait phone width with
+        // no horizontal scrolling — before, the Size buttons were buried
+        // far down this scroll strip and looked like they did not exist.
+        // Play/Record/BPM/Channel/Sound and the rest follow after.
         val controlsRow = LinearLayout(this)
         controlsRow.orientation = LinearLayout.HORIZONTAL
         controlsRow.gravity = Gravity.CENTER_VERTICAL
 
-        val closeButton = btn("Close Keys ▼", 16f) { closeKeyboardPanel() }
-        controlsRow.addView(control(closeButton))
+        val closeButton = btn("Close ▼", 16f) { closeKeyboardPanel() }
+        closeButton.contentDescription = "Close Keys"
+        closeButton.setPadding(dp(6), dp(8), dp(6), dp(8))
+        controlsRow.addView(control(closeButton, widthDp = 88))
+
+        val sizeLabel = label("Size:", 16f, bold = true)
+        sizeLabel.gravity = Gravity.CENTER
+        sizeLabel.setPadding(dp(2), dp(8), dp(2), dp(8))
+        controlsRow.addView(control(sizeLabel, widthDp = 48))
+        val sizes = listOf(
+            "1/3" to 1.0 / 3.0,
+            "1/2" to 0.5,
+            "Full" to 1.0
+        )
+        for ((sizeName, fraction) in sizes) {
+            val sizeButton = btn(sizeName, 16f) {
+                keyboardSizeFraction = fraction
+                savePreferences()
+                refreshKeyboardPanel()
+                applyKeyboardPanelHeight(animate = false)
+            }
+            sizeButton.setPadding(dp(4), dp(8), dp(4), dp(8))
+            setButtonActive(
+                sizeButton,
+                kotlin.math.abs(keyboardSizeFraction - fraction) < 0.01
+            )
+            controlsRow.addView(control(sizeButton, widthDp = 54))
+        }
+
+        val octaveDown = btn("Octave −", 16f) {
+            keyboardOctave = (keyboardOctave - 1).coerceIn(1, 6)
+            savePreferences()
+            refreshKeyboardPanel()
+            if (currentTab == Tab.KEYS) refreshContent()
+        }
+        controlsRow.addView(control(octaveDown))
+        val octaveLabel = label("Octave $keyboardOctave", 16f, bold = true)
+        octaveLabel.gravity = Gravity.CENTER
+        controlsRow.addView(control(octaveLabel))
+        val octaveUp = btn("Octave +", 16f) {
+            keyboardOctave = (keyboardOctave + 1).coerceIn(1, 6)
+            savePreferences()
+            refreshKeyboardPanel()
+            if (currentTab == Tab.KEYS) refreshContent()
+        }
+        controlsRow.addView(control(octaveUp))
+
+        val keysCountBtn = btn("Keys: $visibleOctaves octaves ▾", 16f) {
+            showChoice(
+                "How many keys fit on screen? (fewer = wider keys)",
+                listOf(
+                    "1 octave — widest keys",
+                    "1.5 octaves — wide keys",
+                    "2 octaves — more keys, narrower",
+                    "3 octaves — most keys, narrowest"
+                )
+            ) { index ->
+                visibleOctaves = listOf(1.0, 1.5, 2.0, 3.0)[index]
+                savePreferences()
+                refreshKeyboardPanel()
+                if (currentTab == Tab.KEYS) refreshContent()
+            }
+        }
+        controlsRow.addView(control(keysCountBtn))
+
+        val keyWidthSlider = sliderRow(
+            "Key width",
+            (keyWidthScale * 100).roundToInt(),
+            { "$it%" }
+        ) { percent ->
+            keyWidthScale = (percent / 100f).coerceIn(0.6f, 1.8f)
+            panelKeyboard?.keyWidthScale = keyWidthScale
+            panelKeyboard?.invalidate()
+            keyboardView?.keyWidthScale = keyWidthScale
+            keyboardView?.invalidate()
+            savePreferences()
+        }
+        controlsRow.addView(control(keyWidthSlider, widthDp = 310))
+
         val playBtn = btn(if (player.playing) "Stop" else "Play", 17f) { togglePlay() }
         panelPlayButton = playBtn
         controlsRow.addView(control(playBtn))
@@ -4534,76 +4871,6 @@ class MainActivity : Activity() {
         controlsRow.addView(control(soundBtn))
         val shapeBtn = btn("Shape", 16f) { showShapeSound(selectedChannelIndex) }
         controlsRow.addView(control(shapeBtn))
-        val octaveDown = btn("Octave −", 16f) {
-            keyboardOctave = (keyboardOctave - 1).coerceIn(1, 6)
-            savePreferences()
-            refreshKeyboardPanel()
-            if (currentTab == Tab.KEYS) refreshContent()
-        }
-        controlsRow.addView(control(octaveDown))
-        val octaveLabel = label("Octave $keyboardOctave", 16f, bold = true)
-        octaveLabel.gravity = Gravity.CENTER
-        controlsRow.addView(control(octaveLabel))
-        val octaveUp = btn("Octave +", 16f) {
-            keyboardOctave = (keyboardOctave + 1).coerceIn(1, 6)
-            savePreferences()
-            refreshKeyboardPanel()
-            if (currentTab == Tab.KEYS) refreshContent()
-        }
-        controlsRow.addView(control(octaveUp))
-
-        val sizeLabel = label("Size:", 16f, bold = true)
-        controlsRow.addView(control(sizeLabel))
-        val sizes = listOf(
-            "1/3" to 1.0 / 3.0,
-            "1/2" to 0.5,
-            "Full" to 1.0
-        )
-        for ((sizeName, fraction) in sizes) {
-            val sizeButton = btn(sizeName, 16f) {
-                keyboardSizeFraction = fraction
-                savePreferences()
-                refreshKeyboardPanel()
-                applyKeyboardPanelHeight(animate = true)
-            }
-            setButtonActive(
-                sizeButton,
-                kotlin.math.abs(keyboardSizeFraction - fraction) < 0.01
-            )
-            controlsRow.addView(control(sizeButton))
-        }
-
-        val keysCountBtn = btn("Keys: $visibleOctaves octaves ▾", 16f) {
-            showChoice(
-                "How many keys fit on screen? (fewer = wider keys)",
-                listOf(
-                    "1 octave — widest keys",
-                    "1.5 octaves — wide keys",
-                    "2 octaves — more keys, narrower",
-                    "3 octaves — most keys, narrowest"
-                )
-            ) { index ->
-                visibleOctaves = listOf(1.0, 1.5, 2.0, 3.0)[index]
-                savePreferences()
-                refreshKeyboardPanel()
-                if (currentTab == Tab.KEYS) refreshContent()
-            }
-        }
-        controlsRow.addView(control(keysCountBtn))
-
-        val keyWidthSlider = sliderRow(
-            "Key width",
-            (keyWidthScale * 100).roundToInt(),
-            { "$it%" }
-        ) { percent ->
-            keyWidthScale = (percent / 100f).coerceIn(0.6f, 1.8f)
-            panelKeyboard?.keyWidthScale = keyWidthScale
-            panelKeyboard?.invalidate()
-            keyboardView?.keyWidthScale = keyWidthScale
-            keyboardView?.invalidate()
-            savePreferences()
-        }
-        controlsRow.addView(control(keyWidthSlider, widthDp = 330))
 
         val scaleLockBtn = btn(
             if (scaleLock) "Scale lock: ON" else "Scale lock: Off", 16f
@@ -4642,17 +4909,19 @@ class MainActivity : Activity() {
 
         if (landscape) {
             // One strip row in landscape, so keys and working screen keep
-            // their height: tabs first, then controls, all scrollable.
+            // their height: controls FIRST (Close + Size visible with no
+            // scrolling), then the tab strip, all scrollable.
             val stripRow = LinearLayout(this)
             stripRow.orientation = LinearLayout.HORIZONTAL
             stripRow.gravity = Gravity.CENTER_VERTICAL
-            stripRow.addView(tabsRow)
+            stripRow.addView(controlsRow)
             val divider = label("|", 18f, bold = true)
             stripRow.addView(control(divider))
-            stripRow.addView(controlsRow)
+            stripRow.addView(tabsRow)
             val stripScroll = HorizontalScrollView(this)
             stripScroll.isHorizontalScrollBarEnabled = false
             stripScroll.addView(stripRow)
+            preserveScroll(stripScroll, "panel:strip")
             keyboardPanel.addView(
                 stripScroll,
                 LinearLayout.LayoutParams(
@@ -4664,6 +4933,7 @@ class MainActivity : Activity() {
             val tabsScroll = HorizontalScrollView(this)
             tabsScroll.isHorizontalScrollBarEnabled = false
             tabsScroll.addView(tabsRow)
+            preserveScroll(tabsScroll, "panel:tabs")
             keyboardPanel.addView(
                 tabsScroll,
                 LinearLayout.LayoutParams(
@@ -4674,6 +4944,7 @@ class MainActivity : Activity() {
             val controlsScroll = HorizontalScrollView(this)
             controlsScroll.isHorizontalScrollBarEnabled = false
             controlsScroll.addView(controlsRow)
+            preserveScroll(controlsScroll, "panel:controls")
             keyboardPanel.addView(
                 controlsScroll,
                 LinearLayout.LayoutParams(
@@ -4686,6 +4957,7 @@ class MainActivity : Activity() {
         val keyboard = KeyboardView(this)
         configureKeyboard(keyboard)
         panelKeyboard = keyboard
+        keyboard.minimumHeight = dp(KeyboardLayout.PANEL_KEYBOARD_MIN_DP)
         keyboardPanel.addView(
             keyboard,
             LinearLayout.LayoutParams(
@@ -4980,6 +5252,7 @@ class MainActivity : Activity() {
 
         val gridScroll = HorizontalScrollView(this)
         gridScroll.addView(grid)
+        preserveScroll(gridScroll, "song:grid")
 
         val songBars = try {
             project.songLengthBars()
@@ -6016,6 +6289,7 @@ class MainActivity : Activity() {
         )
         sliders.addView(hint("Words: how clear and understandable your words stay."))
         val slidersScroll = ScrollView(this)
+        preserveScroll(slidersScroll, "dialog:showVocalAdjustPanel:slidersScroll")
         slidersScroll.addView(sliders)
         column.addView(
             slidersScroll,
@@ -6775,7 +7049,20 @@ class MainActivity : Activity() {
                 sliderRow(
                     "Volume",
                     (eachChannel.volume * 100).roundToInt(),
-                    { "$it%" }
+                    { "$it%" },
+                    onDone = {
+                        if (!player.playing) {
+                            previewNote(
+                                eachChannel.instrument,
+                                if (eachChannel.sampleFileName != null) {
+                                    eachChannel.sampleRootMidi
+                                } else {
+                                    eachChannel.instrument.defaultMidi
+                                },
+                                index
+                            )
+                        }
+                    }
                 ) { eachChannel.volume = it / 100f }
             )
             views.add(
@@ -7999,6 +8286,7 @@ class MainActivity : Activity() {
         }
         scrollContent.addView(destinationButton)
         val scroll = ScrollView(this)
+        preserveScroll(scroll, "dialog:trackButtonText:scroll")
         scroll.addView(scrollContent)
         column.addView(
             scroll,
@@ -8280,6 +8568,7 @@ class MainActivity : Activity() {
         }
         controls.addView(deleteButton)
         val scroll = ScrollView(this)
+        preserveScroll(scroll, "dialog:changed:scroll")
         scroll.addView(controls)
         column.addView(
             scroll,
@@ -8498,6 +8787,7 @@ class MainActivity : Activity() {
             }
         }
         val scroll = ScrollView(this)
+        preserveScroll(scroll, "dialog:showBeatboxDialog:scroll")
         scroll.addView(controls)
         column.addView(
             scroll,
@@ -8836,6 +9126,7 @@ class MainActivity : Activity() {
             17f
         )
         val scroll = ScrollView(this)
+        preserveScroll(scroll, "dialog:showAbout:scroll")
         scroll.addView(text)
         column.addView(
             scroll,

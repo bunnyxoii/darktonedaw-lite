@@ -112,10 +112,12 @@ Playable WAV/M4A, and editable MIDI / stems ZIP / project file for other music m
 
 ## Download — newest version only
 
-**[⬇ Download DarkToneDAW Lite v2.0 (APK, about 1.8 MB)](https://github.com/bunnyxoii/darktonedaw-lite/releases/download/v2.0/DarkToneDAW-Lite-2.0.apk)**
+**[⬇ Download DarkToneDAW Lite v2.1 (APK, about 1.3 MB)](https://github.com/bunnyxoii/darktonedaw-lite/releases/download/v2.1/DarkToneDAW-Lite-2.1.apk)**
+
+v2.1 fix: the Keys page piano keys always show (fixed height, everything else scrolls below them), the pop-up keyboard's Close and Size 1/3–1/2–Full buttons are first and visible without scrolling, and the status message at the bottom is short, two lines max, and can be hidden with ✕. Every sound has its own volume right in its channel rack row (Vol slider), in Shape Sound and in the Mixer, plus a per-block volume tweak — heard live while playing, saved and exported. And the screen stays exactly where you are working: adjusting the grid or opening/closing menus never auto-scrolls back to the top.
 
 1. Tap the download link above.
-2. Open the downloaded `DarkToneDAW-Lite-2.0.apk` file and tap **Install** (Android may ask you to allow installing from your browser/files app — that is normal for APK downloads).
+2. Open the downloaded `DarkToneDAW-Lite-2.1.apk` file and tap **Install** (Android may ask you to allow installing from your browser/files app — that is normal for APK downloads).
 3. Open **DarkToneDAW Lite** and make something dark. 🦇
 
 Android 7.0 (API 24) or newer. It installs alongside other music apps, keeps your songs when you update, and asks only for microphone permission when you record vocals or beatbox. Older versions are removed on purpose — always download the newest one above. All versions: [Releases](https://github.com/bunnyxoii/darktonedaw-lite/releases).
