@@ -26,13 +26,37 @@ Nobody made a music maker for our music. So we did — and the lite edition is f
 
 ## Screenshots
 
-Layout mockups from the real proportions (labelled as mockups in the images — not device screenshots):
+Layout mockups from the real proportions (labelled as mockups in the images — not device screenshots). Click any image to see it full size.
 
-![Pattern and pop-up keyboard, portrait](screenshots/mockup-portrait-pattern-keyboard.png)
+### Block step sequencer + wide pop-up keyboard (portrait)
+
+Your working screen shrinks and stays visible above the keys, like the Android typing keyboard.
+
+<img src="screenshots/mockup-portrait-pattern-keyboard.png" alt="Pattern blocks and pop-up keyboard, portrait" width="480">
+
+### Landscape — both rotations work
 
 ![Landscape](screenshots/mockup-landscape.png)
 
-![Vocal presets](screenshots/mockup-vocal-presets.png)
+### Piano roll
+
+<img src="screenshots/mockup-piano-roll.png" alt="Piano roll" width="480">
+
+### Editable genre loops + Beatbox It
+
+Tap a loop, edit the notes, change the sound — or beatbox the beat with your mouth and the blocks fill in.
+
+<img src="screenshots/mockup-loops-beatbox.png" alt="Loops and Beatbox It" width="480">
+
+### Vocal presets — hellektro pitch-cluster monster voice
+
+<img src="screenshots/mockup-vocal-presets.png" alt="Vocal presets" width="480">
+
+### Mixer + export both kinds
+
+Playable WAV/M4A, and editable MIDI / stems ZIP / project file for other music makers.
+
+<img src="screenshots/mockup-mixer-export.png" alt="Mixer and export" width="480">
 
 ## Download
 
