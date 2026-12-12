@@ -2,6 +2,12 @@
 
 **Check back here often — new updates, fixes, and releases land frequently.**
 
+![DarkToneDAW Lite vocal live adjust](screenshots/mockup-vocal-live-adjust.png)
+
+![DarkToneDAW Lite keys page](screenshots/mockup-keys-page.png)
+
+![DarkToneDAW Lite 91 instruments](screenshots/mockup-instruments-91.png)
+
 **Free DAW for Android — a free music maker and free beat maker for goth, industrial, hellektro, aggrotech, EBM, dark electro and emo metal, designed for very low-performance phones.**
 
 Looking for a free FL Studio alternative on Android? DarkToneDAW Lite gives you the block step sequencer, piano roll, playlist, wide pop-up keys and vocal effects workflow — free, tiny and offline. (Not affiliated with Image-Line or FL Studio; name used only for comparison.)
@@ -18,13 +24,13 @@ Layout mockups from the real proportions (labelled as mockups in the images — 
 
 Your working screen shrinks and stays visible above the keys, like the Android typing keyboard.
 
-<img src="screenshots/mockup-portrait-pattern-keyboard.png" alt="Pattern blocks and pop-up keyboard, portrait" width="480">
+![Pattern blocks and pop-up keyboard, portrait](screenshots/mockup-portrait-pattern-keyboard.png)
 
 ### Keys page — wide pop-up keyboard
 
 Play live on wide finger-friendly keys. Size 1/3, 1/2 or full, key-width and number-of-keys adjustments, octave, scale lock and record — with the tab strip and controls above the keys and your working screen shrunk and still visible.
 
-<img src="screenshots/mockup-keys-page.png" alt="Keys page with wide pop-up keyboard and controls" width="480">
+![Keys page with wide pop-up keyboard and controls](screenshots/mockup-keys-page.png)
 
 ### Landscape — both rotations work
 
@@ -32,49 +38,49 @@ Play live on wide finger-friendly keys. Size 1/3, 1/2 or full, key-width and num
 
 ### Piano roll
 
-<img src="screenshots/mockup-piano-roll.png" alt="Piano roll" width="480">
+![Piano roll](screenshots/mockup-piano-roll.png)
 
 ### Editable genre loops + Beatbox It
 
 Tap a loop, edit the notes, change the sound — or beatbox the beat with your mouth and the blocks fill in.
 
-<img src="screenshots/mockup-loops-beatbox.png" alt="Loops and Beatbox It" width="480">
+![Loops and Beatbox It](screenshots/mockup-loops-beatbox.png)
 
 ### Vocal presets — hellektro pitch-cluster monster voice
 
-<img src="screenshots/mockup-vocal-presets.png" alt="Vocal presets" width="480">
+![Vocal presets](screenshots/mockup-vocal-presets.png)
 
 ### Vocal page — presets + adjustment sliders
 
 Record or load a voice, tap a preset, then adjust Cluster / Monster / Grit / Metal / Space / Words and save your own version.
 
-<img src="screenshots/mockup-vocal-page.png" alt="Vocal page with presets and adjustment sliders" width="480">
+![Vocal page with presets and adjustment sliders](screenshots/mockup-vocal-page.png)
 
 ### Vocals — adjust while listening (v2.0)
 
 Loop your vocal and move any slider: the sound changes live, smoothly, no clicks. Save Vocals This Way bakes it how you like it (original kept), and My Vocals is your named vocal library.
 
-<img src="screenshots/mockup-vocal-live-adjust.png" alt="Vocal live adjustment, Save Vocals This Way, My Vocals" width="480">
+![Vocal live adjustment, Save Vocals This Way, My Vocals](screenshots/mockup-vocal-live-adjust.png)
 
 ### 91 instruments — Dark Industrial / Hellektro first (v2.0)
 
-<img src="screenshots/mockup-instruments-91.png" alt="91 synthesized instruments" width="480">
+![91 synthesized instruments](screenshots/mockup-instruments-91.png)
 
 ### 24 rows + Shape Sound (v2.0)
 
 Main sound shaping, per-block tweaks (★), carry a sound and paint it onto other blocks.
 
-<img src="screenshots/mockup-shape-sound-grid.png" alt="24-row grid and Shape Sound" width="480">
+![24-row grid and Shape Sound](screenshots/mockup-shape-sound-grid.png)
 
 ### Automation + mixer + mastering (v2.0)
 
-<img src="screenshots/mockup-automation-mixer.png" alt="Automation, mixer EQ/compressor, mastering" width="480">
+![Automation, mixer EQ/compressor, mastering](screenshots/mockup-automation-mixer.png)
 
 ### Mixer + export both kinds
 
 Playable WAV/M4A, and editable MIDI / stems ZIP / project file for other music makers.
 
-<img src="screenshots/mockup-mixer-export.png" alt="Mixer and export" width="480">
+![Mixer and export](screenshots/mockup-mixer-export.png)
 
 ## Free beat maker and music maker — what it does
 
