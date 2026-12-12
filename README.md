@@ -34,6 +34,12 @@ Your working screen shrinks and stays visible above the keys, like the Android t
 
 <img src="screenshots/mockup-portrait-pattern-keyboard.png" alt="Pattern blocks and pop-up keyboard, portrait" width="480">
 
+### Keys page — wide pop-up keyboard
+
+Play live on wide finger-friendly keys. Size 1/3, 1/2 or full, key-width and number-of-keys adjustments, octave, scale lock and record — with the tab strip and controls above the keys and your working screen shrunk and still visible.
+
+<img src="screenshots/mockup-keys-page.png" alt="Keys page with wide pop-up keyboard and controls" width="480">
+
 ### Landscape — both rotations work
 
 ![Landscape](screenshots/mockup-landscape.png)
@@ -51,6 +57,12 @@ Tap a loop, edit the notes, change the sound — or beatbox the beat with your m
 ### Vocal presets — hellektro pitch-cluster monster voice
 
 <img src="screenshots/mockup-vocal-presets.png" alt="Vocal presets" width="480">
+
+### Vocal page — presets + adjustment sliders
+
+Record or load a voice, tap a preset, then adjust Cluster / Monster / Grit / Metal / Space / Words and save your own version.
+
+<img src="screenshots/mockup-vocal-page.png" alt="Vocal page with presets and adjustment sliders" width="480">
 
 ### Mixer + export both kinds
 
