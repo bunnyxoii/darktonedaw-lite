@@ -110,9 +110,15 @@ Playable WAV/M4A, and editable MIDI / stems ZIP / project file for other music m
 - **Export both kinds** — playable WAV / M4A (MP3 where the phone has a real encoder), and editable MIDI, stems ZIP and project file for other music makers.
 - **Easy interface** — tabs for every menu (Pattern · Keys · Piano Roll · Playlist · Instruments · Effects · Vocals · Loops · Mixer · Project), big buttons, plain words, drop-down menus for every choice. No hidden gestures for core actions.
 
-## Download
+## Download — newest version only
 
-Get the APK from the [Releases](https://github.com/bunnyxoii/darktonedaw-lite/releases) page. Android 7.0 (API 24) or newer. It installs alongside other music apps and asks only for microphone permission when you record vocals or beatbox.
+**[⬇ Download DarkToneDAW Lite v2.0 (APK, about 1.8 MB)](https://github.com/bunnyxoii/darktonedaw-lite/releases/download/v2.0/DarkToneDAW-Lite-2.0.apk)**
+
+1. Tap the download link above.
+2. Open the downloaded `DarkToneDAW-Lite-2.0.apk` file and tap **Install** (Android may ask you to allow installing from your browser/files app — that is normal for APK downloads).
+3. Open **DarkToneDAW Lite** and make something dark. 🦇
+
+Android 7.0 (API 24) or newer. It installs alongside other music apps, keeps your songs when you update, and asks only for microphone permission when you record vocals or beatbox. Older versions are removed on purpose — always download the newest one above. All versions: [Releases](https://github.com/bunnyxoii/darktonedaw-lite/releases).
 
 ## Honest notes
 
