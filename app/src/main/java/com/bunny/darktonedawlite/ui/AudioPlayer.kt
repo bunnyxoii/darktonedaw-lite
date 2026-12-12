@@ -1,0 +1,349 @@
+package com.bunny.darktonedawlite.ui
+
+import android.media.AudioAttributes
+import android.media.AudioFormat
+import android.media.AudioTrack
+import android.os.Build
+import com.bunny.darktonedawlite.engine.InstrumentId
+import com.bunny.darktonedawlite.engine.PlayMode
+import com.bunny.darktonedawlite.engine.Pattern
+import com.bunny.darktonedawlite.engine.Project
+import com.bunny.darktonedawlite.engine.RenderSession
+
+/**
+ * Real-time player: AudioTrack 48 kHz stereo PCM16, low-latency where available,
+ * rendering blocks through the engine's RenderSession on a dedicated thread.
+ *
+ * Two sessions are kept:
+ *  - [session]: the real project, rendered while the transport is playing.
+ *  - [liveSession]: an empty pattern, rendered while stopped so live keyboard
+ *    notes still sound without the pattern playing underneath.
+ * Live notes are sent to whichever session is currently being rendered
+ * (note-off is sent to both, which is harmless).
+ *
+ * Engine API used (SPEC.md): RenderSession(project, vocalAudio),
+ * renderBlock(numSamples): FloatArray stereo interleaved, seekStep(Double),
+ * var mode (PlayMode.PATTERN / SONG), var patternIndex,
+ * liveNoteOn(instrument, midi, velocity), liveNoteOff(instrument, midi),
+ * and currentStep: Double for the playhead.
+ */
+class AudioPlayer(
+    initialProject: Project,
+    initialVocals: Map<String, FloatArray>,
+    initialClips: Map<String, FloatArray> = emptyMap(),
+    initialSamples: Map<String, FloatArray> = emptyMap()
+) {
+
+    companion object {
+        const val SAMPLE_RATE = 48000
+        private const val BLOCK_FRAMES = 1024
+    }
+
+    @Volatile
+    var playing: Boolean = false
+        private set
+
+    /** Playhead position in steps (16ths), updated by the render thread. */
+    @Volatile
+    var currentStep: Double = 0.0
+        private set
+
+    @Volatile
+    var modeSong: Boolean = false
+        private set
+
+    @Volatile
+    var patternIndex: Int = 0
+        private set
+
+    private val lock = Any()
+    private var project: Project = initialProject
+    private var vocals: Map<String, FloatArray> = initialVocals
+    private var clips: Map<String, FloatArray> = initialClips
+    private var samples: Map<String, FloatArray> = initialSamples
+    private var session: RenderSession =
+        RenderSession(initialProject, initialVocals, initialClips, initialSamples)
+    private var liveSession: RenderSession =
+        RenderSession(ProjectFactory.emptyProject("Live Keys"), emptyMap())
+
+    @Volatile
+    private var running: Boolean = false
+    private var thread: Thread? = null
+
+    @Volatile
+    private var track: AudioTrack? = null
+
+    /** Replace the whole project (load / new). Stops the transport. */
+    fun updateProject(
+        newProject: Project,
+        newVocals: Map<String, FloatArray>,
+        newClips: Map<String, FloatArray> = clips,
+        newSamples: Map<String, FloatArray> = samples
+    ) {
+        synchronized(lock) {
+            project = newProject
+            vocals = newVocals
+            clips = newClips
+            samples = newSamples
+            session.stopAllNotes()
+            session.project = newProject
+            session.vocalAudio = newVocals
+            session.clipAudio = newClips
+            session.sampleAudio = newSamples
+            session.patternIndex = patternIndex.coerceIn(0, maxOf(0, newProject.patterns.size - 1))
+            session.mode = if (modeSong) PlayMode.SONG else PlayMode.PATTERN
+            playing = false
+            currentStep = 0.0
+        }
+    }
+
+    /**
+     * Refresh the vocal-audio map (a vocal was recorded / added / removed).
+     * The session's vocalAudio setter clears its processed-vocal cache, and
+     * playback continues without a hiccup.
+     */
+    fun refreshVocals(newVocals: Map<String, FloatArray>) {
+        synchronized(lock) {
+            vocals = newVocals
+            session.vocalAudio = newVocals
+        }
+    }
+
+    /** Refresh imported clips/samples after a load or edit. */
+    fun refreshMedia(
+        newVocals: Map<String, FloatArray>,
+        newClips: Map<String, FloatArray>,
+        newSamples: Map<String, FloatArray>
+    ) {
+        synchronized(lock) {
+            vocals = newVocals
+            clips = newClips
+            samples = newSamples
+            session.vocalAudio = newVocals
+            session.clipAudio = newClips
+            session.sampleAudio = newSamples
+            session.invalidateProcessed()
+            liveSession.sampleAudio = newSamples
+            val current = project.patterns.getOrNull(patternIndex)
+            if (current != null) {
+                val silent = Pattern(current.name, current.lengthSteps, mutableListOf())
+                for (channel in current.channels) {
+                    val copy = channel.copy()
+                    copy.notes.clear()
+                    silent.channels.add(copy)
+                }
+                liveSession.project = Project(
+                    name = "Live Keys", bpm = project.bpm,
+                    patterns = mutableListOf(silent),
+                    masterVolume = project.masterVolume
+                )
+                liveSession.patternIndex = 0
+            }
+        }
+    }
+
+    /**
+     * Point the live-keys session at a silent copy of the current pattern
+     * (same channels/sounds/samples, no notes), so playing the keys while
+     * stopped uses the loaded sample and channel settings.
+     */
+    fun syncLivePattern(pattern: Pattern) {
+        synchronized(lock) {
+            val silent = Pattern(pattern.name, pattern.lengthSteps, mutableListOf())
+            for (channel in pattern.channels) {
+                val copy = channel.copy()
+                copy.notes.clear()
+                silent.channels.add(copy)
+            }
+            liveSession.project = Project(
+                name = "Live Keys", bpm = project.bpm,
+                patterns = mutableListOf(silent),
+                masterVolume = project.masterVolume
+            )
+            liveSession.patternIndex = 0
+            liveSession.sampleAudio = samples
+        }
+    }
+
+    fun play(songMode: Boolean, patternIdx: Int) {
+        synchronized(lock) {
+            modeSong = songMode
+            patternIndex = patternIdx
+            session.mode = if (songMode) PlayMode.SONG else PlayMode.PATTERN
+            session.patternIndex = patternIdx
+            session.seekStep(0.0)
+            currentStep = 0.0
+        }
+        playing = true
+    }
+
+    fun stopTransport() {
+        playing = false
+        synchronized(lock) {
+            try {
+                session.stopAllNotes()
+                session.seekStep(0.0)
+            } catch (e: Exception) {
+                // Session may not like seeking while stopped; ignore.
+            }
+        }
+        currentStep = 0.0
+    }
+
+    /** Change Pattern/Song mode. If playing, restart from the beginning. */
+    fun setMode(songMode: Boolean, patternIdx: Int) {
+        synchronized(lock) {
+            modeSong = songMode
+            patternIndex = patternIdx
+            session.mode = if (songMode) PlayMode.SONG else PlayMode.PATTERN
+            session.patternIndex = patternIdx
+            if (playing) {
+                session.seekStep(0.0)
+                currentStep = 0.0
+            }
+        }
+    }
+
+    fun setPattern(patternIdx: Int) {
+        synchronized(lock) {
+            patternIndex = patternIdx
+            session.patternIndex = patternIdx
+        }
+    }
+
+    fun liveNoteOn(instrument: InstrumentId, midi: Int, velocity: Float) {
+        synchronized(lock) {
+            val target = if (playing) session else liveSession
+            target.liveNoteOn(instrument, midi, velocity)
+        }
+    }
+
+    fun liveNoteOff(instrument: InstrumentId, midi: Int) {
+        synchronized(lock) {
+            try {
+                session.liveNoteOff(instrument, midi)
+            } catch (e: Exception) {
+                // ignore
+            }
+            try {
+                liveSession.liveNoteOff(instrument, midi)
+            } catch (e: Exception) {
+                // ignore
+            }
+        }
+    }
+
+    /** Start the render thread + AudioTrack. Safe to call when already running. */
+    fun startThread() {
+        if (running) return
+        running = true
+        val t = Thread({ runLoop() }, "darktonedaw-audio")
+        t.isDaemon = true
+        // Audio thread should not be starved by UI work.
+        t.priority = Thread.MAX_PRIORITY
+        thread = t
+        t.start()
+    }
+
+    /** Stop the render thread and release the AudioTrack. Safe to call twice. */
+    fun stopThread() {
+        playing = false
+        running = false
+        // Pause/flush first so a blocking write() returns and the loop can exit.
+        try {
+            track?.pause()
+            track?.flush()
+        } catch (e: Exception) {
+            // ignore
+        }
+        try {
+            thread?.join(700)
+        } catch (e: InterruptedException) {
+            // ignore
+        }
+        thread = null
+        // runLoop releases the track in its finally block; if it somehow did
+        // not, release here as a backstop.
+        try {
+            track?.release()
+        } catch (e: Exception) {
+            // ignore
+        }
+        track = null
+    }
+
+    private fun runLoop() {
+        var localTrack: AudioTrack? = null
+        try {
+            val minBuffer = AudioTrack.getMinBufferSize(
+                SAMPLE_RATE,
+                AudioFormat.CHANNEL_OUT_STEREO,
+                AudioFormat.ENCODING_PCM_16BIT
+            )
+            val bufferBytes = maxOf(minBuffer, BLOCK_FRAMES * 2 * 2 * 2)
+            val builder = AudioTrack.Builder()
+                .setAudioAttributes(
+                    AudioAttributes.Builder()
+                        .setUsage(AudioAttributes.USAGE_MEDIA)
+                        .setContentType(AudioAttributes.CONTENT_TYPE_MUSIC)
+                        .build()
+                )
+                .setAudioFormat(
+                    AudioFormat.Builder()
+                        .setSampleRate(SAMPLE_RATE)
+                        .setEncoding(AudioFormat.ENCODING_PCM_16BIT)
+                        .setChannelMask(AudioFormat.CHANNEL_OUT_STEREO)
+                        .build()
+                )
+                .setBufferSizeInBytes(bufferBytes)
+                .setTransferMode(AudioTrack.MODE_STREAM)
+            if (Build.VERSION.SDK_INT >= 26) {
+                builder.setPerformanceMode(AudioTrack.PERFORMANCE_MODE_LOW_LATENCY)
+            }
+            localTrack = builder.build()
+            track = localTrack
+            localTrack.play()
+
+            val shorts = ShortArray(BLOCK_FRAMES * 2)
+            while (running) {
+                val samples: FloatArray
+                synchronized(lock) {
+                    samples = if (playing) {
+                        val rendered = session.renderBlock(BLOCK_FRAMES)
+                        currentStep = session.playheadStep
+                        rendered
+                    } else {
+                        liveSession.renderBlock(BLOCK_FRAMES)
+                    }
+                }
+                val count = minOf(shorts.size, samples.size)
+                for (i in 0 until count) {
+                    val v = samples[i].coerceIn(-1f, 1f)
+                    shorts[i] = (v * 32767f).toInt().toShort()
+                }
+                for (i in count until shorts.size) {
+                    shorts[i] = 0
+                }
+                // Blocking write paces the loop to real time.
+                val written = localTrack.write(shorts, 0, shorts.size)
+                if (written < 0 && !running) break
+            }
+        } catch (e: Exception) {
+            // Audio device trouble: stop quietly; UI status is handled by caller
+            // checks of `playing`. Never crash the app from the audio thread.
+            playing = false
+        } finally {
+            try {
+                localTrack?.stop()
+            } catch (e: Exception) {
+                // ignore
+            }
+            try {
+                localTrack?.release()
+            } catch (e: Exception) {
+                // ignore
+            }
+            if (track === localTrack) track = null
+        }
+    }
+}

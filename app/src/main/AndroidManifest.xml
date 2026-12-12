@@ -1,0 +1,64 @@
+<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+
+    <!-- Only for recording vocals in the Vocal tab. Asked for in plain words
+         in the app before the system permission box appears. -->
+    <uses-permission android:name="android.permission.RECORD_AUDIO" />
+
+    <application
+        android:label="@string/app_name"
+        android:icon="@mipmap/ic_launcher"
+        android:theme="@style/Theme.DarkToneDAW"
+        android:allowBackup="true"
+        android:supportsRtl="true">
+
+        <activity
+            android:name=".MainActivity"
+            android:exported="true"
+            android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout|keyboardHidden"
+            android:windowSoftInputMode="adjustResize">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+
+            <!-- Open-with: load audio / MIDI / project / stems files from
+                 other apps straight into DarkToneDAW Lite. -->
+            <intent-filter android:label="Load into DarkToneDAW Lite">
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="content" />
+                <data android:scheme="file" />
+                <data android:mimeType="audio/*" />
+                <data android:mimeType="audio/midi" />
+                <data android:mimeType="audio/x-midi" />
+                <data android:mimeType="application/zip" />
+                <data android:mimeType="application/json" />
+            </intent-filter>
+
+            <!-- Share-to: send a file to DarkToneDAW Lite from another app. -->
+            <intent-filter android:label="Load into DarkToneDAW Lite">
+                <action android:name="android.intent.action.SEND" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <data android:mimeType="audio/*" />
+                <data android:mimeType="audio/midi" />
+                <data android:mimeType="audio/x-midi" />
+                <data android:mimeType="application/zip" />
+                <data android:mimeType="application/json" />
+            </intent-filter>
+        </activity>
+
+        <!-- Serves exported WAV files to the share sheet (our own tiny
+             provider, so no AndroidX FileProvider dependency is needed).
+             Only files inside filesDir/exports are reachable, and only to
+             apps the user picks in the share sheet. -->
+        <provider
+            android:name=".ExportFileProvider"
+            android:authorities="com.bunny.darktonedawlite.exports"
+            android:exported="false"
+            android:grantUriPermissions="true" />
+
+    </application>
+
+</manifest>
