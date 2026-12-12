@@ -5746,7 +5746,7 @@ class MainActivity : Activity() {
                 "big buttons, plain words, and a drop-down menu for every choice.\n\n" +
                 "Everything in here was made for this app: all the instrument sounds are " +
                 "synthesised in code (no samples), all loops were composed for DarkToneDAW " +
-                "Studio, and all effect and preset names are generic descriptions. " +
+                "Lite, and all effect and preset names are generic descriptions. " +
                 "No other music program's sounds, loops, presets, artwork or names are used.\n\n" +
                 "Licences: DarkToneDAW Lite is free and open source (MIT licence). Its code " +
                 "and sounds are the work of its maker. " +

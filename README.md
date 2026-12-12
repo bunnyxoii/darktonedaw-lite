@@ -10,20 +10,6 @@ Tiny (about 1.1 MB), fast, offline, no account, no subscription, no ads. If your
 
 Nobody made a music maker for our music. So we did — and the lite edition is free for everybody.
 
-## Free beat maker and music maker — what it does
-
-- **Block step sequencer** — tap blocks in the grid, 10 channels, 16/32/64 steps, playhead
-- **Piano roll** — add, delete and drag notes, scale tints
-- **Playlist** — arrange pattern blocks into a song, vocal row
-- **Wide pop-up keyboard** — 1/3, 1/2 or full screen, key-width and number-of-keys adjustments, scale-lock, record your playing live into the pattern. Your working screen shrinks and stays visible above the keys, like the Android typing keyboard. Works in portrait and landscape.
-- **Beatbox It** — make the beat with your mouth (boom = kick, ka = snare, tss = hat) and DarkToneDAW Lite fills in the blocks. Swap each row's sound, layer takes on top, mute/solo/undo per layer.
-- **Vocal presets** — Classic Hellektro (real pitch-cluster monster voice: dry + ±1/±2 semitone copies panned wide), Modern Aggrotech, Dark Whisper, EBM Shout, Goth Cathedral, Futurepop, Emo Clean, Emo-Metal Scream, Robot Voice, Choir, Clean. Every preset has pop-up sliders (Cluster / Monster / Grit / Metal / Space / Words) and you can save your own version.
-- **Editable genre loops** — Hellektro Club 140, EBM Stomp, Dark Electro, Futurepop, Goth Rock, Emo Twinkle, Breakdown 160 and more. They are note patterns, not recordings: change the sound, edit the notes.
-- **Load stuff from other places** — audio files (WAV/MP3/M4A/OGG/FLAC) as clips you can trim, loop, pitch, chop into steps or run through vocal presets; MIDI files from other music makers with tempo and instrument picking; one-shot samples for channels; project/stems ZIPs load back whole. Open-with / share-to works too.
-- **Save and come back** — autosave plus explicit save; your song restores exactly as you left it.
-- **Export both kinds** — playable WAV / M4A (MP3 where the phone has a real encoder), and editable MIDI, stems ZIP and project file for other music makers.
-- **Easy interface** — tabs for every menu (Pattern · Keys · Piano Roll · Playlist · Instruments · Effects · Vocals · Loops · Mixer · Project), big buttons, plain words, drop-down menus for every choice. No hidden gestures for core actions.
-
 ## Screenshots
 
 Layout mockups from the real proportions (labelled as mockups in the images — not device screenshots). Click any image to see it full size.
@@ -69,6 +55,20 @@ Record or load a voice, tap a preset, then adjust Cluster / Monster / Grit / Met
 Playable WAV/M4A, and editable MIDI / stems ZIP / project file for other music makers.
 
 <img src="screenshots/mockup-mixer-export.png" alt="Mixer and export" width="480">
+
+## Free beat maker and music maker — what it does
+
+- **Block step sequencer** — tap blocks in the grid, 10 channels, 16/32/64 steps, playhead
+- **Piano roll** — add, delete and drag notes, scale tints
+- **Playlist** — arrange pattern blocks into a song, vocal row
+- **Wide pop-up keyboard** — 1/3, 1/2 or full screen, key-width and number-of-keys adjustments, scale-lock, record your playing live into the pattern. Your working screen shrinks and stays visible above the keys, like the Android typing keyboard. Works in portrait and landscape.
+- **Beatbox It** — make the beat with your mouth (boom = kick, ka = snare, tss = hat) and DarkToneDAW Lite fills in the blocks. Swap each row's sound, layer takes on top, mute/solo/undo per layer.
+- **Vocal presets** — Classic Hellektro (real pitch-cluster monster voice: dry + ±1/±2 semitone copies panned wide), Modern Aggrotech, Dark Whisper, EBM Shout, Goth Cathedral, Futurepop, Emo Clean, Emo-Metal Scream, Robot Voice, Choir, Clean. Every preset has pop-up sliders (Cluster / Monster / Grit / Metal / Space / Words) and you can save your own version.
+- **Editable genre loops** — Hellektro Club 140, EBM Stomp, Dark Electro, Futurepop, Goth Rock, Emo Twinkle, Breakdown 160 and more. They are note patterns, not recordings: change the sound, edit the notes.
+- **Load stuff from other places** — audio files (WAV/MP3/M4A/OGG/FLAC) as clips you can trim, loop, pitch, chop into steps or run through vocal presets; MIDI files from other music makers with tempo and instrument picking; one-shot samples for channels; project/stems ZIPs load back whole. Open-with / share-to works too.
+- **Save and come back** — autosave plus explicit save; your song restores exactly as you left it.
+- **Export both kinds** — playable WAV / M4A (MP3 where the phone has a real encoder), and editable MIDI, stems ZIP and project file for other music makers.
+- **Easy interface** — tabs for every menu (Pattern · Keys · Piano Roll · Playlist · Instruments · Effects · Vocals · Loops · Mixer · Project), big buttons, plain words, drop-down menus for every choice. No hidden gestures for core actions.
 
 ## Download
 
