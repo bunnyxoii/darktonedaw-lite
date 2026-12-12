@@ -1,5 +1,9 @@
 # DarkToneDAW Lite — Free DAW for Android
 
+## ⬇️ [Downloads — click here to download](https://github.com/bunnyxoii/darktonedaw-lite/releases/latest)
+
+> **⬇️ [Downloads](https://github.com/bunnyxoii/darktonedaw-lite/releases/latest) — get the newest free version here.**
+
 **Check back here often — new updates, fixes, and releases land frequently.**
 
 ![DarkToneDAW Lite vocal live adjust](screenshots/mockup-vocal-live-adjust.png)
