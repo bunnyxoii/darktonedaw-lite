@@ -318,7 +318,7 @@ class ExportFileProvider : ContentProvider() {
 class MainActivity : Activity() {
 
     companion object {
-        private const val VERSION = "2.2"
+        private const val VERSION = "2.3"
         private const val REQUEST_RECORD_AUDIO = 41
         private const val REQUEST_IMPORT_FILE = 42
         private const val SONG_BARS = 32
@@ -366,7 +366,7 @@ class MainActivity : Activity() {
     private val stepInput = StepInputState()
     private val heldKeys = mutableSetOf<Int>()
     private var stepInputChordPending = false
-    // Overdub layers. Timing help defaults to Light (v2.2): halfway
+    // Overdub layers. Timing help defaults to Light (v2.3): halfway
     // to the grid, feel kept. Off/Full are in the Timing choice.
     private var quantizeStrength = SimpleRecord.DEFAULT_QUANTIZE
     private var overdubCountIn = true
@@ -374,7 +374,7 @@ class MainActivity : Activity() {
     private var currentPassLayerId: Int? = null
     private var passCount = 0
     private var lastBeatHeard = -1
-    // Record My Keys (v2.2 simple session): tap Record, play keys,
+    // Record My Keys (v2.3 simple session): tap Record, play keys,
     // tap Done, the chosen row fills with blocks. No Play needed.
     private var takeMode = TakeMode.LAYER
     private var simpleSession: SimpleRecordSession? = null
@@ -432,7 +432,7 @@ class MainActivity : Activity() {
     private var lastVocalFile: String? = null
     private var currentUserPresetName: String? = null
     private var vocalStartBar = 0
-    // Vocal tracks (v2.2): chosen track new takes record onto.
+    // Vocal tracks (v2.3): chosen track new takes record onto.
     private var selectedVocalTrackId = 1
     private var pendingVocalTrackId: Int? = null
     private var pendingVocalStartBar: Int? = null
@@ -2142,6 +2142,20 @@ class MainActivity : Activity() {
         }
         val hearButton = btn("▶ Hear This Sound", 18f) { hear() }
         controls.addView(hearButton)
+        // v2.3 one-tap shaping macros (lightweight, synth-only).
+        controls.addView(label("One-tap shaping", 17f, bold = true))
+        controls.addView(
+            hint("Tap a shaping style and hear it straight away. " +
+                "Every slider below still works on top of it.")
+        )
+        for (macro in com.bunny.darktonedawlite.engine.DarkTools.MACROS) {
+            controls.addView(btn("✦ ${macro.name} — ${macro.blurb}", 16f) {
+                macro.apply(target)
+                scheduleAutosave()
+                setStatus("${macro.name} shaping applied to ${channelLabel(channelIndex)}.")
+                hear()
+            })
+        }
 
         // Main controls. Volume first: every sound's own loudness must
         // be obvious and reachable, never buried down the list.
@@ -2862,7 +2876,7 @@ class MainActivity : Activity() {
         }
     }
 
-    // ---- Record My Keys (v2.2 simple session) ----
+    // ---- Record My Keys (v2.3 simple session) ----
     // Pick a row, tap Record, play keys, tap Done: the row fills with
     // blocks. Timing runs from the tap (after the optional count-in)
     // at the project BPM, so Play is not needed first; while the loop
@@ -6468,7 +6482,7 @@ class MainActivity : Activity() {
     // Vocal tab: presets, macro sliders, mic recording, chain playback
     // =====================================================================
 
-    // ---- Music track vs vocal tracks (v2.2) ----
+    // ---- Music track vs vocal tracks (v2.3) ----
     // Music (pattern blocks + loaded audio) and vocals are separate
     // sides with their own Mute/Solo. Vocals are any number of named
     // tracks layered over the music, each with its own volume, pan,
@@ -8781,6 +8795,23 @@ class MainActivity : Activity() {
         box.addView(btn("Automation lanes for this channel ▾", 17f) {
             showAutomationDialog()
         })
+        box.addView(label("One-tap shaping", 17f, bold = true))
+        box.addView(
+            hint(
+                "One-tap shaping styles for this channel. Voice tools " +
+                    "(pitch cluster, ring-mod metal, formant, de-ess, gate, " +
+                    "telephone, multiband tear, dark rooms) live in the " +
+                    "Vocals tab presets. All generic tools, made by us."
+            )
+        )
+        for (macro in com.bunny.darktonedawlite.engine.DarkTools.MACROS) {
+            box.addView(btn("✦ ${macro.name}", 16f) {
+                macro.apply(chosen)
+                scheduleAutosave()
+                setStatus("${macro.name} shaping applied to ${channelLabel(selectedChannelIndex)}.")
+                refreshContent()
+            })
+        }
         return box
     }
 
@@ -9276,7 +9307,7 @@ class MainActivity : Activity() {
             }
         }
         views.add(themeButton)
-        views.add(hint("Blood Red, Violet Dark, Toxic Teal or Mono. Remembered next time."))
+        views.add(hint("Violet Dark, Blood Red, Toxic Teal, Mono, Cathedral Gold or Ultraviolet. Remembered next time."))
         val aboutButton = btn("About and Licences", 18f) { showAbout() }
         views.add(aboutButton)
         views.add(label("DarkToneDAW Lite — version $VERSION", 16f))
@@ -9309,6 +9340,7 @@ class MainActivity : Activity() {
         styleButton(donateButton, DarkColors.PANEL_DARK, DarkColors.MAGENTA)
         views.add(donateButton)
         views.add(hint("Tap to open Cash App. Long-press to copy the tag."))
+        views.add(hint("You can find me Bunny Xoii on Facebook"))
 
         return scrollColumn(*views.toTypedArray())
     }

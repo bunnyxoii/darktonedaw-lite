@@ -114,7 +114,26 @@ enum class InstrumentId(val displayName: String, val category: InstrumentCategor
     HK_ANVIL_HIT("Anvil Hit Dark", InstrumentCategory.HELLEKTRO),
     HK_TOM("Industrial Tom", InstrumentCategory.HELLEKTRO),
     HK_CRASH("Industrial Crash", InstrumentCategory.HELLEKTRO),
-    HK_RIDE("Industrial Ride", InstrumentCategory.HELLEKTRO);
+    HK_RIDE("Industrial Ride", InstrumentCategory.HELLEKTRO),
+    // v2.3 dedicated sounds, synth-only lightweight form (appended; old projects load exactly).
+    CATHEDRAL_SCREAM_LEAD("Cathedral Scream Lead", InstrumentCategory.HELLEKTRO),
+    FACTORY_BASS("Factory Bass", InstrumentCategory.HELLEKTRO),
+    STEAM_HISS("Steam Hiss", InstrumentCategory.HELLEKTRO),
+    COMB_CLANG("Comb Clang", InstrumentCategory.HELLEKTRO),
+    RUST_DRONE("Rust Drone", InstrumentCategory.HELLEKTRO),
+    TERROR_CHOIR("Terror Choir", InstrumentCategory.HELLEKTRO),
+    CLUB_STAB("Club Stab", InstrumentCategory.HELLEKTRO),
+    SUB_PULSE("Sub Pulse", InstrumentCategory.HELLEKTRO),
+    FUNERAL_ORGAN("Funeral Organ", InstrumentCategory.HELLEKTRO),
+    WIDOW_STRINGS("Widow Strings", InstrumentCategory.HELLEKTRO),
+    CRYPT_BELL("Crypt Bell", InstrumentCategory.HELLEKTRO),
+    MOONLIT_PIANO("Moonlit Piano", InstrumentCategory.HELLEKTRO),
+    FACTORY_KICK("Factory Kick", InstrumentCategory.HELLEKTRO),
+    FACTORY_SNARE("Factory Snare", InstrumentCategory.HELLEKTRO),
+    SHEET_METAL("Sheet Metal", InstrumentCategory.HELLEKTRO),
+    STEAM_HAT("Steam Hat", InstrumentCategory.HELLEKTRO),
+    BREAKDOWN_CHUG("Breakdown Chug", InstrumentCategory.HELLEKTRO),
+    TWINKLE_LEAD("Twinkle Lead", InstrumentCategory.HELLEKTRO);
 
     val isDrum: Boolean
         get() = category == InstrumentCategory.DRUMS || this in HELLEKTRO_DRUMS
@@ -142,7 +161,8 @@ enum class InstrumentId(val displayName: String, val category: InstrumentCategor
             LEAD, TRANCE_LEAD, HARSH_LEAD -> 2.0
             PAD, CHOIR, CATHEDRAL_CHOIR, STRINGS, HORROR_CLUSTER, GLASS_PAD,
             HK_DIST_CHOIR, HK_HORROR_PAD, HK_DARK_SUPERSAW,
-            DRONE, WIND, RISER, DOWNLIFTER, REVERSE_CYMBAL, NOISE_SWEEP -> 16.0
+            DRONE, WIND, RISER, DOWNLIFTER, REVERSE_CYMBAL, NOISE_SWEEP,
+            RUST_DRONE, TERROR_CHOIR, FUNERAL_ORGAN, WIDOW_STRINGS -> 16.0
             else -> if (category == InstrumentCategory.PADS) 16.0 else 1.0
         }
 
@@ -153,11 +173,12 @@ enum class InstrumentId(val displayName: String, val category: InstrumentCategor
 
         val HELLEKTRO_DRUMS: Set<InstrumentId> = setOf(
             HK_KICK, HK_SNARE, HK_HAT, HK_CLAP, HK_METAL_PERC, HK_CHAIN_HIT,
-            HK_ANVIL_HIT, HK_TOM, HK_CRASH, HK_RIDE
+            HK_ANVIL_HIT, HK_TOM, HK_CRASH, HK_RIDE,
+            FACTORY_KICK, FACTORY_SNARE, SHEET_METAL, STEAM_HAT, STEAM_HISS
         )
         val HELLEKTRO_BASSES: Set<InstrumentId> = setOf(
             HK_ROLLING_BASS, HK_STOMP_BASS, HK_ACID_BASS, HK_MONSTER_BASS,
-            HK_TERROR_BASS, HK_SUB_DROP
+            HK_TERROR_BASS, HK_SUB_DROP, FACTORY_BASS, SUB_PULSE
         )
     }
 }
@@ -700,7 +721,14 @@ enum class VocalPreset(val displayName: String) {
     HIGH_TERROR_SCREAM("High Terror Scream"),
     HIGH_CLUSTER_BANSHEE("High Cluster Banshee"),
     GLASS_SHRIEK("Glass Shriek"),
-    SIREN_RIOT("Siren Riot")
+    SIREN_RIOT("Siren Riot"),
+    // v2.3 voice tools presets (generic names, our settings).
+    CATHEDRAL_SCREAM("Cathedral Scream"),
+    FACTORY_ROBOT("Factory Robot"),
+    TERROR_WHISPER("Terror Whisper"),
+    MEGAPHONE_RIOT("Megaphone Riot"),
+    GRAVE_CHOIR("Grave Choir"),
+    CLUB_TERROR_SHOUT("Club Terror Shout")
 }
 
 class VocalClip(

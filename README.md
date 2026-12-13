@@ -12,7 +12,7 @@
 
 ![DarkToneDAW Lite keys page](screenshots/mockup-keys-page.png)
 
-![DarkToneDAW Lite 91 instruments](screenshots/mockup-instruments-91.png)
+![DarkToneDAW Lite 109 instruments](screenshots/mockup-instruments-91.png)
 
 🦇 I made a FREE music maker app for Android — DarkToneDAW Lite 🦇
 
@@ -31,6 +31,15 @@ Looking for a free FL Studio alternative on Android? DarkToneDAW Lite gives you 
 Tiny (about 1.4 MB), fast, offline, no account, no subscription, no ads. If your phone is old, weak, or nearly full, DarkToneDAW Lite is made for you. All sounds are synthesised in code (no sample packs), so the whole studio fits in about 1.4 megabytes and runs happily on low-end hardware.
 
 Nobody made a music maker for our music. So we did — and the lite edition is free for everybody.
+
+## New in v2.3 — more sounds, one-tap shaping, more vocal presets
+
+- **109 instruments** (46 Dark Industrial / Hellektro), all synthesised in code — no sample packs, still tiny: new Cathedral Scream Lead, Factory Bass/Kick/Snare, Steam Hiss/Hat, Comb Clang, Rust Drone, Terror Choir, Club Stab, Sub Pulse, Funeral Organ, Widow Strings, Crypt Bell, Moonlit Piano, Sheet Metal, Breakdown Chug, Twinkle Lead.
+- **One-tap shaping macros** in Shape Sound + Effects: Monster, Cathedral, Factory, Torn Digital, Wide Terror, Sub Weight, Acid Squelch, Ghost, Club Stomp, Reset — every slider still works on top.
+- **36 vocal presets**: new Cathedral Scream, Factory Robot, Terror Whisper, Megaphone Riot, Grave Choir, Club Terror Shout, on top of the mid + high distorted screams and everything before.
+- **Plugin-style tools, all ours, generic names**: pitch cluster, ring-mod metal, comb resonance, formant shaping, de-ess, gate, stutter, telephone/megaphone, multiband tear, dark rooms generated in code (no bundled sound files — Lite stays lightweight).
+- Two new themes: Cathedral Gold, Ultraviolet.
+- Everything from v2.2.1 stays: Record Vocals Alone (NO music), Play Vocals with grid music, 32-step grid (16/32/64), Play Vocal Track 1/2/3, Record Whole Mix, name-and-save + Rename, mid/high scream presets with live Pitch/Tone sliders.
 
 ## Screenshots
 
@@ -84,9 +93,9 @@ Loop your vocal and move any slider: the sound changes live, smoothly, no clicks
 
 ![Vocal live adjustment, Save Vocals This Way, My Vocals](screenshots/mockup-vocal-live-adjust.png)
 
-### 91 instruments — Dark Industrial / Hellektro first (v2.0)
+### 109 instruments — Dark Industrial / Hellektro first
 
-![91 synthesized instruments](screenshots/mockup-instruments-91.png)
+![109 synthesized instruments](screenshots/mockup-instruments-91.png)
 
 ### 24 rows + Shape Sound (v2.0)
 
@@ -113,10 +122,10 @@ Playable WAV/M4A, and editable MIDI / stems ZIP / project file for other music m
 - **Wide pop-up keyboard** — 1/3, 1/2 or full screen, key-width and number-of-keys adjustments, scale-lock, record your playing live into the pattern. Your working screen shrinks and stays visible above the keys, like the Android typing keyboard. Works in portrait and landscape.
 - **Separate music + vocal tracks (v2.2)** — Music and Vocals each have Mute/Solo: Play Both, Just Music, or Just Vocals. Any number of named vocal tracks layer over the music, each with its own volume, pan, effects, Mute/Solo, Play/Stop, timing nudge (ms/beats) and speed % with pitch kept; Sync aligns everything to the bar. On the Pattern/grid screen, big **▶ Play Vocals (with grid music)** plays the vocals and the grid music together from the start and loops them evenly (the grid repeats under longer vocals, both restart together; tap **■ Stop Vocals + Grid Music** to stop) — no need to place the pattern in the Playlist first. Two big obvious choices — **● Record Vocals Alone (NO music)** (anything playing stops first, silent by default, optional alone count-in/metronome clicks) and **● Record Over Music** (count-in, music and your other vocal tracks play while you sing a new take onto the chosen track) — it lands in the song by itself, adjust after, comp takes with Use This Take or Layer All Takes, keep them in My Vocals (Load All puts every saved vocal in at once, each on its own track, all playing together). The other way too: **Make Music Over Vocal** records keys or beatbox, or taps blocks, while the vocal plays. Export Mix (whole song WAV) and Export Stems (Music, each vocal track by name, each music row — one ZIP, all starting together) are right on the Vocals, Playlist and Mixer tabs.
 - **Beatbox It** — make the beat with your mouth (boom = kick, ka = snare, tss = hat) and DarkToneDAW Lite fills in the blocks. Swap each row's sound, layer takes on top, mute/solo/undo per layer.
-- **91 synthesized instruments** — huge Dark Industrial / Hellektro section (28 pre-shaped sounds) plus drums, bass, leads, pads, plucks, keys, guitar-ish and FX. All synth, no bundled samples, so it stays tiny.
+- **109 synthesized instruments** — huge Dark Industrial / Hellektro section (46 pre-shaped sounds) plus drums, bass, leads, pads, plucks, keys, guitar-ish and FX. All synth, no bundled samples, so it stays tiny.
 - **Shape Sound** — main sound per row (7 distortion kinds, pitch, tone, length, volume, pan and more), per-block tweaks with ★ markers, carry a whole sound or one setting and paint it onto other blocks, save your own sounds.
 - **Automation, mixer, mastering** — finger-drawn automation lanes, EQ + compressor per channel, buses, mastering presets (Club Loud / Streaming / Raw) with limiter, swing/humanize, chord stamp, arpeggiator, ghost notes, sections, time signatures, templates, guided tour, themes.
-- **Vocal rack + live adjustment** — 30 presets including researched hellektro/aggrotech screams and new mid + high distorted screams (Mid Riot Scream, Mid Cluster Shout, Factory Mid Growl, High Terror Scream, High Cluster Banshee, Glass Shriek, Siren Riot), pitch/formant, distortion kinds, EQ, gate, compressor, de-esser, cleanup, pitch correction, harmonizer, vocoder, flanger/phaser, telephone, megaphone, whisper/growl, stutter. **Pitch** (higher/lower voice) and **Tone** (darker/brighter) sliders sit right at the top of the vocal adjustments. Adjust AFTER recording while it loops — sliders change the sound live and smoothly. Non-destructive: original never changed, undo/reset, adjustments save with the song and export applies them.
+- **Vocal rack + live adjustment** — 36 presets including researched hellektro/aggrotech screams, mid + high distorted screams (Mid Riot Scream, Mid Cluster Shout, Factory Mid Growl, High Terror Scream, High Cluster Banshee, Glass Shriek, Siren Riot) and Cathedral Scream, Factory Robot, Terror Whisper, Megaphone Riot, Grave Choir, Club Terror Shout, pitch/formant, distortion kinds, EQ, gate, compressor, de-esser, cleanup, pitch correction, harmonizer, vocoder, flanger/phaser, telephone, megaphone, whisper/growl, stutter. **Pitch** (higher/lower voice) and **Tone** (darker/brighter) sliders sit right at the top of the vocal adjustments. Adjust AFTER recording while it loops — sliders change the sound live and smoothly. Non-destructive: original never changed, undo/reset, adjustments save with the song and export applies them.
 - **Save Vocals This Way + My Vocals** — bake the adjusted vocal as a new clip/file (original kept), save named settings, export adjusted vocal WAV. My Vocals library: name at save, rename later, date/length list, preview, load into song or load adjustments only, delete with confirm, export/share, import from other places.
 - **Editable genre loops** — Hellektro Club 140, EBM Stomp, Dark Electro, Futurepop, Goth Rock, Emo Twinkle, Breakdown 160 and more. They are note patterns, not recordings: change the sound, edit the notes.
 - **Load stuff from other places** — audio files (WAV/MP3/M4A/OGG/FLAC) as clips you can trim, loop, pitch, chop into steps or run through vocal presets; MIDI files from other music makers with tempo and instrument picking; one-shot samples for channels; project/stems ZIPs load back whole. Open-with / share-to works too.
@@ -126,14 +135,16 @@ Playable WAV/M4A, and editable MIDI / stems ZIP / project file for other music m
 
 ## Download — newest version only
 
-**[⬇ Download DarkToneDAW Lite v2.2.1 (APK, about 1.4 MB)](https://github.com/bunnyxoii/darktonedaw-lite/releases/download/v2.2.1/DarkToneDAW-Lite-2.2.1.apk)**
+**[⬇ Download DarkToneDAW Lite v2.3 (APK, about 1.4 MB)](https://github.com/bunnyxoii/darktonedaw-lite/releases/download/v2.3/DarkToneDAW-Lite-2.3.apk)**
+
+v2.3: **109 instruments** (46 Dark Industrial / Hellektro — 18 new sounds), **one-tap shaping macros**, **36 vocal presets** (6 new), plugin-style dark tools with rooms generated in code, and Cathedral Gold + Ultraviolet themes — still all synthesised in code, no sample packs, still tiny and free. Everything from v2.2.1 below stays exactly as it was.
 
 v2.2.1 fix: **Record Vocals Alone (NO music)** is now a big obvious button right next to **Record Over Music** on the Vocals, Pattern, Keys and Playlist tabs. Alone means no music playback at all — anything playing stops first — and it is silent by default, with optional alone count-in and metronome click toggles (both start Off). Also new: mid + high distorted scream presets (Mid Riot Scream, Mid Cluster Shout, Factory Mid Growl, High Terror Scream, High Cluster Banshee, Glass Shriek, Siren Riot) with **Pitch** and **Tone** sliders right at the top of the vocal adjustments, heard live while the vocal plays; and big **▶ Play Vocals (with grid music)** on the Pattern/grid screen — vocals and grid music start together and loop evenly, tap **■ Stop Vocals + Grid Music** to stop. And a new grid is now **32 steps (2 bars)** long so the music and vocals loop together evenly; **Grid length** on the Pattern tab still lets you pick 16 steps (1 bar), 32 steps (2 bars) or 64 steps (4 bars), and old songs keep their grid length exactly (a 16-step song stays 16 steps). Under the grid there are now **▶ Play Vocal Track 1 / 2 / 3** buttons — each vocal track plays and stops over the cycling grid music — and **● Record Whole Mix (bounce)**: grid music and all vocal tracks play together and everything you hear is recorded, then you name it and it is saved in My Vocals, ready to export. When a vocal recording is done a **name box with a Save button** pops up so you can name the take right away, and there is a big **✏ Rename** button in My Vocals and a big **✏ Rename Track** button in the track list. No new sounds in this fix.
 
 v2.2: **Record My Keys** — pick a row, tap Record, play the keys, tap Done and that row of the chart fills in as blocks (no need to press Play first; Add on top or Replace the row, optional count-in, Light timing help by default, Undo Last Take). **Separate music + vocal tracks** — Play Both / Just Music / Just Vocals, any number of named vocal tracks layered over the music (each with volume, pan, effects, Mute/Solo, Play/Stop, timing nudge and speed % with pitch kept), big **● Record Vocals Alone (NO music)** / **● Record Over Music** and **Make Music Over Vocal**, Sync, and Export Mix / Export Stems right where you work. Everything from v2.1 stays: Keys piano always shows, pop-up Close/Size first, dismissible status, per-sound volume everywhere, and the screen stays exactly where you are working.
 
 1. Tap the download link above.
-2. Open the downloaded `DarkToneDAW-Lite-2.2.1.apk` file and tap **Install** (Android may ask you to allow installing from your browser/files app — that is normal for APK downloads).
+2. Open the downloaded `DarkToneDAW-Lite-2.3.apk` file and tap **Install** (Android may ask you to allow installing from your browser/files app — that is normal for APK downloads).
 3. Open **DarkToneDAW Lite** and make something dark. 🦇
 
 Android 7.0 (API 24) or newer. It installs alongside other music apps, keeps your songs when you update, and asks only for microphone permission when you record vocals or beatbox. Older versions are removed on purpose — always download the newest one above. All versions: [Releases](https://github.com/bunnyxoii/darktonedaw-lite/releases).
@@ -150,7 +161,7 @@ Email **zoeflapjacks@gmail.com** (there is a report button in the app's Project 
 
 ## Donate
 
-DarkToneDAW Lite is free. If it helps you make music and you want to support it: Cash App **$Zoeflapjacks** (also at the very bottom of the app's Project tab). No pop-ups, no nagging.
+DarkToneDAW Lite is free. If it helps you make music and you want to support it: Cash App **$Zoeflapjacks** (also at the very bottom of the app's Project tab). No pop-ups, no nagging. You can find me Bunny Xoii on Facebook
 
 ## Licence
 

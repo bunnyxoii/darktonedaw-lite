@@ -817,7 +817,21 @@ class Voice(
             InstrumentId.DRONE -> Recipe.DRONE
             InstrumentId.DARK_PIANO, InstrumentId.HARPSICHORD,
             InstrumentId.CHURCH_ORGAN, InstrumentId.DRAWBAR_ORGAN,
-            InstrumentId.RHODES -> Recipe.KEYS
+            InstrumentId.RHODES, InstrumentId.FUNERAL_ORGAN,
+            InstrumentId.MOONLIT_PIANO -> Recipe.KEYS
+            InstrumentId.CATHEDRAL_SCREAM_LEAD, InstrumentId.CLUB_STAB,
+            InstrumentId.TWINKLE_LEAD -> Recipe.LEAD
+            InstrumentId.FACTORY_BASS, InstrumentId.SUB_PULSE -> Recipe.BASS
+            InstrumentId.STEAM_HISS, InstrumentId.STEAM_HAT,
+            InstrumentId.SHEET_METAL -> Recipe.NOISE
+            InstrumentId.COMB_CLANG -> Recipe.METAL
+            InstrumentId.RUST_DRONE -> Recipe.DRONE
+            InstrumentId.TERROR_CHOIR -> Recipe.CHOIR
+            InstrumentId.WIDOW_STRINGS -> Recipe.PAD
+            InstrumentId.CRYPT_BELL -> Recipe.BELL
+            InstrumentId.FACTORY_KICK -> Recipe.KICK
+            InstrumentId.FACTORY_SNARE -> Recipe.SNARE
+            InstrumentId.BREAKDOWN_CHUG -> Recipe.GUITAR
         }
 
         private fun tweakFor(inst: InstrumentId): Tweak = when (inst) {
@@ -902,6 +916,24 @@ class Voice(
             InstrumentId.HK_TOM -> Tweak(pitchMult = 0.7, driveAdd = 0.25f)
             InstrumentId.HK_CRASH -> Tweak(pitchMult = 0.7, decayMult = 9.0, noiseMix = 1.05f)
             InstrumentId.HK_RIDE -> Tweak(pitchMult = 0.55, decayMult = 6.0, noiseMix = 0.65f)
+            InstrumentId.CATHEDRAL_SCREAM_LEAD -> Tweak(driveAdd = 0.35f, detuneMult = 1.25, brightAdd = 0.1f, decayMult = 1.4)
+            InstrumentId.FACTORY_BASS -> Tweak(wave = Wave.SQUARE, subMix = 0.65f, driveAdd = 0.4f, noiseMix = 0.35f)
+            InstrumentId.STEAM_HISS -> Tweak(decayMult = 5.0, noiseMix = 1.3f, sweep = -1f, brightAdd = 0.25f)
+            InstrumentId.COMB_CLANG -> Tweak(pitchMult = 1.35, modDecay = 0.99994f, metalMix = 1.25f, decayMult = 1.5)
+            InstrumentId.RUST_DRONE -> Tweak(pitchMult = 0.42, detuneMult = 1.6, noiseMix = 0.75f, extraMix = 0.55f, driveAdd = 0.2f)
+            InstrumentId.TERROR_CHOIR -> Tweak(driveAdd = 0.3f, detuneMult = 2.0, decayMult = 1.6, noiseMix = 0.3f)
+            InstrumentId.CLUB_STAB -> Tweak(wave = Wave.SQUARE, decayMult = 0.32, driveAdd = 0.3f, brightAdd = 0.15f)
+            InstrumentId.SUB_PULSE -> Tweak(wave = Wave.SINE, subMix = 0.75f, brightAdd = -0.45f, decayMult = 0.7)
+            InstrumentId.FUNERAL_ORGAN -> Tweak(extraMix = 0.45f, subMix = 0.65f, noiseMix = 0.05f, brightAdd = -0.2f)
+            InstrumentId.WIDOW_STRINGS -> Tweak(detuneMult = 1.9, brightAdd = -0.18f, extraMix = 0.6f, attackMult = 1.8)
+            InstrumentId.CRYPT_BELL -> Tweak(pitchMult = 0.62, modDecay = 0.99996f, decayMult = 1.8)
+            InstrumentId.MOONLIT_PIANO -> Tweak(extraMix = 0.18f, subMix = 0.25f, noiseMix = 0.35f, brightAdd = 0.05f, decayMult = 1.5)
+            InstrumentId.FACTORY_KICK -> Tweak(pitchMult = 0.8, decayMult = 1.2, driveAdd = 0.5f, noiseMix = 0.65f)
+            InstrumentId.FACTORY_SNARE -> Tweak(pitchMult = 0.82, decayMult = 1.15, noiseMix = 1.2f, driveAdd = 0.4f, metalMix = 0.5f)
+            InstrumentId.SHEET_METAL -> Tweak(pitchMult = 1.1, decayMult = 2.2, noiseMix = 1.15f, metalMix = 1.0f)
+            InstrumentId.STEAM_HAT -> Tweak(pitchMult = 1.35, decayMult = 1.6, noiseMix = 0.85f, brightAdd = 0.2f)
+            InstrumentId.BREAKDOWN_CHUG -> Tweak(driveAdd = 0.5f, decayMult = 0.3, subMix = 0.75f, noiseMix = 0.8f, pitchMult = 0.75)
+            InstrumentId.TWINKLE_LEAD -> Tweak(wave = Wave.SINE, brightAdd = 0.3f, decayMult = 0.8, detuneMult = 0.4)
             else -> Tweak()
         }
 

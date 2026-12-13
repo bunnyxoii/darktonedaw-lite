@@ -34,7 +34,7 @@ object DarkColors {
     var KEY_WHITE: Int = 0xFFEDE6F7.toInt()
     var KEY_BLACK: Int = 0xFF12081F.toInt()
 
-    val THEMES: List<String> = listOf("Violet Dark", "Blood Red", "Toxic Teal", "Mono")
+    val THEMES: List<String> = listOf("Violet Dark", "Blood Red", "Toxic Teal", "Mono", "Cathedral Gold", "Ultraviolet")
 
     fun applyTheme(name: String) {
         themeName = if (name in THEMES) name else "Violet Dark"
@@ -74,6 +74,30 @@ object DarkColors {
                 TEXT = 0xFFFAFAFA.toInt(); MUTED = 0xFFBDBDBD.toInt()
                 PLAYHEAD = 0xFFFFD60A.toInt()
                 KEY_WHITE = 0xFFF5F5F5.toInt(); KEY_BLACK = 0xFF0A0A0A.toInt()
+            }
+            "Cathedral Gold" -> {
+                BG = 0xFF0A0602.toInt(); BG_TOP = 0xFF241605.toInt()
+                PANEL = 0xFF33200A.toInt(); PANEL_DARK = 0xFF170D03.toInt()
+                PANEL_GLASS = 0xFF45300F.toInt()
+                PURPLE = 0xFFB8860B.toInt(); PURPLE_BRIGHT = 0xFFFFD60A.toInt()
+                MAGENTA = 0xFFD4A017.toInt(); RED = 0xFFE01E37.toInt()
+                RED_DARK = 0xFF6E0E1E.toInt(); ACCENT = 0xFFF2C14E.toInt()
+                ACCENT_SOFT = 0xFF59400F.toInt()
+                TEXT = 0xFFFFF6E0.toInt(); MUTED = 0xFFE8D5A8.toInt()
+                PLAYHEAD = 0xFFFFD60A.toInt()
+                KEY_WHITE = 0xFFF7ECD2.toInt(); KEY_BLACK = 0xFF1F1405.toInt()
+            }
+            "Ultraviolet" -> {
+                BG = 0xFF02020F.toInt(); BG_TOP = 0xFF0B0B33.toInt()
+                PANEL = 0xFF141452.toInt(); PANEL_DARK = 0xFF06061F.toInt()
+                PANEL_GLASS = 0xFF1E1E6E.toInt()
+                PURPLE = 0xFF4F46E5.toInt(); PURPLE_BRIGHT = 0xFFA5B4FC.toInt()
+                MAGENTA = 0xFF7C3AED.toInt(); RED = 0xFFE01E37.toInt()
+                RED_DARK = 0xFF6E0E1E.toInt(); ACCENT = 0xFF818CF8.toInt()
+                ACCENT_SOFT = 0xFF2A2A7A.toInt()
+                TEXT = 0xFFEEF0FF.toInt(); MUTED = 0xFFB9BEE8.toInt()
+                PLAYHEAD = 0xFFFFD60A.toInt()
+                KEY_WHITE = 0xFFE6E8F7.toInt(); KEY_BLACK = 0xFF08081F.toInt()
             }
             else -> { // Violet Dark
                 BG = 0xFF050208.toInt(); BG_TOP = 0xFF150826.toInt()

@@ -143,6 +143,37 @@ object VocalChain {
             distortionAmount = 0.65f, distortionType = DistortionType.CRUNCH,
             telephone = 0.35f, megaphone = 0.30f,
             flanger = 0.3f, deEss = 0.75f, gateAmount = 0.3f)
+        // v2.3 voice tools presets.
+        VocalPreset.CATHEDRAL_SCREAM -> VocalParams(
+            cluster = 0.65f, grit = 0.25f, metal = 0.05f, space = 0.95f,
+            monster = 0.35f, words = 0.50f, formantShift = -1.0,
+            distortionAmount = 0.20f, distortionType = DistortionType.TUBE,
+            deEss = 0.5f)
+        VocalPreset.FACTORY_ROBOT -> VocalParams(
+            cluster = 0.35f, grit = 0.55f, metal = 0.90f, space = 0.30f,
+            monster = 0.45f, words = 0.35f, pitchShift = -3.0, formantShift = -2.0,
+            distortionAmount = 0.45f, distortionType = DistortionType.BITCRUSH,
+            vocoderAmount = 0.35f, gateAmount = 0.45f)
+        VocalPreset.TERROR_WHISPER -> VocalParams(
+            cluster = 0.60f, grit = 0.50f, metal = 0.15f, space = 0.80f,
+            monster = 0.65f, words = 0.35f, pitchShift = -2.0, formantShift = -3.0,
+            distortionAmount = 0.40f, distortionType = DistortionType.TUBE,
+            whisperEnhance = 0.65f, deEss = 0.55f, gateAmount = 0.3f)
+        VocalPreset.MEGAPHONE_RIOT -> VocalParams(
+            cluster = 0.30f, grit = 0.70f, metal = 0.35f, space = 0.20f,
+            monster = 0.30f, words = 0.70f,
+            distortionAmount = 0.55f, distortionType = DistortionType.HARSH_CLIP,
+            toneEq = 0.3f, gateAmount = 0.4f)
+        VocalPreset.GRAVE_CHOIR -> VocalParams(
+            cluster = 0.85f, grit = 0.10f, metal = 0.0f, space = 0.95f,
+            monster = 0.55f, words = 0.45f, pitchShift = -4.0, formantShift = -3.0,
+            harmonizer = 0.85f)
+        VocalPreset.CLUB_TERROR_SHOUT -> VocalParams(
+            cluster = 0.80f, grit = 0.75f, metal = 0.40f, space = 0.40f,
+            monster = 0.70f, words = 0.45f, pitchShift = -2.0, formantShift = -2.0,
+            distortionAmount = 0.60f, distortionType = DistortionType.CRUNCH,
+            vocoderAmount = 0.25f, deEss = 0.5f, gateAmount = 0.5f)
+
     }
 
     internal class Config(
@@ -220,6 +251,16 @@ object VocalChain {
             ringHz = 380.0, metalScale = 0.8f, crushBits = 10, crushHold = 2)
         VocalPreset.SIREN_RIOT -> Config(180.0, 10.0, -19.0, 1.4, 0.0, 12.0, 0.22f, 0.30f, 10500.0, 0.75, 0.32f, 0.84f, 0.22f,
             ringHz = 300.0, metalScale = 0.6f, crushBits = 8, crushHold = 2)
+        VocalPreset.CATHEDRAL_SCREAM -> Config(90.0, 6.0, -18.0, 0.9, 0.0, -12.0, 0.18f, 0.35f, 10000.0, 1.0, 0.40f, 0.98f, 0.40f)
+        VocalPreset.FACTORY_ROBOT -> Config(140.0, 9.0, -20.0, 0.6, -3.0, 0.0, 0f, 0.12f, 7000.0, 0.5, 0.22f, 0.65f, 0.30f,
+            ringHz = 150.0, metalScale = 0.9f, crushBits = 7, crushHold = 3)
+        VocalPreset.TERROR_WHISPER -> Config(105.0, 10.0, -24.0, 0.9, -2.0, -12.0, 0.25f, 0.25f, 8800.0, 1.0, 0.38f, 0.95f, 0.18f)
+        VocalPreset.MEGAPHONE_RIOT -> Config(380.0, 8.0, -18.0, 0.25, 0.0, 0.0, 0f, 0.08f, 3400.0, 0.12, 0.15f, 0.45f, 0.35f,
+            crushBits = 10, crushHold = 2)
+        VocalPreset.GRAVE_CHOIR -> Config(80.0, 5.0, -17.0, 0.8, -4.0, -12.0, 0.35f, 0.40f, 9200.0, 1.0, 0.42f, 0.98f, 0.45f,
+            harmony = true)
+        VocalPreset.CLUB_TERROR_SHOUT -> Config(115.0, 9.0, -21.0, 1.5, -2.0, -12.0, 0.28f, 0.22f, 9400.0, 0.75, 0.30f, 0.70f, 0.28f,
+            ringHz = 95.0, metalScale = 0.55f, crushBits = 8, crushHold = 2)
     }
 
     fun process(input: FloatArray, sampleRate: Int, preset: VocalPreset): FloatArray =
