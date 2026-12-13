@@ -18,8 +18,6 @@
 
 Made specifically for.... Goth, industrial, hellektro, aggrotech, EBM, dark electro, emo, metal, hyperpop — block step sequencer, piano roll, wide pop-up keys, make a beat and it fills in the blocks, pitch-cluster monster vocal presets, editable loops, load your own sounds and MIDI, export your songs. Vocal tools.
 
-Don't let the tiny size fool you, it is feature-packed, you will love it. I was so sick of ads and online bullshit I made one.
-
 #hellektro #aggrotech #industrialmusic #goth #ebm #darkelectro #emo #metal #musicmaker #beatmaker #freeapp #android #daw #free #music #musicmaking #musicmaker #hyperpop #emo #scene #synth #darkwave #synthwave #cybergoth #industrial #gothic #alternativemusic #electronicmusic #musicproducer #musicproduction #stepsequencer #pianoroll #vocaleffects #beatbox #offline #opensource #freedaw #androidapp
 
 Designed for very low-performance phones: it's only about 1.4 MB, works offline, no account, no subscription, no ads. Free for everybody.
