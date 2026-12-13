@@ -100,6 +100,9 @@ import com.bunny.darktonedawlite.engine.VocalPreset
 import com.bunny.darktonedawlite.engine.VocalRecordMode
 import com.bunny.darktonedawlite.engine.VocalNaming
 import com.bunny.darktonedawlite.engine.VocalRecordModes
+import com.bunny.darktonedawlite.engine.AtomicSave
+import com.bunny.darktonedawlite.engine.PatternGuard
+import com.bunny.darktonedawlite.engine.VocalStop
 import com.bunny.darktonedawlite.engine.WavIO
 import com.bunny.darktonedawlite.engine.ZipImport
 import com.bunny.darktonedawlite.engine.ZipImportResult
@@ -318,7 +321,7 @@ class ExportFileProvider : ContentProvider() {
 class MainActivity : Activity() {
 
     companion object {
-        private const val VERSION = "2.3"
+        private const val VERSION = "2.3.1"
         private const val REQUEST_RECORD_AUDIO = 41
         private const val REQUEST_IMPORT_FILE = 42
         private const val SONG_BARS = 32
@@ -445,8 +448,21 @@ class MainActivity : Activity() {
     private var vocalAloneCountIn = VocalRecordModes.ALONE_COUNT_IN_DEFAULT
     private var vocalAloneMetronome = VocalRecordModes.ALONE_METRONOME_DEFAULT
     private var vocalAloneMetronomeToken = 0
-    /** Which track's Play button is auditioning ("music", "vocal:<id>"). */
+    /**
+     * What is playing right now, for plain button labels:
+     * "both", "justMusic", "justVocals", "vocal:<trackId>",
+     * "gridAll", "gridTrack:<trackId>", "preview:<file>", "bounce".
+     * Session-only; never saved, never changes the song.
+     */
     private var auditionKey: String? = null
+    /** File the vocal preview loop is playing, if any. */
+    @Volatile private var previewFileName: String? = null
+    /**
+     * Every Play/Stop vocal button on screen (key -> button), so
+     * labels always say what tapping does, wherever she is.
+     * Cleared on tab rebuild; dialog buttons prune when detached.
+     */
+    private val vocalButtons = mutableListOf<Pair<String, Button>>()
 
     // Recording (mic)
     @Volatile private var recording = false
@@ -559,6 +575,8 @@ class MainActivity : Activity() {
         // Rotation mid-song: activity is NOT recreated (manifest
         // configChanges), so project, tab, playhead, playback and any
         // vocal recording carry on. Just relayout for the new shape.
+        // Autosave first so the exact pattern/page/row is on disk.
+        if (::project.isInitialized) flushAutosave()
         if (::contentFrame.isInitialized) {
             refreshContent()
         }
@@ -585,20 +603,19 @@ class MainActivity : Activity() {
         handler.removeCallbacks(pollRunnable)
         if (recording) stopRecording(save = true)
         stopPreview()
+        auditionKey = null
         keyboardView?.releaseAll()
         panelKeyboard?.releaseAll()
         player.stopTransport()
         player.stopThread()
-        autosave()
-        savePreferences()
+        flushAutosave()
         updateTransport()
     }
 
     override fun onStop() {
         super.onStop()
         // Leaving the app: save everything exactly as it is.
-        autosave()
-        savePreferences()
+        flushAutosave()
     }
 
     /** Hardware keyboard shortcuts (desktop feel). */
@@ -1130,6 +1147,7 @@ class MainActivity : Activity() {
                 val value = text.toIntOrNull()
                 if (value != null) {
                     project.bpm = value.coerceIn(40, 240).toDouble()
+                    scheduleAutosave()
                     updateTransport()
                     setStatus("Tempo is now ${project.bpm.roundToInt()} BPM.")
                 }
@@ -1260,6 +1278,11 @@ class MainActivity : Activity() {
     }
 
     private fun showTab(tab: Tab) {
+        // Bunny's law: navigation never changes the pattern, and
+        // unsaved work is never lost — flush the autosave (and the
+        // exact pattern/page/row choices) before leaving a screen.
+        if (::project.isInitialized) flushAutosave()
+        vocalButtons.clear()
         // Keep the user's place: remember every scroll position before
         // the rebuild, the new views restore theirs (see preserveScroll).
         captureScrollPositions()
@@ -1304,7 +1327,7 @@ class MainActivity : Activity() {
         )
         updateTransport()
         if (keyboardPanelOpen) refreshKeyboardPanel()
-        scheduleAutosave()
+        flushAutosave()
     }
 
     private fun refreshContent() {
@@ -1372,6 +1395,177 @@ class MainActivity : Activity() {
             setButtonActive(button, mixRecording, danger = true)
         }
         refreshSimpleRecordButtons()
+        refreshVocalButtons()
+    }
+
+    // =====================================================================
+    // Stop Vocals (v2.3.1): one obvious way to stop vocals, everywhere
+    // =====================================================================
+
+    /** Are vocals sounding right now (preview loop or transport)? */
+    private fun vocalsPlayingNow(): Boolean =
+        previewPlaying || (player.playing && vocalsAudibleNow())
+
+    /** Would vocals sound in the current transport playback? */
+    private fun vocalsAudibleNow(): Boolean =
+        player.vocalsOverride ?: TrackMix.audible(project).vocals
+
+    /** Would music sound in the current transport playback? */
+    private fun musicAudibleNow(): Boolean =
+        player.musicOverride ?: TrackMix.audible(project).music
+
+    /**
+     * Register a vocal Play/Stop button under [key] so its label
+     * always tells the truth. Keys: "stopVocals", "both",
+     * "justMusic", "justVocals", "vocal:<trackId>", "gridAll",
+     * "gridTrack:<trackId>", "preview", "preview:<file>".
+     */
+    private fun registerVocalButton(key: String, button: Button): Button {
+        vocalButtons.removeAll { it.first == key && it.second === button }
+        vocalButtons.add(key to button)
+        refreshVocalButtons()
+        return button
+    }
+
+    /** The big obvious Stop Vocals button, same everywhere. */
+    private fun stopVocalsButton(textSizeSp: Float = 19f): Button {
+        val button = btn("■ Stop Vocals", textSizeSp) {
+            stopAllVocalPlayback()
+        }
+        button.setTypeface(button.typeface, Typeface.BOLD)
+        button.minHeight = dp(64)
+        button.minimumHeight = dp(64)
+        return registerVocalButton("stopVocals", button)
+    }
+
+    /** Plain labels: every vocal button says what tapping it does. */
+    private fun refreshVocalButtons() {
+        if (!::project.isInitialized || !::player.isInitialized) return
+        // Prune buttons from closed pop-ups.
+        vocalButtons.removeAll { (_, button) ->
+            !button.isAttachedToWindow && button.parent == null &&
+                vocalButtons.size > 40
+        }
+        val vocalsOn = vocalsPlayingNow()
+        for ((key, button) in vocalButtons) {
+            when {
+                key == "stopVocals" -> {
+                    button.text = when {
+                        mixRecording -> "■ Stop Vocals (finishes Whole Mix)"
+                        vocalsOn -> "■ Stop Vocals"
+                        else -> "■ Stop Vocals (nothing playing)"
+                    }
+                    setButtonActive(button, vocalsOn || mixRecording, danger = true)
+                }
+                key == "both" -> {
+                    val on = player.playing && auditionKey == "both"
+                    button.text = if (on) "■ Stop Both" else "▶ Play Both"
+                    setButtonActive(button, on, danger = true)
+                }
+                key == "justMusic" -> {
+                    val on = player.playing && auditionKey == "justMusic"
+                    button.text = if (on) "■ Stop Music" else "▶ Just Music"
+                    setButtonActive(button, on, danger = true)
+                }
+                key == "justVocals" -> {
+                    val on = player.playing && auditionKey == "justVocals"
+                    button.text = if (on) "■ Stop Vocals" else "▶ Just Vocals"
+                    setButtonActive(button, on, danger = true)
+                }
+                key.startsWith("vocal:") -> {
+                    val trackId = key.removePrefix("vocal:").toIntOrNull()
+                    val on = player.playing && auditionKey == key
+                    val track = project.vocalTracks.firstOrNull { it.id == trackId }
+                    button.text = if (on) {
+                        "■ Stop"
+                    } else {
+                        "▶ Play"
+                    }
+                    button.contentDescription =
+                        if (on) "Stop vocal track ${track?.name ?: ""}"
+                        else "Play vocal track ${track?.name ?: ""}"
+                    setButtonActive(button, on, danger = true)
+                }
+                key == "preview" -> {
+                    button.text = if (previewPlaying) {
+                        "■ Stop Vocals"
+                    } else {
+                        "▶ Play Vocal With Effect"
+                    }
+                    setButtonActive(button, previewPlaying, danger = true)
+                }
+                key.startsWith("preview:") -> {
+                    val file = key.removePrefix("preview:")
+                    val on = previewPlaying && previewFileName == file
+                    button.text = if (on) "■ Stop" else "▶ Preview"
+                    setButtonActive(button, on, danger = true)
+                }
+                key.startsWith("clip:") -> {
+                    val file = key.removePrefix("clip:")
+                    val on = previewPlaying && previewFileName == file
+                    button.text = if (on) "■ Stop" else "▶ Play"
+                    setButtonActive(button, on, danger = true)
+                }
+            }
+        }
+    }
+
+    /**
+     * Stop ALL vocal playback right now — preview loop, Play Both,
+     * Just Vocals, a vocal track, Play Vocals on the grid, My
+     * Vocals preview. Music that is playing with the vocals keeps
+     * playing untouched; only-vocals playback stops. The pattern,
+     * the song, mute/solo and Pattern/Song mode never change.
+     */
+    private fun stopAllVocalPlayback() {
+        val guard = PatternGuard.snapshot(project)
+        val action = VocalStop.decide(
+            previewPlaying = previewPlaying,
+            transportPlaying = player.playing,
+            musicAudible = musicAudibleNow(),
+            vocalsAudible = vocalsAudibleNow(),
+            mixRecording = mixRecording
+        )
+        when (action) {
+            VocalStop.Action.FINISH_BOUNCE -> {
+                stopPreview()
+                finishMixRecording()
+                setStatus(
+                    "Vocals stopped. The whole-mix recording is finished " +
+                        "and ready to name and save."
+                )
+            }
+            VocalStop.Action.SUPPRESS_VOCALS_KEEP_MUSIC -> {
+                stopPreview()
+                player.stopVocalsKeepMusic()
+                auditionKey = "justMusic"
+                setStatus(
+                    "Vocals stopped. The music keeps playing. " +
+                        "Your pattern and song did not change."
+                )
+            }
+            VocalStop.Action.STOP_TRANSPORT -> {
+                stopPreview()
+                player.stopTransport()
+                auditionKey = null
+                recordingNotes.clear()
+                setStatus(
+                    "Vocals stopped. Your pattern and song did not change."
+                )
+            }
+            VocalStop.Action.STOP_PREVIEW -> {
+                stopPreview()
+                setStatus("Vocal playback stopped.")
+            }
+            VocalStop.Action.NOTHING -> {
+                setStatus("No vocals are playing right now.")
+            }
+        }
+        if (PatternGuard.restoreMusicIfChanged(project, guard)) {
+            player.updateProject(project, vocalAudio, clipAudio, sampleAudio)
+            player.syncLivePattern(pattern)
+        }
+        updateTransport()
     }
 
     /**
@@ -1384,7 +1578,11 @@ class MainActivity : Activity() {
         if (player.playing && player.patternVocalsPlaying &&
             player.patternVocalTrackIdPlaying == track?.id
         ) {
+            // Tap again = stop vocals + grid music (this button is
+            // labelled that way). The big ■ Stop Vocals button
+            // stops just the vocals and lets the grid keep playing.
             player.stopTransport()
+            auditionKey = null
             updateTransport()
             setStatus(
                 if (track == null) "Stopped vocals + grid music."
@@ -1400,22 +1598,18 @@ class MainActivity : Activity() {
             return
         }
         stopPreview()
-        auditionKey = null
-        // Both sides on, so nothing is silently muted.
-        project.musicMute = false
-        project.vocalMute = false
-        project.musicSolo = false
-        project.vocalSolo = false
+        // Session-only overrides make both sides sound for this
+        // play. Saved mute/solo, the track's own mute, Pattern/Song
+        // mode and the pattern itself are never changed by playing.
         if (track != null) {
-            // That track's button must always make sound: unmute it
-            // and choose it so the sliders shape what is playing.
-            track.mute = false
+            // Choose it so the sliders shape what is playing. Its
+            // saved mute stays as she left it; the audition
+            // override is what makes this play sound.
             selectVocalTrack(track, announce = false)
         }
-        modeSong = false
+        auditionKey = if (track == null) "gridAll" else "gridTrack:${track.id}"
         player.playPatternVocals(currentPatternIndex, track?.id)
         updateTransport()
-        scheduleAutosave()
         val takes = if (track == null) {
             project.vocalClips.size
         } else {
@@ -1441,7 +1635,8 @@ class MainActivity : Activity() {
                 "Playing vocals + grid music together from the start. " +
                     "Grid is ${GridLength.label(pattern.lengthSteps)} and " +
                     "repeats under the vocals; both start again together. " +
-                    "Tap ■ Stop Vocals + Grid Music to stop."
+                    "Tap ■ Stop Vocals to stop just the vocals (grid keeps " +
+                    "playing), or ■ Stop Vocals + Grid Music to stop both."
             }
         )
     }
@@ -1459,8 +1654,10 @@ class MainActivity : Activity() {
         views.add(hint(
             "Each button plays just that vocal track over the grid " +
                 "music. The vocal plays as the grid cycles, and both " +
-                "start again together. Tap the same button to stop."
+                "start again together. Tap the same button to stop, " +
+                "or ■ Stop Vocals to stop just the vocals."
         ))
+        views.add(weightedButtonRow(72, stopVocalsButton() to 1f))
         val buttons = mutableListOf<Pair<Int, Button>>()
         for ((index, track) in TrackMix.ensureTracks(project).withIndex()) {
             val takes = TrackMix.takesOn(project, track.id).size
@@ -1541,17 +1738,12 @@ class MainActivity : Activity() {
             return
         }
         stopPreview()
-        auditionKey = null
-        project.musicMute = false
-        project.vocalMute = false
-        project.musicSolo = false
-        project.vocalSolo = false
-        modeSong = false
+        auditionKey = "bounce"
+        // Overrides only: saved mute/solo and mode never change.
         player.playPatternVocals(currentPatternIndex, null)
         player.startMixCapture()
         mixRecording = true
         updateTransport()
-        scheduleAutosave()
         setStatus(
             "Recording the whole mix — grid music and all vocal tracks " +
                 "playing together. Tap ■ Stop — Save Whole Mix when done."
@@ -1562,6 +1754,7 @@ class MainActivity : Activity() {
     private fun finishMixRecording() {
         if (!mixRecording) return
         mixRecording = false
+        auditionKey = null
         val stereo = player.stopMixCapture()
         player.stopTransport()
         updateTransport()
@@ -1631,8 +1824,12 @@ class MainActivity : Activity() {
     }
 
     private fun togglePlay() {
-        if (player.playing) {
+        if (player.playing || previewPlaying) {
+            // Stop means stop: transport AND any looping vocal
+            // preview (that loop used to keep going with no
+            // obvious way to stop it).
             player.stopTransport()
+            stopPreview()
             recordingNotes.clear()
             if (auditionKey != null) {
                 auditionKey = null
@@ -1657,6 +1854,7 @@ class MainActivity : Activity() {
             }, 4 * beatMs)
         } else {
             if (recordArm) beginOverdubPass("Play pressed")
+            auditionKey = null
             player.play(modeSong, currentPatternIndex)
             setStatus(
                 if (modeSong) "Playing the whole song."
@@ -1675,7 +1873,9 @@ class MainActivity : Activity() {
             )
         ) { index ->
             modeSong = index == 1
+            auditionKey = null
             player.setMode(modeSong, currentPatternIndex)
+            savePreferences()
             updateTransport()
             setStatus(if (modeSong) "Play will play the whole song." else "Play will repeat the current pattern.")
         }
@@ -1743,6 +1943,7 @@ class MainActivity : Activity() {
         stepPage = 0
         pianoPage = 0
         player.setPattern(currentPatternIndex)
+        savePreferences()
         updateTransport()
         setStatus("Pattern \"${pattern.name}\" chosen.")
     }
@@ -3363,7 +3564,7 @@ class MainActivity : Activity() {
             loadMediaCache()
             player.updateProject(project, vocalAudio, clipAudio, sampleAudio)
             player.syncLivePattern(pattern)
-            autosaveFile().writeText(undoStack.last())
+            AtomicSave.write(autosaveFile(), undoStack.last())
             refreshContent()
             setStatus("Undone. Redo is in the Edit menu.")
         } catch (e: Exception) {
@@ -3388,7 +3589,7 @@ class MainActivity : Activity() {
             loadMediaCache()
             player.updateProject(project, vocalAudio, clipAudio, sampleAudio)
             player.syncLivePattern(pattern)
-            autosaveFile().writeText(snapshot)
+            AtomicSave.write(autosaveFile(), snapshot)
             refreshContent()
             setStatus("Redone.")
         } catch (e: Exception) {
@@ -4177,10 +4378,11 @@ class MainActivity : Activity() {
         rowCount = rowCount.coerceIn(1, MAX_CHANNELS)
         val template = target.patterns.firstOrNull { it.channels.size == rowCount }
         for (eachPattern in target.patterns) {
-            // Old songs keep their grid length exactly (16 stays
-            // 16); only an odd non-choice length rounds up to the
-            // next even choice so the loop stays musical.
-            eachPattern.lengthSteps = GridLength.normalize(eachPattern.lengthSteps)
+            // Bunny's law: a saved grid length is preserved EXACTLY
+            // on load/restore (16 stays 16, 32 stays 32, even an
+            // odd imported length stays). Grid length only ever
+            // changes when she picks a new one by hand. Playback
+            // loops evenly either way (see GridLength).
             while (eachPattern.channels.size > rowCount) {
                 eachPattern.channels.removeAt(eachPattern.channels.size - 1)
             }
@@ -4198,12 +4400,16 @@ class MainActivity : Activity() {
         selectedChannelIndex = selectedChannelIndex.coerceIn(0, rowCount - 1)
     }
 
-    /** Pad a pattern (e.g. a loaded loop) to the song's channel-row count. */
+    /**
+     * Pad a pattern (e.g. a loaded loop) to the song's channel-row
+     * count. Never removes a row and never changes its length:
+     * notes are never silently thrown away. If the loop has more
+     * rows than the song, the other patterns gain empty rows so a
+     * row still means the same sound everywhere.
+     */
     private fun padPatternToSongRows(target: Pattern) {
-        val rowCount = pattern.channels.size.coerceIn(1, MAX_CHANNELS)
-        while (target.channels.size > rowCount) {
-            target.channels.removeAt(target.channels.size - 1)
-        }
+        val rowCount = maxOf(pattern.channels.size, target.channels.size)
+            .coerceIn(1, MAX_CHANNELS)
         while (target.channels.size < rowCount) {
             val idx = target.channels.size
             val copy = pattern.channels.getOrNull(idx)?.copy()
@@ -4211,21 +4417,30 @@ class MainActivity : Activity() {
             copy.notes.clear()
             target.channels.add(copy)
         }
-        target.lengthSteps = GridLength.normalize(target.lengthSteps)
+        for (eachPattern in project.patterns) {
+            while (eachPattern.channels.size < rowCount) {
+                val idx = eachPattern.channels.size
+                val copy = target.channels.getOrNull(idx)?.copy()
+                    ?: Channel.defaultFor(
+                        InstrumentId.CORE[idx % InstrumentId.CORE.size]
+                    )
+                copy.notes.clear()
+                eachPattern.channels.add(copy)
+            }
+        }
     }
 
     private fun autosaveFile(): File = File(filesDir, "autosave.json")
 
     private fun loadInitialProject(): Project {
+        // Her autosaved song first, its backup second. A broken or
+        // half-written autosave must never silently become a
+        // different (demo) song — that is work lost.
         val file = autosaveFile()
-        if (file.exists()) {
-            try {
-                val loaded = EngineBridge.loadProject(file.readText())
-                return loaded
-            } catch (e: Exception) {
-                // Broken autosave: fall through to the demo song.
-            }
-        }
+        val loaded = AtomicSave.readFirstGood(
+            listOf(file, AtomicSave.backupOf(file))
+        ) { text -> EngineBridge.loadProject(text) }
+        if (loaded != null) return loaded
         return try {
             DemoProject.create()
         } catch (e: Exception) {
@@ -4235,10 +4450,10 @@ class MainActivity : Activity() {
 
     private fun autosave() {
         try {
+            val snapshot = EngineBridge.saveProject(project)
             if (!restoringUndo) {
                 val now = System.currentTimeMillis()
                 if (now - lastUndoSnapshotAt > 2500) {
-                    val snapshot = EngineBridge.saveProject(project)
                     if (undoStack.lastOrNull() != snapshot) {
                         undoStack.add(snapshot)
                         if (undoStack.size > 30) undoStack.removeAt(0)
@@ -4247,12 +4462,26 @@ class MainActivity : Activity() {
                     lastUndoSnapshotAt = now
                 }
             }
-            autosaveFile().writeText(EngineBridge.saveProject(project))
+            // Atomic: temp file + previous-good backup + swap, so a
+            // kill mid-write can never corrupt her song.
+            AtomicSave.write(autosaveFile(), snapshot)
             if (::savedText.isInitialized) savedText.text = "Saved ✓"
         } catch (e: Exception) {
             // Autosave must never crash the app on the way out.
             if (::savedText.isInitialized) savedText.text = "Not saved"
         }
+    }
+
+    /**
+     * Save right now, no waiting: project + exact pattern, page,
+     * row and mode choices. Called on every navigation, so
+     * returning (or restarting) always restores exactly where
+     * she was, with every manual edit kept.
+     */
+    private fun flushAutosave() {
+        handler.removeCallbacks(autosaveRunnable)
+        autosave()
+        savePreferences()
     }
 
     /**
@@ -4264,12 +4493,16 @@ class MainActivity : Activity() {
     private fun scheduleAutosave() {
         if (::savedText.isInitialized) savedText.text = "Saving..."
         handler.removeCallbacks(autosaveRunnable)
-        handler.postDelayed(autosaveRunnable, 800)
+        // Short debounce (sliders fire many times a second); every
+        // navigation, pause and stop flushes immediately anyway.
+        handler.postDelayed(autosaveRunnable, 300)
     }
 
     private fun replaceProject(newProject: Project, message: String) {
         simpleSession = null
         lastTake = null
+        stopPreview()
+        auditionKey = null
         if (player.playing) player.stopTransport()
         project = newProject
         currentPatternIndex = 0
@@ -4578,6 +4811,7 @@ class MainActivity : Activity() {
             )
             project.patterns.add(newPattern)
             selectPattern(project.patterns.size - 1)
+            scheduleAutosave()
             refreshContent()
             setStatus(
                 "New empty pattern added — grid is " +
@@ -4588,6 +4822,7 @@ class MainActivity : Activity() {
         val renameButton = btn("Rename", 17f) {
             showTextInput("Pattern name", currentPattern.name, false) { name ->
                 currentPattern.name = name
+                scheduleAutosave()
                 updateTransport()
                 refreshContent()
             }
@@ -4608,6 +4843,7 @@ class MainActivity : Activity() {
                         if (block.patternIndex > deletedIndex) block.patternIndex--
                     }
                     selectPattern(0)
+                    scheduleAutosave()
                     refreshContent()
                     setStatus("Pattern deleted.")
                 }
@@ -4653,6 +4889,7 @@ class MainActivity : Activity() {
         val pageDownButton = btn("◀ Steps", 17f) {
             if (stepPage > 0) {
                 stepPage--
+                savePreferences()
                 refreshContent()
             }
         }
@@ -4667,6 +4904,7 @@ class MainActivity : Activity() {
         val pageUpButton = btn("Steps ▶", 17f) {
             if (stepPage < pageCount - 1) {
                 stepPage++
+                savePreferences()
                 refreshContent()
             }
         }
@@ -4677,6 +4915,7 @@ class MainActivity : Activity() {
                 "Yes, clear it"
             ) {
                 for (eachChannel in currentPattern.channels) eachChannel.notes.clear()
+                scheduleAutosave()
                 refreshContent()
                 setStatus("Pattern cleared. Tap squares to build it back up.")
             }
@@ -4929,6 +5168,7 @@ class MainActivity : Activity() {
                     )
                 } to 1f
             ),
+            weightedButtonRow(72, stopVocalsButton() to 1f),
             weightedButtonRow(
                 60,
                 btn("● Record Over Music", 17f) {
@@ -5213,8 +5453,11 @@ class MainActivity : Activity() {
             showTab(Tab.PATTERN)
             setStatus("\"${loop.name}\" loaded as a new pattern. Edit it however you like.")
         }
+        scheduleAutosave()
         if (playAfter) {
             modeSong = false
+            auditionKey = null
+            savePreferences()
             player.play(false, currentPatternIndex)
             updateTransport()
         }
@@ -5372,6 +5615,9 @@ class MainActivity : Activity() {
                     showRecordVocalOverMusic()
                 } to 1.2f
             )
+        )
+        restColumn.addView(
+            weightedRow(64, stopVocalsButton(17f) to 1f)
         )
         restColumn.addView(
             weightedRow(
@@ -6091,12 +6337,16 @@ class MainActivity : Activity() {
     private fun buildSongTab(): View {
         val playSongButton = btn("Play Song", 18f) {
             modeSong = true
+            auditionKey = null
+            savePreferences()
             player.play(true, currentPatternIndex)
             updateTransport()
             setStatus("Playing the whole song from bar 1.")
         }
         val playPatternButton = btn("Play Pattern", 18f) {
             modeSong = false
+            auditionKey = null
+            savePreferences()
             player.play(false, currentPatternIndex)
             updateTransport()
             setStatus("Playing pattern \"${pattern.name}\" over and over.")
@@ -6108,6 +6358,7 @@ class MainActivity : Activity() {
                 "Yes, clear it"
             ) {
                 project.blocks.clear()
+                scheduleAutosave()
                 refreshContent()
                 setStatus("Song cleared. Tap squares to place patterns again.")
             }
@@ -6116,6 +6367,7 @@ class MainActivity : Activity() {
             project.patterns.add(
                 ProjectFactory.emptyPattern("Pattern ${project.patterns.size + 1}")
             )
+            scheduleAutosave()
             refreshContent()
             setStatus(
                 "New pattern added — grid is " +
@@ -6512,27 +6764,54 @@ class MainActivity : Activity() {
         }
     }
 
-    /** Play both sides, just the music, or just the vocals. */
+    /**
+     * Play both sides, just the music, or just the vocals.
+     * Session-only overrides: saved mute/solo, Pattern/Song mode
+     * and the pattern/song themselves never change, and nothing
+     * here is autosaved. Tapping the same button again stops it.
+     */
     private fun playMusicVocals(music: Boolean, vocals: Boolean, fromBar: Int) {
-        auditionKey = null
-        project.musicMute = !music
-        project.vocalMute = !vocals
-        project.musicSolo = false
-        project.vocalSolo = false
-        modeSong = true
-        player.playFromBar(fromBar, project.stepsPerBar)
+        val key = when {
+            music && vocals -> "both"
+            music -> "justMusic"
+            else -> "justVocals"
+        }
+        if (player.playing && auditionKey == key) {
+            if (vocals) {
+                stopAllVocalPlayback()
+            } else {
+                player.stopTransport()
+                auditionKey = null
+                updateTransport()
+                setStatus("Stopped.")
+            }
+            return
+        }
+        val guard = PatternGuard.snapshot(project)
+        stopPreview()
+        auditionKey = key
+        player.playFromBar(
+            fromBar, project.stepsPerBar,
+            musicOverride = music, vocalsOverride = vocals
+        )
+        if (PatternGuard.restoreMusicIfChanged(project, guard)) {
+            player.updateProject(project, vocalAudio, clipAudio, sampleAudio)
+            player.syncLivePattern(pattern)
+        }
         updateTransport()
-        scheduleAutosave()
         setStatus(
             when {
                 music && vocals ->
-                    "Playing music + vocals together from bar ${fromBar + 1}."
+                    "Playing music + vocals together from bar ${fromBar + 1}. " +
+                        "Tap ■ Stop Vocals to stop just the vocals."
                 music ->
                     "Playing just the music from bar ${fromBar + 1}. " +
-                        "Vocals are muted, not deleted."
+                        "Vocals are silent for this play only — nothing " +
+                        "muted or deleted in your song."
                 else ->
                     "Playing just the vocals from bar ${fromBar + 1}. " +
-                        "Music is muted, not deleted."
+                        "Music is silent for this play only — your " +
+                        "pattern did not change. Tap ■ Stop Vocals to stop."
             }
         )
     }
@@ -6601,12 +6880,28 @@ class MainActivity : Activity() {
         )
         views.add(
             weightedButtonRow(
-                60,
-                btn("▶ Play Both", 17f) { playMusicVocals(true, true, fromBar) } to 1f,
-                btn("▶ Just Music", 17f) { playMusicVocals(true, false, fromBar) } to 1f,
-                btn("▶ Just Vocals", 17f) { playMusicVocals(false, true, fromBar) } to 1f
+                64,
+                registerVocalButton(
+                    "both",
+                    btn("▶ Play Both", 17f) {
+                        playMusicVocals(true, true, fromBar)
+                    }
+                ) to 1f,
+                registerVocalButton(
+                    "justMusic",
+                    btn("▶ Just Music", 17f) {
+                        playMusicVocals(true, false, fromBar)
+                    }
+                ) to 1f,
+                registerVocalButton(
+                    "justVocals",
+                    btn("▶ Just Vocals", 17f) {
+                        playMusicVocals(false, true, fromBar)
+                    }
+                ) to 1f
             )
         )
+        views.add(weightedButtonRow(72, stopVocalsButton() to 1f))
         return views
     }
 
@@ -6713,13 +7008,10 @@ class MainActivity : Activity() {
         val track = selectedVocalTrack()
         pendingVocalTrackId = track.id
         autoAddVocalTake = true
-        if (overMusic) {
-            // She must hear the music and the other vocal tracks.
-            project.musicMute = false
-            project.vocalMute = false
-            project.musicSolo = false
-            project.vocalSolo = false
-        }
+        // Recording vocals never changes the pattern, the song,
+        // mute/solo or Pattern/Song mode. Hearing the music and
+        // the other vocal tracks while recording is a session-only
+        // playback override (see beginVocalTakeRecording).
         requestMicThen({
             beginVocalTakeRecording(overMusic, punchIn, track)
         }, "your voice")
@@ -6737,12 +7029,26 @@ class MainActivity : Activity() {
             overMusicCountIn = overdubCountIn
         )
         fun go(startBar: Int, playMusic: Boolean) {
+            val guard = PatternGuard.snapshot(project)
             pendingVocalStartBar = startBar
             vocalStartBar = startBar
             if (playMusic) {
-                modeSong = true
-                player.playFromBar(startBar, stepsPerBar)
+                auditionKey = "both"
+                player.playFromBar(
+                    startBar, stepsPerBar,
+                    musicOverride = true, vocalsOverride = true
+                )
                 updateTransport()
+            } else if (overMusic && player.playing) {
+                // Punch in: hear music + other vocals for this
+                // take, saved mute/solo untouched.
+                auditionKey = "both"
+                player.setAuditionOverrides(music = true, vocals = true)
+                updateTransport()
+            }
+            if (PatternGuard.restoreMusicIfChanged(project, guard)) {
+                player.updateProject(project, vocalAudio, clipAudio, sampleAudio)
+                player.syncLivePattern(pattern)
             }
             startRecording()
             if (plan.metronomeClicks) startVocalAloneMetronome(beatMs)
@@ -6902,22 +7208,12 @@ class MainActivity : Activity() {
         views.add(
             weightedButtonRow(
                 56,
-                btn(
-                    if (player.playing && auditionKey == "music") {
-                        "■ Stop Music"
-                    } else {
-                        "▶ Play Music"
-                    }, 17f
-                ) {
-                    if (player.playing && auditionKey == "music") {
-                        player.stopTransport(); auditionKey = null
-                        updateTransport(); refreshContent()
-                    } else {
+                registerVocalButton(
+                    "justMusic",
+                    btn("▶ Just Music", 17f) {
                         playMusicVocals(true, false, vocalStartBar)
-                        auditionKey = "music"
-                        refreshContent()
                     }
-                } to 1f,
+                ) to 1f,
                 btn("Sync / Align All To Bar", 17f) {
                     val count = TrackMix.alignAll(project)
                     scheduleAutosave()
@@ -6974,33 +7270,40 @@ class MainActivity : Activity() {
             selectButton.gravity = Gravity.CENTER_VERTICAL or Gravity.START
             setButtonActive(selectButton, isChosen)
             val playKey = "vocal:${track.id}"
-            val playButton = btn(
-                if (player.playing && auditionKey == playKey) "■ Stop" else "▶ Play",
-                16f
-            ) {
-                if (player.playing && auditionKey == playKey) {
-                    player.stopTransport(); auditionKey = null
-                    updateTransport(); refreshContent()
-                    setStatus("Stopped.")
-                } else {
-                    // Hear just this vocal track, from the start bar.
-                    auditionKey = playKey
-                    project.musicMute = true
-                    project.vocalMute = false
-                    project.musicSolo = false
-                    project.vocalSolo = false
-                    for (other in project.vocalTracks) {
-                        other.solo = other.id == track.id
+            val playButton = registerVocalButton(
+                playKey,
+                btn("▶ Play", 16f) {
+                    if (player.playing && auditionKey == playKey) {
+                        stopAllVocalPlayback()
+                    } else {
+                        // Hear just this vocal track, from the start
+                        // bar. Session-only audition override: saved
+                        // mute/solo on every track stays exactly as
+                        // she chose it, mode and pattern untouched.
+                        val guard = PatternGuard.snapshot(project)
+                        stopPreview()
+                        auditionKey = playKey
+                        player.playFromBar(
+                            vocalStartBar, project.stepsPerBar,
+                            musicOverride = false, vocalsOverride = true,
+                            auditionTrackId = track.id
+                        )
+                        if (PatternGuard.restoreMusicIfChanged(project, guard)) {
+                            player.updateProject(
+                                project, vocalAudio, clipAudio, sampleAudio
+                            )
+                            player.syncLivePattern(pattern)
+                        }
+                        updateTransport()
+                        setStatus(
+                            "Playing just \"${track.name}\" from bar " +
+                                "${vocalStartBar + 1}. Tap ■ Stop on this " +
+                                "track, or ■ Stop Vocals, to stop. " +
+                                "Play Both brings everything back."
+                        )
                     }
-                    modeSong = true
-                    player.playFromBar(vocalStartBar, project.stepsPerBar)
-                    updateTransport(); scheduleAutosave(); refreshContent()
-                    setStatus(
-                        "Playing just \"${track.name}\" from bar " +
-                            "${vocalStartBar + 1}. Play Both brings everything back."
-                    )
                 }
-            }
+            )
             val (trackMute, trackSolo) = muteSoloButtons(
                 { track.mute }, { track.mute = it },
                 { track.solo }, { track.solo = it },
@@ -7394,19 +7697,28 @@ class MainActivity : Activity() {
         recordStatusText = status
         views.add(status)
 
-        val playVocalButton = btn("Play Vocal With Effect", 18f) {
-            val fileName = lastVocalFile
-            if (fileName == null) {
-                setStatus("Record your voice first, then you can hear it with the effect.")
-            } else {
-                playVocalWithChain(fileName, { vocalPreset }, { vocalParams })
+        val playVocalButton = registerVocalButton(
+            "preview",
+            btn("▶ Play Vocal With Effect", 18f) {
+                if (previewPlaying) {
+                    stopAllVocalPlayback()
+                } else {
+                    val fileName = lastVocalFile
+                    if (fileName == null) {
+                        setStatus(
+                            "Record your voice first, then you can hear " +
+                                "it with the effect."
+                        )
+                    } else {
+                        playVocalWithChain(
+                            fileName, { vocalPreset }, { vocalParams }
+                        )
+                    }
+                }
             }
-        }
-        val stopPreviewButton = btn("Stop Vocal", 18f) {
-            stopPreview()
-            setStatus("Vocal playback stopped.")
-        }
-        views.add(row(playVocalButton, stopPreviewButton))
+        )
+        views.add(weightedButtonRow(64, playVocalButton to 1f))
+        views.add(weightedButtonRow(72, stopVocalsButton() to 1f))
         views.add(hint(
             "Adjust while you listen: press Play Vocal With Effect (it loops), " +
                 "then move any slider or change preset — you hear it change " +
@@ -7443,6 +7755,7 @@ class MainActivity : Activity() {
                 (1..SONG_BARS).map { "Bar $it" }
             ) { index ->
                 vocalStartBar = index
+                savePreferences()
                 refreshContent()
             }
         }
@@ -7481,15 +7794,24 @@ class MainActivity : Activity() {
                     17f
                 )
             )
-            val clipPlay = btn("▶ Play", 17f) {
-                // Preview this take; sliders shape its track live.
-                captureVoiceUndo()
-                lastVocalFile = clip.fileName
-                clipTrack?.let { selectVocalTrack(it, announce = false) }
-                vocalPreset = clipTrack?.preset ?: clip.preset
-                vocalParams = (clipTrack?.params ?: clip.params).copy()
-                playVocalWithChain(clip.fileName, { vocalPreset }, { vocalParams })
-            }
+            val clipPlay = registerVocalButton(
+                "clip:${clip.fileName}",
+                btn("▶ Play", 17f) {
+                    if (previewPlaying && previewFileName == clip.fileName) {
+                        stopAllVocalPlayback()
+                    } else {
+                        // Preview this take; sliders shape its track live.
+                        captureVoiceUndo()
+                        lastVocalFile = clip.fileName
+                        clipTrack?.let { selectVocalTrack(it, announce = false) }
+                        vocalPreset = clipTrack?.preset ?: clip.preset
+                        vocalParams = (clipTrack?.params ?: clip.params).copy()
+                        playVocalWithChain(
+                            clip.fileName, { vocalPreset }, { vocalParams }
+                        )
+                    }
+                }
+            )
             val clipMove = btn("Move ▾", 17f) {
                 showChoice(
                     "Move this vocal to which bar?",
@@ -7538,6 +7860,7 @@ class MainActivity : Activity() {
                 ) {
                     project.vocalClips.remove(clip)
                     player.refreshVocals(vocalAudio)
+                    scheduleAutosave()
                     refreshContent()
                     setStatus("Vocal taken out of the song.")
                 }
@@ -7843,6 +8166,12 @@ class MainActivity : Activity() {
                 "into the song with its adjustments, rename, export, or " +
                 "delete. Originals are never changed by tweaking."
         ) { controls, dialog ->
+            controls.addView(
+                stopVocalsButton(),
+                LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, dp(72)
+                ).apply { setMargins(0, dp(4), 0, dp(8)) }
+            )
             controls.addView(btn("Save Current Vocal With A Name", 18f) {
                 dialog.dismiss()
                 saveCurrentVocalNamed()
@@ -7893,7 +8222,18 @@ class MainActivity : Activity() {
                 bigRename.setTypeface(bigRename.typeface, Typeface.BOLD)
                 controls.addView(weightedButtonRow(64, bigRename to 1f))
                 controls.addView(row(
-                    btn("Preview", 16f) { previewLibraryVocal(file.name) },
+                    registerVocalButton(
+                        "preview:${file.name}",
+                        btn("▶ Preview", 16f) {
+                            if (previewPlaying &&
+                                previewFileName == file.name
+                            ) {
+                                stopAllVocalPlayback()
+                            } else {
+                                previewLibraryVocal(file.name)
+                            }
+                        }
+                    ),
                     btn("Load Into Song", 16f) {
                         dialog.dismiss()
                         loadLibraryVocalIntoSong(file.name)
@@ -8259,18 +8599,36 @@ class MainActivity : Activity() {
             LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f)
         )
 
-        val playButton = btn("Play Vocal With Effect", 18f) {
-            val fileName = lastVocalFile
-            if (fileName == null) {
-                setStatus("Record your voice first, then you can hear it with the effect.")
-            } else {
-                playVocalWithChain(fileName, { vocalPreset }, { vocalParams })
+        val playButton = registerVocalButton(
+            "preview",
+            btn("▶ Play Vocal With Effect", 18f) {
+                if (previewPlaying) {
+                    stopAllVocalPlayback()
+                } else {
+                    val fileName = lastVocalFile
+                    if (fileName == null) {
+                        setStatus(
+                            "Record your voice first, then you can hear " +
+                                "it with the effect."
+                        )
+                    } else {
+                        playVocalWithChain(
+                            fileName, { vocalPreset }, { vocalParams }
+                        )
+                    }
+                }
             }
-        }
+        )
         column.addView(
             playButton,
-            LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(60)).apply {
+            LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(64)).apply {
                 setMargins(0, dp(8), 0, dp(6))
+            }
+        )
+        column.addView(
+            stopVocalsButton(),
+            LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(72)).apply {
+                setMargins(0, dp(4), 0, dp(6))
             }
         )
         column.addView(hint(
@@ -8507,6 +8865,7 @@ class MainActivity : Activity() {
         val fileName = "vocal-${System.currentTimeMillis()}.wav"
         var savedSeconds = 0
         var suggestedName: String? = null
+        val musicGuard = PatternGuard.snapshot(project)
         try {
             val file = File(vocalsDir(), fileName)
             file.writeBytes(EngineBridge.writeWav(samples, 1))
@@ -8533,7 +8892,15 @@ class MainActivity : Activity() {
                 pendingVocalTrackId = null
                 pendingVocalStartBar = null
                 player.refreshVocals(vocalAudio)
-                scheduleAutosave()
+                if (PatternGuard.restoreMusicIfChanged(project, musicGuard)) {
+                    player.updateProject(
+                        project, vocalAudio, clipAudio, sampleAudio
+                    )
+                    player.syncLivePattern(pattern)
+                }
+                // Autosave right now: the take and the exact
+                // pattern/song are saved together, never lost.
+                flushAutosave()
                 if (currentTab == Tab.VOCAL) refreshContent()
                 setStatus(
                     "Take kept ($seconds seconds) on \"${track.name}\" at " +
@@ -8545,6 +8912,8 @@ class MainActivity : Activity() {
                     selectedVocalTrack().name, 1
                 )
                 player.refreshVocals(vocalAudio)
+                PatternGuard.restoreMusicIfChanged(project, musicGuard)
+                flushAutosave()
                 setStatus(
                     "Vocal saved ($seconds seconds). Tap Play Vocal With " +
                         "Effect to hear it, or Add Vocal to Song."
@@ -8563,9 +8932,20 @@ class MainActivity : Activity() {
                     "Name this vocal take ($savedSeconds seconds) — tap Save",
                     suggested, false
                 ) { name ->
+                    val nameGuard = PatternGuard.snapshot(project)
                     val target = renameVocalFile(fileName, name)
                     if (target != null) {
                         saveVocalSidecar(target)
+                        if (PatternGuard.restoreMusicIfChanged(
+                                project, nameGuard
+                            )
+                        ) {
+                            player.updateProject(
+                                project, vocalAudio, clipAudio, sampleAudio
+                            )
+                            player.syncLivePattern(pattern)
+                        }
+                        flushAutosave()
                         setStatus(
                             "Saved as \"$target\" in My Vocals. Rename it " +
                                 "any time with the big ✏ Rename button there."
@@ -8601,9 +8981,12 @@ class MainActivity : Activity() {
         }
         setStatus(
             "Playing your vocal live — move the sliders while it plays " +
-                "and hear the change right away."
+                "and hear the change right away. Tap ■ Stop Vocals to stop."
         )
+        previewFileName = fileName
+        auditionKey = "preview:$fileName"
         previewPlaying = true
+        updateTransport()
         val thread = Thread({
             var track: AudioTrack? = null
             try {
@@ -8675,6 +9058,15 @@ class MainActivity : Activity() {
                 try { track?.release() } catch (e: Exception) { }
                 if (previewTrack === track) previewTrack = null
                 previewPlaying = false
+                handler.post {
+                    if (!previewPlaying) {
+                        previewFileName = null
+                        if (auditionKey?.startsWith("preview:") == true) {
+                            auditionKey = null
+                        }
+                        updateTransport()
+                    }
+                }
             }
         }, "darktonedaw-vocal-preview")
         thread.isDaemon = true
@@ -8684,6 +9076,8 @@ class MainActivity : Activity() {
 
     private fun stopPreview() {
         previewPlaying = false
+        previewFileName = null
+        if (auditionKey?.startsWith("preview:") == true) auditionKey = null
         try {
             previewTrack?.pause()
             previewTrack?.flush()
@@ -8693,6 +9087,7 @@ class MainActivity : Activity() {
         // The preview thread releases its own track; do not join on the UI
         // thread (processing may take a moment).
         previewThread = null
+        refreshVocalButtons()
     }
 
 
@@ -10950,13 +11345,14 @@ class MainActivity : Activity() {
                     playClicks(4, bpm, accentFirst = true)
                 }
                 if (overSong) {
-                    project.musicMute = false
-                    project.vocalMute = false
-                    project.musicSolo = false
-                    project.vocalSolo = false
-                    modeSong = true
-                    player.playFromBar(vocalStartBar, project.stepsPerBar)
-                    handler.post { updateTransport(); scheduleAutosave() }
+                    // Session-only overrides; saved mute/solo, mode
+                    // and the pattern never change for a take.
+                    auditionKey = "both"
+                    player.playFromBar(
+                        vocalStartBar, project.stepsPerBar,
+                        musicOverride = true, vocalsOverride = true
+                    )
+                    handler.post { updateTransport() }
                 }
                 handler.post {
                     setStatus(

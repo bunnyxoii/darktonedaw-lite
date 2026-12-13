@@ -71,6 +71,40 @@ class AudioPlayer(
     var patternVocalTrackIdPlaying: Int? = null
         private set
 
+    /** Session-only playback overrides (never saved; see RenderSession). */
+    val musicOverride: Boolean? get() = session.musicOverride
+    val vocalsOverride: Boolean? get() = session.vocalsOverride
+    val auditionTrackId: Int? get() = session.auditionTrackId
+
+    /**
+     * Stop Vocals while music + vocals play together: silence the
+     * vocal takes right now, keep the music playing exactly where
+     * it is (same mode, same playhead), change nothing saved.
+     */
+    fun stopVocalsKeepMusic() {
+        synchronized(lock) {
+            session.vocalsOverride = false
+            session.auditionTrackId = null
+            session.patternVocals = false
+            session.patternVocalTrackId = null
+            session.stopVocalPlaybacks()
+            patternVocalsPlaying = false
+            patternVocalTrackIdPlaying = null
+        }
+    }
+
+    /** Set session-only overrides without moving the playhead
+     *  (punch-in recording over what is already playing). */
+    fun setAuditionOverrides(
+        music: Boolean?, vocals: Boolean?, trackId: Int? = null
+    ) {
+        synchronized(lock) {
+            session.musicOverride = music
+            session.vocalsOverride = vocals
+            session.auditionTrackId = trackId
+        }
+    }
+
     /** Record Whole Mix (bounce) capture of what is playing. */
     private val mixCapture = MixCapture(SAMPLE_RATE)
     val mixCapturing: Boolean get() = mixCapture.capturing
@@ -138,6 +172,7 @@ class AudioPlayer(
             session.mode = if (modeSong) PlayMode.SONG else PlayMode.PATTERN
             session.patternVocals = false
             session.patternVocalTrackId = null
+            session.clearAuditionOverrides()
             patternVocalsPlaying = false
             patternVocalTrackIdPlaying = null
             playing = false
@@ -221,6 +256,7 @@ class AudioPlayer(
             session.patternIndex = patternIdx
             session.patternVocals = false
             session.patternVocalTrackId = null
+            session.clearAuditionOverrides()
             patternVocalsPlaying = false
             patternVocalTrackIdPlaying = null
             session.seekStep(0.0)
@@ -243,6 +279,11 @@ class AudioPlayer(
             session.patternIndex = patternIdx
             session.patternVocals = true
             session.patternVocalTrackId = vocalTrackId
+            // Both sides sound for this play only; saved mute/solo
+            // and the chosen Pattern/Song mode are not changed.
+            session.musicOverride = true
+            session.vocalsOverride = true
+            session.auditionTrackId = vocalTrackId
             patternVocalsPlaying = true
             patternVocalTrackIdPlaying = vocalTrackId
             session.seekStep(0.0)
@@ -251,13 +292,25 @@ class AudioPlayer(
         playing = true
     }
 
-    /** Play the song from a bar (section jump). */
-    fun playFromBar(bar: Int, stepsPerBar: Int) {
+    /**
+     * Play the song from a bar (section jump, Play Both / Just
+     * Music / Just Vocals, record over music). The music/vocals
+     * overrides are session-only: saved mute/solo never changes.
+     */
+    fun playFromBar(
+        bar: Int, stepsPerBar: Int,
+        musicOverride: Boolean? = null,
+        vocalsOverride: Boolean? = null,
+        auditionTrackId: Int? = null
+    ) {
         synchronized(lock) {
             modeSong = true
             session.mode = PlayMode.SONG
             session.patternVocals = false
             session.patternVocalTrackId = null
+            session.musicOverride = musicOverride
+            session.vocalsOverride = vocalsOverride
+            session.auditionTrackId = auditionTrackId
             patternVocalsPlaying = false
             patternVocalTrackIdPlaying = null
             val step = bar.coerceAtLeast(0) * stepsPerBar.coerceIn(4, 32).toDouble()
@@ -274,6 +327,7 @@ class AudioPlayer(
         synchronized(lock) {
             session.patternVocals = false
             session.patternVocalTrackId = null
+            session.clearAuditionOverrides()
             try {
                 session.stopAllNotes()
                 session.seekStep(0.0)
@@ -293,6 +347,7 @@ class AudioPlayer(
             session.patternIndex = patternIdx
             session.patternVocals = false
             session.patternVocalTrackId = null
+            session.clearAuditionOverrides()
             patternVocalsPlaying = false
             patternVocalTrackIdPlaying = null
             if (playing) {

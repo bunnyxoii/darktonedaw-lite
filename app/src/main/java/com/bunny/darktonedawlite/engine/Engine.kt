@@ -112,6 +112,34 @@ class RenderSession(
     var respectTrackMix: Boolean = true
     /** Stem rendering: only this vocal track sounds (null = all). */
     var onlyVocalTrackId: Int? = null
+
+    /**
+     * Session-only playback overrides (v2.3.1, Bunny's law: the
+     * pattern/song only changes by hand). Play Both / Just Vocals /
+     * Play Vocal Track / Record Over Music used to flip the SAVED
+     * music/vocal mute+solo flags and autosave them, so returning
+     * to the grid the music was muted, soloed or in Song mode and
+     * the pattern sounded changed or gone. These overrides live
+     * only in this playback session, are never saved, and clearing
+     * them brings back exactly the mute/solo state she chose.
+     * Null = respect the saved state.
+     */
+    @Volatile var musicOverride: Boolean? = null
+    @Volatile var vocalsOverride: Boolean? = null
+    /** Audition one vocal track: only its takes sound, saved
+     *  mute/solo flags on every track stay exactly as chosen. */
+    @Volatile var auditionTrackId: Int? = null
+
+    fun clearAuditionOverrides() {
+        musicOverride = null
+        vocalsOverride = null
+        auditionTrackId = null
+    }
+
+    /** Silence sounding vocal takes right now (Stop Vocals). */
+    fun stopVocalPlaybacks() {
+        vocalPlaybacks.clear()
+    }
     private val stretchedVocalCache = HashMap<String, FloatArray>()
 
     /**
@@ -139,7 +167,8 @@ class RenderSession(
     /** A clip Play Vocals on the grid should sound (track filter + mute/solo). */
     private fun patternClipIncluded(clip: VocalClip): Boolean =
         clipAudible(clip) &&
-            (patternVocalTrackId == null || clip.trackId == patternVocalTrackId)
+            (patternVocalTrackId == null || clip.trackId == patternVocalTrackId) &&
+            (auditionTrackId == null || clip.trackId == auditionTrackId)
 
     /** Earliest audible vocal's bar: Play Vocals starts there, with the grid. */
     private fun patternVocalFromBar(): Int? =
@@ -176,12 +205,25 @@ class RenderSession(
     }
 
     private fun musicAudible(): Boolean =
-        !respectTrackMix || TrackMix.audible(project).music
+        !respectTrackMix || (musicOverride ?: TrackMix.audible(project).music)
 
     private fun vocalsAudible(): Boolean =
-        !respectTrackMix || TrackMix.audible(project).vocals
+        !respectTrackMix || (vocalsOverride ?: TrackMix.audible(project).vocals)
 
     private fun clipAudible(clip: VocalClip): Boolean {
+        if (respectTrackMix && vocalsOverride == false) return false
+        if (respectTrackMix && auditionTrackId != null) {
+            // Auditioning one track by its Play button: that track
+            // sounds even if it (or the vocals side) is muted in the
+            // saved state, every other track is silent, and comp
+            // mute/solo inside the track still counts. Nothing in
+            // the project is changed to make this happen.
+            if (clip.trackId != auditionTrackId || clip.mute) return false
+            val anySolo = project.vocalClips.any {
+                it.trackId == clip.trackId && it.solo
+            }
+            return !anySolo || clip.solo
+        }
         if (onlyVocalTrackId != null) {
             // One track's stem: comp choices (take mute/solo) still
             // count, master/track mute does not silence the stem.
@@ -190,6 +232,23 @@ class RenderSession(
                 it.trackId == clip.trackId && it.solo
             }
             return !anySolo || clip.solo
+        }
+        if (respectTrackMix && vocalsOverride != null) {
+            // Override on: the saved master Vocals mute/solo is
+            // bypassed for this play only, but each track's own
+            // mute/solo and take comp choices still count — those
+            // are hers and playing never rewrites them.
+            if (vocalsOverride == false) return false
+            val track = TrackMix.trackFor(project, clip)
+            if (track != null) {
+                val anyTrackSolo = project.vocalTracks.any { it.solo }
+                if (track.mute || (anyTrackSolo && !track.solo)) return false
+            }
+            if (clip.mute) return false
+            val anyTakeSolo = project.vocalClips.any {
+                it.trackId == clip.trackId && it.solo
+            }
+            return !anyTakeSolo || clip.solo
         }
         return !respectTrackMix || TrackMix.clipAudible(project, clip)
     }
