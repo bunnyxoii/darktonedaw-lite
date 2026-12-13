@@ -79,6 +79,10 @@ object MidiExport {
                 if (channel.notes.isEmpty()) continue
                 val row = rows.getOrPut(rowIndex) { RowTrack(rowIndex, channel) }
                 for (note in channel.notes) {
+                    // Kept-but-past-the-grid notes do not play, so
+                    // they do not export either (see Engine).
+                    if (note.startStep < 0 ||
+                        note.startStep >= pattern.lengthSteps) continue
                     row.notes.add(
                         (blockTick + (note.startStep * TICKS_PER_STEP).roundToLong()) to note)
                 }
@@ -96,6 +100,8 @@ object MidiExport {
             if (channel.notes.isEmpty()) continue
             val row = RowTrack(rowIndex, channel)
             for (note in channel.notes) {
+                if (note.startStep < 0 ||
+                    note.startStep >= pattern.lengthSteps) continue
                 row.notes.add(((note.startStep * TICKS_PER_STEP).roundToLong()) to note)
             }
             rows.add(row)

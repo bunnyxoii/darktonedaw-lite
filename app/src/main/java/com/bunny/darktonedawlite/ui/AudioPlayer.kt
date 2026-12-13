@@ -5,6 +5,7 @@ import android.media.AudioFormat
 import android.media.AudioTrack
 import android.os.Build
 import com.bunny.darktonedawlite.engine.InstrumentId
+import com.bunny.darktonedawlite.engine.MixCapture
 import com.bunny.darktonedawlite.engine.PlayMode
 import com.bunny.darktonedawlite.engine.Pattern
 import com.bunny.darktonedawlite.engine.Project
@@ -55,6 +56,30 @@ class AudioPlayer(
     @Volatile
     var patternIndex: Int = 0
         private set
+
+    /**
+     * True while Play Vocals on the grid is the thing playing
+     * (vocals + grid music together, Pattern tab). Any other Play
+     * clears it, so the button always says what tapping it does.
+     */
+    @Volatile
+    var patternVocalsPlaying: Boolean = false
+        private set
+
+    /** Which vocal track Play Vocals is playing; null = all tracks. */
+    @Volatile
+    var patternVocalTrackIdPlaying: Int? = null
+        private set
+
+    /** Record Whole Mix (bounce) capture of what is playing. */
+    private val mixCapture = MixCapture(SAMPLE_RATE)
+    val mixCapturing: Boolean get() = mixCapture.capturing
+    val mixCaptureSeconds: Int get() = mixCapture.seconds
+
+    fun startMixCapture() = mixCapture.start()
+
+    /** Stop capturing; returns the mix as interleaved stereo floats. */
+    fun stopMixCapture(): FloatArray = mixCapture.stopToStereoFloat()
 
     /**
      * How hard the phone is working to render audio, 0..100+ percent of
@@ -111,6 +136,10 @@ class AudioPlayer(
             session.sampleAudio = newSamples
             session.patternIndex = patternIndex.coerceIn(0, maxOf(0, newProject.patterns.size - 1))
             session.mode = if (modeSong) PlayMode.SONG else PlayMode.PATTERN
+            session.patternVocals = false
+            session.patternVocalTrackId = null
+            patternVocalsPlaying = false
+            patternVocalTrackIdPlaying = null
             playing = false
             currentStep = 0.0
         }
@@ -190,6 +219,32 @@ class AudioPlayer(
             patternIndex = patternIdx
             session.mode = if (songMode) PlayMode.SONG else PlayMode.PATTERN
             session.patternIndex = patternIdx
+            session.patternVocals = false
+            session.patternVocalTrackId = null
+            patternVocalsPlaying = false
+            patternVocalTrackIdPlaying = null
+            session.seekStep(0.0)
+            currentStep = 0.0
+        }
+        playing = true
+    }
+
+    /**
+     * Play Vocals on the grid: this pattern's grid music and the
+     * vocal clips together from the start, looping evenly (the grid
+     * repeats under longer vocals; both restart together). The
+     * playlist/song arrangement is not used and not changed.
+     */
+    fun playPatternVocals(patternIdx: Int, vocalTrackId: Int? = null) {
+        synchronized(lock) {
+            modeSong = false
+            patternIndex = patternIdx
+            session.mode = PlayMode.PATTERN
+            session.patternIndex = patternIdx
+            session.patternVocals = true
+            session.patternVocalTrackId = vocalTrackId
+            patternVocalsPlaying = true
+            patternVocalTrackIdPlaying = vocalTrackId
             session.seekStep(0.0)
             currentStep = 0.0
         }
@@ -201,6 +256,10 @@ class AudioPlayer(
         synchronized(lock) {
             modeSong = true
             session.mode = PlayMode.SONG
+            session.patternVocals = false
+            session.patternVocalTrackId = null
+            patternVocalsPlaying = false
+            patternVocalTrackIdPlaying = null
             val step = bar.coerceAtLeast(0) * stepsPerBar.coerceIn(4, 32).toDouble()
             session.seekStep(step)
             currentStep = step
@@ -210,7 +269,11 @@ class AudioPlayer(
 
     fun stopTransport() {
         playing = false
+        patternVocalsPlaying = false
+            patternVocalTrackIdPlaying = null
         synchronized(lock) {
+            session.patternVocals = false
+            session.patternVocalTrackId = null
             try {
                 session.stopAllNotes()
                 session.seekStep(0.0)
@@ -228,6 +291,10 @@ class AudioPlayer(
             patternIndex = patternIdx
             session.mode = if (songMode) PlayMode.SONG else PlayMode.PATTERN
             session.patternIndex = patternIdx
+            session.patternVocals = false
+            session.patternVocalTrackId = null
+            patternVocalsPlaying = false
+            patternVocalTrackIdPlaying = null
             if (playing) {
                 session.seekStep(0.0)
                 currentStep = 0.0
@@ -362,6 +429,11 @@ class AudioPlayer(
                 }
                 for (i in count until shorts.size) {
                     shorts[i] = 0
+                }
+                // Record Whole Mix: tap exactly what is heard,
+                // only while the transport is playing.
+                if (playing && mixCapture.capturing) {
+                    mixCapture.addBlock(shorts)
                 }
                 // Blocking write paces the loop to real time.
                 val written = localTrack.write(shorts, 0, shorts.size)

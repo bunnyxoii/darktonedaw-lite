@@ -67,6 +67,21 @@ class RenderSession(
 ) {
     var mode: PlayMode = PlayMode.PATTERN
     var patternIndex: Int = 0
+    /**
+     * Play Vocals on the grid (Pattern tab): in PATTERN mode the
+     * vocal clips play with the grid music. The earliest vocal starts
+     * together with the grid, the grid repeats under longer vocals,
+     * and both restart together after a whole number of grids (see
+     * [GridLength.vocalLoopSteps]), so the loop is musically even.
+     * Off (the normal Pattern Play) the grid plays alone, as before.
+     */
+    @Volatile var patternVocals: Boolean = false
+    /**
+     * Play ONE vocal track with the grid (Pattern tab track
+     * buttons): when set, only this track's takes play over the
+     * cycling grid. Null = every vocal track together.
+     */
+    @Volatile var patternVocalTrackId: Int? = null
     /** When false, song mode stops scheduling at the song end (offline tail). */
     var loopSong: Boolean = true
 
@@ -120,6 +135,45 @@ class RenderSession(
             TrackMix.offsetSteps(
                 (track?.offsetMs ?: 0.0) - project.vocalLatencyMs, project.bpm
             )
+
+    /** A clip Play Vocals on the grid should sound (track filter + mute/solo). */
+    private fun patternClipIncluded(clip: VocalClip): Boolean =
+        clipAudible(clip) &&
+            (patternVocalTrackId == null || clip.trackId == patternVocalTrackId)
+
+    /** Earliest audible vocal's bar: Play Vocals starts there, with the grid. */
+    private fun patternVocalFromBar(): Int? =
+        project.vocalClips.filter { patternClipIncluded(it) }
+            .minOfOrNull { it.startBar }
+
+    /** Where a vocal starts inside the grid loop, in steps. */
+    private fun patternVocalOffsetSteps(
+        clip: VocalClip, track: VocalTrack?, fromBar: Int
+    ): Double = clipStartStep(clip, track) -
+        fromBar * project.stepsPerBar.coerceIn(4, 32).toDouble()
+
+    /**
+     * Length of the Play-Vocals grid loop in steps: one whole grid,
+     * or a whole number of grids covering the vocals, whichever is
+     * longer. Just the grid when there are no audible vocals.
+     */
+    fun patternVocalLoopSteps(): Int {
+        val grid = currentPattern()?.lengthSteps ?: GridLength.DEFAULT_STEPS
+        if (!patternVocals || !includeVocalClips || !vocalsAudible()) {
+            return GridLength.normalize(grid)
+        }
+        val fromBar = patternVocalFromBar() ?: return GridLength.normalize(grid)
+        var extent = 0.0
+        for (clip in project.vocalClips) {
+            if (!patternClipIncluded(clip)) continue
+            val track = TrackMix.trackFor(project, clip)
+            val raw = vocalAudioFor(clip, track) ?: continue
+            val end = patternVocalOffsetSteps(clip, track, fromBar) +
+                raw.size / samplesPerStep()
+            if (end > extent) extent = end
+        }
+        return GridLength.vocalLoopSteps(grid, extent)
+    }
 
     private fun musicAudible(): Boolean =
         !respectTrackMix || TrackMix.audible(project).music
@@ -200,6 +254,26 @@ class RenderSession(
         clipPlaybacks.clear()
         duckEnv = 0f
         // If seeking into the middle of a vocal clip, start it mid-clip.
+        if (mode == PlayMode.PATTERN && patternVocals &&
+            includeVocalClips && vocalsAudible()
+        ) {
+            val fromBar = patternVocalFromBar()
+            if (fromBar != null) for (clip in project.vocalClips) {
+                if (!patternClipIncluded(clip)) continue
+                val track = TrackMix.trackFor(project, clip)
+                val raw = vocalAudioFor(clip, track) ?: continue
+                val offsetSteps = playheadStep -
+                    patternVocalOffsetSteps(clip, track, fromBar)
+                if (offsetSteps > 0) {
+                    val offsetSamples = (offsetSteps * samplesPerStep()).roundToInt()
+                    if (offsetSamples < raw.size + SAMPLE_RATE * 2) {
+                        vocalPlaybacks.add(
+                            VocalPlayback(clip, raw, offsetSamples, track)
+                        )
+                    }
+                }
+            }
+        }
         if (mode == PlayMode.SONG && includeVocalClips && vocalsAudible()) {
             for (clip in project.vocalClips) {
                 if (!clipAudible(clip)) continue
@@ -353,11 +427,46 @@ class RenderSession(
         scheduled.clear()
         if (mode == PlayMode.PATTERN) {
             val pattern = currentPattern() ?: return
-            val len = pattern.lengthSteps.coerceAtLeast(1).toDouble()
-            var cycleStart = Math.floor(startStep / len) * len
-            while (cycleStart < endStep) {
-                collectPatternNotes(pattern, cycleStart, startStep, endStep, sps)
-                cycleStart += len
+            // Even loop length: choices exact, odd lengths round up
+            // (the UI normalizes on load; this keeps the engine
+            // consistent even before that).
+            val len = GridLength.normalize(pattern.lengthSteps).toDouble()
+            if (patternVocals && includeVocalClips && vocalsAudible()) {
+                // Vocals + grid together: the grid repeats every
+                // [len] steps under the vocals, the vocals start
+                // once per even loop, both restart together.
+                val loop = patternVocalLoopSteps().toDouble()
+                val fromBar = patternVocalFromBar()
+                var cycleStart = Math.floor(startStep / loop) * loop
+                while (cycleStart < endStep) {
+                    var gridStart = cycleStart
+                    while (gridStart < cycleStart + loop) {
+                        collectPatternNotes(
+                            pattern, gridStart, startStep, endStep, sps
+                        )
+                        gridStart += len
+                    }
+                    if (fromBar != null) for (clip in project.vocalClips) {
+                        if (!patternClipIncluded(clip)) continue
+                        val track = TrackMix.trackFor(project, clip)
+                        val clipStep = cycleStart +
+                            patternVocalOffsetSteps(clip, track, fromBar)
+                        if (clipStep >= startStep && clipStep < endStep) {
+                            val raw = vocalAudioFor(clip, track) ?: continue
+                            val offset = ((clipStep - startStep) * sps).roundToInt()
+                            vocalPlaybacks.add(
+                                VocalPlayback(clip, raw, -offset, track)
+                            )
+                        }
+                    }
+                    cycleStart += loop
+                }
+            } else {
+                var cycleStart = Math.floor(startStep / len) * len
+                while (cycleStart < endStep) {
+                    collectPatternNotes(pattern, cycleStart, startStep, endStep, sps)
+                    cycleStart += len
+                }
             }
         } else {
             val songSteps = project.songLengthBars() * project.stepsPerBar.coerceIn(4, 32).toDouble()
@@ -422,6 +531,12 @@ class RenderSession(
             if (anySolo && !channel.solo && !duckSource) continue
             val anyLayerSolo = project.beatboxLayers.any { it.solo }
             for (note in channel.notes) {
+                // Notes past the end of a shortened grid are kept in
+                // the song but do not play (and never spill into the
+                // next loop) until the grid is made longer again.
+                if (note.startStep < 0 || note.startStep >= pattern.lengthSteps) {
+                    continue
+                }
                 if (note.layerId != 0) {
                     val layer = project.beatboxLayers.firstOrNull { it.id == note.layerId }
                     if (layer != null && (layer.mute || (anyLayerSolo && !layer.solo))) continue
@@ -647,7 +762,13 @@ class RenderSession(
         // Wrap the playhead for display/looping (scheduling uses absolute steps
         // within a block; wrapping here keeps numbers small over long sessions).
         if (mode == PlayMode.PATTERN) {
-            val len = (currentPattern()?.lengthSteps ?: 16).coerceAtLeast(1).toDouble()
+            val len = if (patternVocals) {
+                patternVocalLoopSteps().toDouble()
+            } else {
+                GridLength.normalize(
+                    currentPattern()?.lengthSteps ?: GridLength.DEFAULT_STEPS
+                ).toDouble()
+            }
             if (playheadStep >= len) playheadStep %= len
         } else if (loopSong) {
             val songSteps = project.songLengthBars() * project.stepsPerBar.coerceIn(4, 32).toDouble()

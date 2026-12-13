@@ -642,7 +642,10 @@ class Channel(
 
 class Pattern(
     var name: String = "Pattern 1",
-    var lengthSteps: Int = 16,      // 16 / 32 / 64
+    // New grids are 32 steps (2 bars of 4/4) so vocals and grid
+    // music loop evenly; choices are 16 / 32 / 64 (see GridLength).
+    // Saved patterns keep their saved length exactly.
+    var lengthSteps: Int = GridLength.DEFAULT_STEPS,
     val channels: MutableList<Channel> = Channel.defaultChannels()
 ) {
     fun channel(instrument: InstrumentId): Channel =
@@ -684,7 +687,20 @@ enum class VocalPreset(val displayName: String) {
     RAW_EXCESS_SCREAM("Raw Excess Scream"),
     ALIEN_ROBOT("Alien Robot"),
     EBM_COMMAND("EBM Command"),
-    GANG_CHANT("Gang Chant")
+    GANG_CHANT("Gang Chant"),
+    // Mid + high distorted screams (generic names, our own
+    // settings, from MID-HIGH-SCREAM-RESEARCH.md): mid = pitch
+    // -2..+2 with the classic cluster, high = whole voice pitched
+    // UP +4..+9 with a strong cluster and heavy distortion. The
+    // pitch lives in the preset params, so the Pitch slider shows
+    // it and can move it live.
+    MID_RIOT_SCREAM("Mid Riot Scream"),
+    MID_CLUSTER_SHOUT("Mid Cluster Shout"),
+    FACTORY_MID_GROWL("Factory Mid Growl"),
+    HIGH_TERROR_SCREAM("High Terror Scream"),
+    HIGH_CLUSTER_BANSHEE("High Cluster Banshee"),
+    GLASS_SHRIEK("Glass Shriek"),
+    SIREN_RIOT("Siren Riot")
 }
 
 class VocalClip(

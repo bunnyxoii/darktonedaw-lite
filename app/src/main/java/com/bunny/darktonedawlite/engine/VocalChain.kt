@@ -93,6 +93,56 @@ object VocalChain {
             cluster = 0.55f, grit = 0.30f, metal = 0.10f, space = 0.75f,
             monster = 0.50f, words = 0.40f, harmonizer = 0.7f,
             distortionAmount = 0.25f, distortionType = DistortionType.CRUNCH)
+        // Mid screams: pitch -2..+2, classic +/-1/2 cluster,
+        // formant down a little, heavy mids distortion, de-essed,
+        // words layer kept so consonants punch through.
+        VocalPreset.MID_RIOT_SCREAM -> VocalParams(
+            cluster = 0.85f, grit = 0.80f, metal = 0.30f, space = 0.40f,
+            monster = 0.35f, words = 0.45f, pitchShift = 1.0,
+            formantShift = -1.0, toneEq = 0.10f,
+            distortionAmount = 0.65f, distortionType = DistortionType.HARSH_CLIP,
+            deEss = 0.6f, gateAmount = 0.4f)
+        VocalPreset.MID_CLUSTER_SHOUT -> VocalParams(
+            cluster = 1.0f, grit = 0.65f, metal = 0.25f, space = 0.35f,
+            monster = 0.25f, words = 0.55f, pitchShift = 0.0,
+            formantShift = -1.0, toneEq = 0.0f,
+            distortionAmount = 0.55f, distortionType = DistortionType.CRUNCH,
+            deEss = 0.55f, gateAmount = 0.45f)
+        VocalPreset.FACTORY_MID_GROWL -> VocalParams(
+            cluster = 0.80f, grit = 0.85f, metal = 0.55f, space = 0.45f,
+            monster = 0.60f, words = 0.35f, pitchShift = -2.0,
+            formantShift = -2.0, toneEq = -0.20f,
+            distortionAmount = 0.70f, distortionType = DistortionType.FUZZ,
+            vocoderAmount = 0.20f, deEss = 0.5f, gateAmount = 0.4f)
+        // High screams: pitch UP +5..+9, formant up, strong
+        // cluster, heavy distortion, bright tone, strong de-ess.
+        // Pitch/Tone are plain params, so the Pitch and Tone
+        // sliders show and move them live.
+        VocalPreset.HIGH_TERROR_SCREAM -> VocalParams(
+            cluster = 0.95f, grit = 0.80f, metal = 0.35f, space = 0.45f,
+            monster = 0.15f, words = 0.35f, pitchShift = 5.0,
+            formantShift = 2.0, toneEq = 0.45f,
+            distortionAmount = 0.70f, distortionType = DistortionType.HARSH_CLIP,
+            deEss = 0.7f, gateAmount = 0.35f)
+        VocalPreset.HIGH_CLUSTER_BANSHEE -> VocalParams(
+            cluster = 1.0f, grit = 0.85f, metal = 0.50f, space = 0.55f,
+            monster = 0.05f, words = 0.25f, pitchShift = 7.0,
+            formantShift = 3.0, toneEq = 0.60f,
+            distortionAmount = 0.75f, distortionType = DistortionType.FUZZ,
+            flanger = 0.2f, deEss = 0.75f, gateAmount = 0.3f)
+        VocalPreset.GLASS_SHRIEK -> VocalParams(
+            cluster = 0.90f, grit = 0.60f, metal = 0.75f, space = 0.65f,
+            monster = 0.0f, words = 0.30f, pitchShift = 6.0,
+            formantShift = 4.0, toneEq = 0.75f,
+            distortionAmount = 0.55f, distortionType = DistortionType.WAVEFOLD,
+            deEss = 0.8f, gateAmount = 0.25f)
+        VocalPreset.SIREN_RIOT -> VocalParams(
+            cluster = 0.85f, grit = 0.70f, metal = 0.45f, space = 0.50f,
+            monster = 0.0f, words = 0.30f, pitchShift = 9.0,
+            formantShift = 3.0, toneEq = 0.55f,
+            distortionAmount = 0.65f, distortionType = DistortionType.CRUNCH,
+            telephone = 0.35f, megaphone = 0.30f,
+            flanger = 0.3f, deEss = 0.75f, gateAmount = 0.3f)
     }
 
     internal class Config(
@@ -151,6 +201,25 @@ object VocalChain {
         VocalPreset.EBM_COMMAND -> Config(100.0, 5.0, -16.0, 0.04, 0.0, 0.0, 0f, 0.12f, 11000.0, 0.11, 0.16f, 0.55f, 0.55f)
         VocalPreset.GANG_CHANT -> Config(110.0, 6.0, -18.0, 0.7, 0.0, -12.0, 0.25f, 0.35f, 9000.0, 0.75, 0.34f, 0.92f, 0.35f,
             harmony = true)
+        // Mid screams: HP 100-130, hard comp, top cut at 9-9.5k,
+        // dotted-8th delay + dark reverb (space macro sends).
+        VocalPreset.MID_RIOT_SCREAM -> Config(120.0, 9.0, -20.0, 1.0, 0.0, -12.0, 0.15f, 0.25f, 9500.0, 0.75, 0.30f, 0.82f, 0.25f,
+            ringHz = 140.0, metalScale = 0.55f, crushBits = 9, crushHold = 2)
+        VocalPreset.MID_CLUSTER_SHOUT -> Config(110.0, 8.0, -19.0, 1.0, 0.0, 0.0, 0f, 0.22f, 9000.0, 0.75, 0.28f, 0.80f, 0.28f,
+            ringHz = 120.0, metalScale = 0.5f, crushBits = 9, crushHold = 2)
+        VocalPreset.FACTORY_MID_GROWL -> Config(100.0, 10.0, -21.0, 1.1, 0.0, -12.0, 0.25f, 0.30f, 9000.0, 0.75, 0.34f, 0.85f, 0.22f,
+            ringHz = 90.0, metalScale = 0.65f, crushBits = 8, crushHold = 3)
+        // High screams: mud cut hard, bright top, an octave-up
+        // shriek layer over the cluster. Whole-voice pitch-up is
+        // in params (Pitch slider), not hidden here.
+        VocalPreset.HIGH_TERROR_SCREAM -> Config(170.0, 9.0, -20.0, 1.1, 0.0, 12.0, 0.16f, 0.28f, 11500.0, 0.75, 0.30f, 0.82f, 0.25f,
+            ringHz = 260.0, metalScale = 0.55f, crushBits = 9, crushHold = 2)
+        VocalPreset.HIGH_CLUSTER_BANSHEE -> Config(190.0, 10.0, -20.0, 1.3, 0.0, 12.0, 0.20f, 0.32f, 12000.0, 0.75, 0.34f, 0.85f, 0.22f,
+            ringHz = 320.0, metalScale = 0.65f, crushBits = 8, crushHold = 2)
+        VocalPreset.GLASS_SHRIEK -> Config(200.0, 8.0, -20.0, 1.2, 0.0, 12.0, 0.18f, 0.38f, 13000.0, 0.75, 0.38f, 0.88f, 0.25f,
+            ringHz = 380.0, metalScale = 0.8f, crushBits = 10, crushHold = 2)
+        VocalPreset.SIREN_RIOT -> Config(180.0, 10.0, -19.0, 1.4, 0.0, 12.0, 0.22f, 0.30f, 10500.0, 0.75, 0.32f, 0.84f, 0.22f,
+            ringHz = 300.0, metalScale = 0.6f, crushBits = 8, crushHold = 2)
     }
 
     fun process(input: FloatArray, sampleRate: Int, preset: VocalPreset): FloatArray =

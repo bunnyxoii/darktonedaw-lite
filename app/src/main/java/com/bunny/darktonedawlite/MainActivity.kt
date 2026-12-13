@@ -55,6 +55,7 @@ import com.bunny.darktonedawlite.engine.Block
 import com.bunny.darktonedawlite.engine.Channel
 import com.bunny.darktonedawlite.engine.DemoProject
 import com.bunny.darktonedawlite.engine.Engine
+import com.bunny.darktonedawlite.engine.GridLength
 import com.bunny.darktonedawlite.engine.DistortionType
 import com.bunny.darktonedawlite.engine.InstrumentCategory
 import com.bunny.darktonedawlite.engine.InstrumentId
@@ -96,6 +97,9 @@ import com.bunny.darktonedawlite.engine.VocalChain
 import com.bunny.darktonedawlite.engine.VocalClip
 import com.bunny.darktonedawlite.engine.VocalParams
 import com.bunny.darktonedawlite.engine.VocalPreset
+import com.bunny.darktonedawlite.engine.VocalRecordMode
+import com.bunny.darktonedawlite.engine.VocalNaming
+import com.bunny.darktonedawlite.engine.VocalRecordModes
 import com.bunny.darktonedawlite.engine.WavIO
 import com.bunny.darktonedawlite.engine.ZipImport
 import com.bunny.darktonedawlite.engine.ZipImportResult
@@ -435,6 +439,12 @@ class MainActivity : Activity() {
     private var autoAddVocalTake = false
     private var vocalCountInPending = false
     private var vocalCountInToken = 0
+    // Record Vocals Alone (v2.2.1): silent by default. These clicks
+    // are only for alone recording and start OFF, separate from the
+    // over-music count-in above.
+    private var vocalAloneCountIn = VocalRecordModes.ALONE_COUNT_IN_DEFAULT
+    private var vocalAloneMetronome = VocalRecordModes.ALONE_METRONOME_DEFAULT
+    private var vocalAloneMetronomeToken = 0
     /** Which track's Play button is auditioning ("music", "vocal:<id>"). */
     private var auditionKey: String? = null
 
@@ -490,6 +500,13 @@ class MainActivity : Activity() {
     private lateinit var keysToggleButton: Button
     private var panelKeyboard: KeyboardView? = null
     private var panelPlayButton: Button? = null
+    /** Pattern-tab Play Vocals button, kept so its label flips to Stop. */
+    private var patternPlayVocalsButton: Button? = null
+    /** Under-grid Play Vocal Track buttons: track id -> button. */
+    private var patternTrackButtons: List<Pair<Int, Button>> = emptyList()
+    /** Record Whole Mix (bounce) button + state. */
+    private var mixRecordButton: Button? = null
+    private var mixRecording = false
     private val panelTabButtons = mutableMapOf<Tab, Button>()
 
     private val handler = Handler(Looper.getMainLooper())
@@ -1260,6 +1277,9 @@ class MainActivity : Activity() {
         pianoView = null
         keyboardView = null
         recordStatusText = null
+        patternPlayVocalsButton = null
+        patternTrackButtons = emptyList()
+        mixRecordButton = null
         lastPlayheadColumn = -2
         lastSongBar = -2
         val view: View = when (tab) {
@@ -1321,7 +1341,293 @@ class MainActivity : Activity() {
                 styleButton(button, DarkColors.PURPLE, DarkColors.PURPLE_BRIGHT)
             }
         }
+        patternPlayVocalsButton?.let { button ->
+            val playingAll = player.playing && player.patternVocalsPlaying &&
+                player.patternVocalTrackIdPlaying == null
+            button.text = if (playingAll) {
+                "■ Stop Vocals + Grid Music"
+            } else {
+                "▶ Play Vocals (with grid music)"
+            }
+            setButtonActive(button, playingAll, danger = true)
+        }
+        for ((trackId, button) in patternTrackButtons) {
+            val track = project.vocalTracks.firstOrNull { it.id == trackId }
+            val number = project.vocalTracks.indexOfFirst { it.id == trackId } + 1
+            val playingThis = player.playing && player.patternVocalsPlaying &&
+                player.patternVocalTrackIdPlaying == trackId
+            button.text = if (playingThis) {
+                "■ Stop Vocal Track $number — ${track?.name ?: ""}"
+            } else {
+                "▶ Play Vocal Track $number — ${track?.name ?: ""}"
+            }
+            setButtonActive(button, playingThis, danger = true)
+        }
+        mixRecordButton?.let { button ->
+            button.text = if (mixRecording) {
+                "■ Stop — Save Whole Mix (${player.mixCaptureSeconds}s)"
+            } else {
+                "● Record Whole Mix (bounce)"
+            }
+            setButtonActive(button, mixRecording, danger = true)
+        }
         refreshSimpleRecordButtons()
+    }
+
+    /**
+     * Play Vocals on the Pattern/grid screen: the vocals and this
+     * grid's music start together and loop evenly (the grid repeats
+     * under longer vocals, both restart together), whether or not
+     * the pattern is placed in the Playlist. Tap again to stop.
+     */
+    private fun togglePlayVocalsOnGrid(track: VocalTrack? = null) {
+        if (player.playing && player.patternVocalsPlaying &&
+            player.patternVocalTrackIdPlaying == track?.id
+        ) {
+            player.stopTransport()
+            updateTransport()
+            setStatus(
+                if (track == null) "Stopped vocals + grid music."
+                else "Stopped \"${track.name}\" + grid music."
+            )
+            return
+        }
+        if (recording) {
+            setStatus(
+                "You are recording vocals right now. Tap " +
+                    "\"■ Stop — Keep This Take\" first, then Play Vocals."
+            )
+            return
+        }
+        stopPreview()
+        auditionKey = null
+        // Both sides on, so nothing is silently muted.
+        project.musicMute = false
+        project.vocalMute = false
+        project.musicSolo = false
+        project.vocalSolo = false
+        if (track != null) {
+            // That track's button must always make sound: unmute it
+            // and choose it so the sliders shape what is playing.
+            track.mute = false
+            selectVocalTrack(track, announce = false)
+        }
+        modeSong = false
+        player.playPatternVocals(currentPatternIndex, track?.id)
+        updateTransport()
+        scheduleAutosave()
+        val takes = if (track == null) {
+            project.vocalClips.size
+        } else {
+            TrackMix.takesOn(project, track.id).size
+        }
+        setStatus(
+            if (track != null && takes == 0) {
+                "No takes on \"${track.name}\" yet, so just the grid music " +
+                    "is playing (${GridLength.label(pattern.lengthSteps)}, " +
+                    "repeating). Record a take onto it, then tap its " +
+                    "Play button under the grid."
+            } else if (track != null) {
+                "Playing \"${track.name}\" with the grid music — the vocal " +
+                    "plays as the grid cycles " +
+                    "(${GridLength.label(pattern.lengthSteps)}), both start " +
+                    "again together. Tap its ■ Stop button to stop."
+            } else if (takes == 0) {
+                "No vocal takes yet, so just the grid music is playing " +
+                    "(${GridLength.label(pattern.lengthSteps)}, repeating). " +
+                    "Record with ● Record Vocals Alone or ● Record Over " +
+                    "Music, then tap ▶ Play Vocals to hear them together."
+            } else {
+                "Playing vocals + grid music together from the start. " +
+                    "Grid is ${GridLength.label(pattern.lengthSteps)} and " +
+                    "repeats under the vocals; both start again together. " +
+                    "Tap ■ Stop Vocals + Grid Music to stop."
+            }
+        )
+    }
+
+    /**
+     * Under the grid: Play Vocal Track 1 / 2 / 3... (each track
+     * plays/stops with the cycling grid music), Add Vocal Track,
+     * and Record Whole Mix. Obvious, full-width, plain words.
+     */
+    private fun patternVocalTrackViews(): List<View> {
+        val views = mutableListOf<View>()
+        views.add(label(
+            "Play a vocal track with the grid", 18f, bold = true
+        ))
+        views.add(hint(
+            "Each button plays just that vocal track over the grid " +
+                "music. The vocal plays as the grid cycles, and both " +
+                "start again together. Tap the same button to stop."
+        ))
+        val buttons = mutableListOf<Pair<Int, Button>>()
+        for ((index, track) in TrackMix.ensureTracks(project).withIndex()) {
+            val takes = TrackMix.takesOn(project, track.id).size
+            val playingThis = player.playing && player.patternVocalsPlaying &&
+                player.patternVocalTrackIdPlaying == track.id
+            val button = btn(
+                if (playingThis) {
+                    "■ Stop Vocal Track ${index + 1} — ${track.name}"
+                } else {
+                    "▶ Play Vocal Track ${index + 1} — ${track.name}" +
+                        " ($takes ${if (takes == 1) "take" else "takes"})"
+                }, 18f
+            ) { togglePlayVocalsOnGrid(track) }
+            button.gravity = Gravity.CENTER_VERTICAL or Gravity.START
+            setButtonActive(button, playingThis, danger = true)
+            buttons.add(track.id to button)
+            views.add(
+                weightedButtonRow(64, button to 1f)
+            )
+        }
+        patternTrackButtons = buttons
+        views.add(
+            weightedButtonRow(
+                56,
+                btn("＋ Add Vocal Track", 17f) {
+                    val track = TrackMix.addTrack(project)
+                    selectVocalTrack(track, announce = false)
+                    scheduleAutosave()
+                    refreshContent()
+                    setStatus(
+                        "\"${track.name}\" added. Its Play button is under " +
+                            "the grid; record a take onto it from the " +
+                            "Vocals tab."
+                    )
+                } to 1f,
+                btn("✏ Rename Chosen Track", 17f) {
+                    renameVocalTrack(selectedVocalTrack())
+                } to 1f
+            )
+        )
+        views.add(label("Record the whole mix", 18f, bold = true))
+        views.add(weightedButtonRow(72, mixRecordButtonView() to 1f))
+        views.add(hint(
+            "Record Whole Mix (bounce): the grid music and ALL vocal " +
+                "tracks start playing together and everything you hear " +
+                "is recorded. Tap ■ Stop — Save Whole Mix, give it a " +
+                "name, and it is saved in My Vocals and ready to export. " +
+                "Up to 5 minutes."
+        ))
+        return views
+    }
+
+    private fun mixRecordButtonView(): Button {
+        val button = btn(
+            if (mixRecording) {
+                "■ Stop — Save Whole Mix (${player.mixCaptureSeconds}s)"
+            } else {
+                "● Record Whole Mix (bounce)"
+            }, 18f
+        ) { toggleMixRecording() }
+        button.setTypeface(button.typeface, Typeface.BOLD)
+        setButtonActive(button, mixRecording, danger = true)
+        mixRecordButton = button
+        return button
+    }
+
+    /** Record Whole Mix: play everything together and capture it. */
+    private fun toggleMixRecording() {
+        if (mixRecording) {
+            finishMixRecording()
+            return
+        }
+        if (recording) {
+            setStatus(
+                "You are recording vocals right now. Tap " +
+                    "\"■ Stop — Keep This Take\" first, then Record Whole Mix."
+            )
+            return
+        }
+        stopPreview()
+        auditionKey = null
+        project.musicMute = false
+        project.vocalMute = false
+        project.musicSolo = false
+        project.vocalSolo = false
+        modeSong = false
+        player.playPatternVocals(currentPatternIndex, null)
+        player.startMixCapture()
+        mixRecording = true
+        updateTransport()
+        scheduleAutosave()
+        setStatus(
+            "Recording the whole mix — grid music and all vocal tracks " +
+                "playing together. Tap ■ Stop — Save Whole Mix when done."
+        )
+    }
+
+    /** Stop the bounce, then name-and-save box (My Vocals + export). */
+    private fun finishMixRecording() {
+        if (!mixRecording) return
+        mixRecording = false
+        val stereo = player.stopMixCapture()
+        player.stopTransport()
+        updateTransport()
+        if (stereo.isEmpty()) {
+            setStatus("Nothing was recorded. Tap ● Record Whole Mix and let it play.")
+            return
+        }
+        val seconds = stereo.size / 2 / AudioPlayer.SAMPLE_RATE
+        showTextInput(
+            "Name this whole-mix recording ($seconds seconds)",
+            VocalNaming.suggestedMixName(project.name),
+            false
+        ) { name ->
+            try {
+                val bytes = EngineBridge.writeWav(stereo, 2)
+                val fileName = uniqueMediaName(
+                    vocalsDir(), safeFileName(name) + ".wav"
+                )
+                File(vocalsDir(), fileName).writeBytes(bytes)
+                // Also ready to export/share straight away.
+                val exportFile = File(exportsDir(), fileName)
+                exportFile.writeBytes(bytes)
+                vocalAudio[fileName] = EngineBridge.readWav(bytes)
+                lastVocalFile = fileName
+                // A mix is already finished: load it back Clean, so
+                // no extra vocal effect is put on top of it.
+                try {
+                    val holder = Project(name = "vocal-library-entry")
+                    holder.vocalClips.add(
+                        VocalClip(
+                            fileName, 0, VocalPreset.CLEAN, 0.9f,
+                            VocalChain.paramsFor(VocalPreset.CLEAN)
+                        )
+                    )
+                    vocalSidecar(fileName)
+                        .writeText(EngineBridge.saveProject(holder))
+                } catch (e: Exception) {
+                    // Sidecar is a bonus; the WAV is saved either way.
+                }
+                scheduleAutosave()
+                setStatus(
+                    "Whole mix saved as \"$fileName\" in My Vocals " +
+                        "($seconds seconds) and ready to export."
+                )
+                showChoice(
+                    "Whole mix saved: $fileName",
+                    listOf("Export / share it now", "Done")
+                ) { index ->
+                    if (index == 0) shareFile(exportFile, "audio/wav")
+                }
+            } catch (e: Exception) {
+                setStatus("Saving the whole mix failed: ${e.message}")
+            }
+        }
+    }
+
+    /** Big obvious rename for a vocal track (track list + grid). */
+    private fun renameVocalTrack(track: VocalTrack) {
+        showTextInput("Rename vocal track", track.name, false) { name ->
+            val clean = name.trim()
+            if (clean.isEmpty()) return@showTextInput
+            track.name = clean
+            scheduleAutosave()
+            refreshContent()
+            setStatus("Track renamed to \"$clean\". Saved ✓")
+        }
     }
 
     private fun togglePlay() {
@@ -1413,7 +1719,7 @@ class MainActivity : Activity() {
 
     private fun showPatternChoice() {
         val options = project.patterns.mapIndexed { index, eachPattern ->
-            "${index + 1}. ${eachPattern.name} (${eachPattern.lengthSteps} steps)"
+            "${index + 1}. ${eachPattern.name} (${GridLength.label(eachPattern.lengthSteps)})"
         }
         showChoice("Choose a pattern", options) { index ->
             selectPattern(index)
@@ -2796,9 +3102,21 @@ class MainActivity : Activity() {
         refreshSimpleRecordButtons()
     }
 
-    /** While the loop plays, remember where in it recording started. */
+    /**
+     * While the loop plays, remember where in the GRID recording
+     * started. The playhead may be further along than one grid
+     * (song mode, or Play Vocals looping a longer vocal over a
+     * 32-step grid), so it wraps into this pattern's length —
+     * quantize then lands notes on the right blocks of the grid.
+     */
     private fun captureSimpleStartOffset(session: SimpleRecordSession) {
-        session.startOffsetSteps = if (player.playing) player.currentStep else 0.0
+        val gridSteps = project.patterns.getOrNull(session.patternIndex)
+            ?.lengthSteps?.coerceAtLeast(1) ?: GridLength.DEFAULT_STEPS
+        session.startOffsetSteps = if (player.playing) {
+            player.currentStep.mod(gridSteps.toDouble())
+        } else {
+            0.0
+        }
     }
 
     private fun finishSimpleRecord(quiet: Boolean = false) {
@@ -3483,7 +3801,7 @@ class MainActivity : Activity() {
                 }
             })
             controls.addView(btn("Add Section Label ▾", 17f) {
-                showChoice("Label which bar?", (1..16).map { "Bar $it" }) { barIndex ->
+                showChoice("Label which bar?", (1..SONG_BARS).map { "Bar $it" }) { barIndex ->
                     showChoice("Section name", listOf(
                         "Intro", "Verse", "Pre-Chorus", "Chorus", "Drop",
                         "Breakdown", "Bridge", "Outro"
@@ -3623,9 +3941,10 @@ class MainActivity : Activity() {
         val params = vocalParams
         simpleDialog(
             "Vocal Rack — every voice effect",
-            "Preset: ${Names.vocalPreset(vocalPreset)}. Macros Cluster / Monster / " +
-                "Grit / Metal / Space / Words are on the Vocals tab; everything " +
-                "else lives here. Every knob is heard live while the vocal plays."
+            "Preset: ${Names.vocalPreset(vocalPreset)}. Pitch, Tone and the " +
+                "Cluster / Monster / Grit / Metal / Space / Words sliders are " +
+                "at the top of the Vocals tab adjustments; everything else " +
+                "lives here. Every knob is heard live while the vocal plays."
         ) { controls, _ ->
             fun pct(name: String, get: () -> Float, set: (Float) -> Unit) {
                 controls.addView(sliderRow(
@@ -3695,11 +4014,15 @@ class MainActivity : Activity() {
             })
             controls.addView(label("Shape the voice more", 18f, bold = true))
             controls.addView(sliderRow(
-                "Pitch shift",
+                "Pitch (higher / lower)",
                 ((params.pitchShift + 12) / 24 * 100).roundToInt(),
                 { percent ->
                     val semis = (percent / 100.0 * 24 - 12).roundToInt()
-                    if (semis == 0) "Normal" else "%+d notes".format(semis)
+                    when {
+                        semis > 0 -> "+$semis higher"
+                        semis < 0 -> "$semis lower"
+                        else -> "Normal"
+                    }
                 }
             ) { percent ->
                 params.pitchShift = (percent / 100.0 * 24 - 12).roundToInt().toDouble()
@@ -3718,7 +4041,7 @@ class MainActivity : Activity() {
             })
             controls.addView(hint("Formant is approximated with tone shaping in this version."))
             controls.addView(sliderRow(
-                "Tone EQ",
+                "Tone (darker / brighter)",
                 ((params.toneEq + 1) * 50).roundToInt(),
                 { percent ->
                     when {
@@ -3832,7 +4155,7 @@ class MainActivity : Activity() {
     private fun normalizeProject(target: Project) {
         TrackMix.ensureTracks(target)
         if (target.patterns.isEmpty()) {
-            target.patterns.add(ProjectFactory.emptyPattern("Pattern 1", 16))
+            target.patterns.add(ProjectFactory.emptyPattern("Pattern 1"))
         }
         // Channel rows are song-wide: every pattern has the same number of
         // rows (1..24), so a row means the same sound everywhere.
@@ -3840,7 +4163,10 @@ class MainActivity : Activity() {
         rowCount = rowCount.coerceIn(1, MAX_CHANNELS)
         val template = target.patterns.firstOrNull { it.channels.size == rowCount }
         for (eachPattern in target.patterns) {
-            eachPattern.lengthSteps = eachPattern.lengthSteps.coerceIn(16, 64)
+            // Old songs keep their grid length exactly (16 stays
+            // 16); only an odd non-choice length rounds up to the
+            // next even choice so the loop stays musical.
+            eachPattern.lengthSteps = GridLength.normalize(eachPattern.lengthSteps)
             while (eachPattern.channels.size > rowCount) {
                 eachPattern.channels.removeAt(eachPattern.channels.size - 1)
             }
@@ -3871,7 +4197,7 @@ class MainActivity : Activity() {
             copy.notes.clear()
             target.channels.add(copy)
         }
-        target.lengthSteps = target.lengthSteps.coerceIn(16, 64)
+        target.lengthSteps = GridLength.normalize(target.lengthSteps)
     }
 
     private fun autosaveFile(): File = File(filesDir, "autosave.json")
@@ -4035,6 +4361,12 @@ class MainActivity : Activity() {
         } ?: SimpleRecord.DEFAULT_QUANTIZE
         overdubCountIn = prefs.getBoolean("overdubCountIn", true)
         overdubMetronome = prefs.getBoolean("overdubMetronome", false)
+        vocalAloneCountIn = prefs.getBoolean(
+            "vocalAloneCountIn", VocalRecordModes.ALONE_COUNT_IN_DEFAULT
+        )
+        vocalAloneMetronome = prefs.getBoolean(
+            "vocalAloneMetronome", VocalRecordModes.ALONE_METRONOME_DEFAULT
+        )
         takeMode = TakeMode.values().firstOrNull {
             it.name == prefs.getString("takeMode", null)
         } ?: TakeMode.LAYER
@@ -4086,6 +4418,8 @@ class MainActivity : Activity() {
                 .putString("quantizeStrength", quantizeStrength.name)
                 .putBoolean("overdubCountIn", overdubCountIn)
                 .putBoolean("overdubMetronome", overdubMetronome)
+                .putBoolean("vocalAloneCountIn", vocalAloneCountIn)
+                .putBoolean("vocalAloneMetronome", vocalAloneMetronome)
                 .putString("takeMode", takeMode.name)
                 .putInt("selectedVocalTrackId", selectedVocalTrackId)
                 .putInt("currentPattern", currentPatternIndex)
@@ -4112,6 +4446,16 @@ class MainActivity : Activity() {
     // =====================================================================
 
     private fun pollPlayhead() {
+        if (mixRecording) {
+            // Stopped from the top transport, or the 5-minute cap:
+            // finish and offer the name-and-save box by itself.
+            if (!player.playing || !player.mixCapturing) {
+                finishMixRecording()
+            } else {
+                mixRecordButton?.text =
+                    "■ Stop — Save Whole Mix (${player.mixCaptureSeconds}s)"
+            }
+        }
         // Record My Keys runs on its own clock (Play not needed):
         // keep the Done button's count/bar current, click the
         // metronome if it is on, in both rotations, playing or not.
@@ -4216,12 +4560,16 @@ class MainActivity : Activity() {
         }
         val addPatternButton = btn("Add Pattern", 17f) {
             val newPattern = ProjectFactory.emptyPattern(
-                "Pattern ${project.patterns.size + 1}", 16
+                "Pattern ${project.patterns.size + 1}"
             )
             project.patterns.add(newPattern)
             selectPattern(project.patterns.size - 1)
             refreshContent()
-            setStatus("New empty pattern added. Tap squares to put notes in, or load a loop from the Loops tab.")
+            setStatus(
+                "New empty pattern added — grid is " +
+                    "${GridLength.label(newPattern.lengthSteps)}. Tap squares " +
+                    "to put notes in, or load a loop from the Loops tab."
+            )
         }
         val renameButton = btn("Rename", 17f) {
             showTextInput("Pattern name", currentPattern.name, false) { name ->
@@ -4252,15 +4600,40 @@ class MainActivity : Activity() {
             }
         }
 
-        val lengthButton = btn("Length: ${currentPattern.lengthSteps} steps ▾", 17f) {
+        val lengthButton = btn(
+            "Grid length: ${GridLength.label(currentPattern.lengthSteps)} ▾", 17f
+        ) {
             showChoice(
-                "How long is this pattern? (16 steps = 1 bar)",
-                listOf("16 steps (1 bar)", "32 steps (2 bars)", "64 steps (4 bars)")
+                "How long is the grid before it repeats? " +
+                    "(16 steps = 1 bar of music)",
+                listOf(
+                    "16 steps (1 bar) — short loop",
+                    "32 steps (2 bars) — normal",
+                    "64 steps (4 bars) — long"
+                )
             ) { index ->
-                currentPattern.lengthSteps = listOf(16, 32, 64)[index]
+                currentPattern.lengthSteps = GridLength.CHOICES[index]
                 stepPage = 0
+                val keptPastEnd = currentPattern.channels.sumOf { channel ->
+                    channel.notes.count {
+                        it.startStep >= currentPattern.lengthSteps
+                    }
+                }
+                scheduleAutosave()
                 refreshContent()
-                setStatus("Pattern is now ${currentPattern.lengthSteps} steps long.")
+                setStatus(
+                    "Grid is now ${GridLength.label(currentPattern.lengthSteps)} " +
+                        "long, then it repeats." +
+                        if (keptPastEnd > 0) {
+                            " $keptPastEnd " +
+                                "${if (keptPastEnd == 1) "note" else "notes"} " +
+                                "past the end ${if (keptPastEnd == 1) "is" else "are"} " +
+                                "kept safe but will not play until you make " +
+                                "the grid longer again."
+                        } else {
+                            ""
+                        }
+                )
             }
         }
         val pageDownButton = btn("◀ Steps", 17f) {
@@ -4270,7 +4643,10 @@ class MainActivity : Activity() {
             }
         }
         val pageLabel = label(
-            "Steps ${stepPage * 16 + 1}–${minOf(currentPattern.lengthSteps, stepPage * 16 + 16)}",
+            "Steps ${stepPage * 16 + 1}–" +
+                "${minOf(currentPattern.lengthSteps, stepPage * 16 + 16)} " +
+                "of ${currentPattern.lengthSteps} " +
+                "(bar ${stepPage + 1} of ${GridLength.bars(currentPattern.lengthSteps)})",
             17f, bold = true
         )
         pageLabel.gravity = Gravity.CENTER
@@ -4517,12 +4893,33 @@ class MainActivity : Activity() {
             ),
             weightedButtonRow(
                 60,
-                btn("▶ Play Vocals + Music", 17f) {
-                    playMusicVocals(true, true, vocalStartBar)
-                } to 1.2f,
-                btn("● Record Vocal Over Music", 17f) {
+                btn(
+                    if (recording) "■ Stop — Keep This Take"
+                    else "● Record Vocals Alone (NO music)", 17f
+                ) { showRecordVocalsAlone() } to 1f
+            ),
+            weightedButtonRow(
+                72,
+                btn(
+                    if (player.playing && player.patternVocalsPlaying) {
+                        "■ Stop Vocals + Grid Music"
+                    } else {
+                        "▶ Play Vocals (with grid music)"
+                    }, 18f
+                ) { togglePlayVocalsOnGrid() }.also { button ->
+                    patternPlayVocalsButton = button
+                    setButtonActive(
+                        button,
+                        player.playing && player.patternVocalsPlaying,
+                        danger = true
+                    )
+                } to 1f
+            ),
+            weightedButtonRow(
+                60,
+                btn("● Record Over Music", 17f) {
                     showRecordVocalOverMusic()
-                } to 1.3f
+                } to 1f
             ),
             hint(
                 "Record My Keys: tap a row name in the grid (or Row to fill) " +
@@ -4546,7 +4943,8 @@ class MainActivity : Activity() {
                     "Scroll sideways or down for more channels."
             ),
             hint(cpuHintText()),
-            gridScroll
+            gridScroll,
+            *patternVocalTrackViews().toTypedArray()
         )
         refreshStepColors(-1)
         return view
@@ -4762,7 +5160,7 @@ class MainActivity : Activity() {
         for (loop in loops) {
             val noteCount = loop.channels.sumOf { it.notes.size }
             val loopButton = btn(
-                "${loop.name}\n${loop.lengthSteps} steps · $noteCount notes",
+                "${loop.name}\n${GridLength.label(loop.lengthSteps)} · $noteCount notes",
                 18f
             ) {
                 showChoice(
@@ -4943,11 +5341,20 @@ class MainActivity : Activity() {
         restColumn.addView(
             weightedRow(
                 56,
+                btn(
+                    if (recording) "■ Stop — Keep This Take"
+                    else "● Record Vocals Alone (NO music)", 16f
+                ) { showRecordVocalsAlone() } to 1f
+            )
+        )
+        restColumn.addView(
+            weightedRow(
+                56,
                 btn("▶ Vocals + Music, Record Keys Over It", 16f) {
                     playMusicVocals(true, true, vocalStartBar)
                     if (simpleSession == null) startSimpleRecord()
                 } to 1.6f,
-                btn("● Record Vocal Over Music", 16f) {
+                btn("● Record Over Music", 16f) {
                     showRecordVocalOverMusic()
                 } to 1.2f
             )
@@ -5086,7 +5493,10 @@ class MainActivity : Activity() {
             val length = maxOf(1, pattern.lengthSteps)
             val startStep = floor(player.currentStep).toInt().mod(length)
             recordingNotes[midi] = RecordingNote(
-                selectedChannelIndex, startStep, player.currentStep, velocity
+                selectedChannelIndex, startStep,
+                // Wrap into the grid: the playhead can be past one
+                // grid while Play Vocals loops a longer vocal.
+                player.currentStep.mod(length.toDouble()), velocity
             )
         } else if (recordArm && !player.playing) {
             setStatus(
@@ -5127,7 +5537,8 @@ class MainActivity : Activity() {
         val targetPattern = pattern
         val targetChannel = targetPattern.channels.getOrNull(recorded.channelIndex) ?: return
         val length = maxOf(1, targetPattern.lengthSteps)
-        var heldSteps = player.currentStep - recorded.startStepFloat
+        var heldSteps = player.currentStep.mod(length.toDouble()) -
+            recorded.startStepFloat
         if (heldSteps < 0) heldSteps += length
         val noteLength = heldSteps.coerceIn(0.25, length.toDouble())
         val layerId = currentPassLayerId ?: run {
@@ -5549,7 +5960,8 @@ class MainActivity : Activity() {
         }
         val pageLabel = label(
             "Steps ${pianoPage * pianoVisibleSteps + 1}–" +
-                "${minOf(currentPattern.lengthSteps, (pianoPage + 1) * pianoVisibleSteps)}",
+                "${minOf(currentPattern.lengthSteps, (pianoPage + 1) * pianoVisibleSteps)} " +
+                "of ${currentPattern.lengthSteps}",
             17f, bold = true
         )
         pageLabel.gravity = Gravity.CENTER
@@ -5688,10 +6100,14 @@ class MainActivity : Activity() {
         }
         val addPatternButton = btn("Add Pattern", 17f) {
             project.patterns.add(
-                ProjectFactory.emptyPattern("Pattern ${project.patterns.size + 1}", 16)
+                ProjectFactory.emptyPattern("Pattern ${project.patterns.size + 1}")
             )
             refreshContent()
-            setStatus("New pattern added. Tap its name to edit it.")
+            setStatus(
+                "New pattern added — grid is " +
+                    "${GridLength.label(GridLength.DEFAULT_STEPS)}. " +
+                    "Tap its name to edit it."
+            )
         }
 
         val grid = LinearLayout(this)
@@ -5833,7 +6249,16 @@ class MainActivity : Activity() {
                 64,
                 btn(
                     if (recording) "■ Stop — Keep This Take"
-                    else "● Record Vocal Over Music", 18f
+                    else "● Record Vocals Alone (NO music)", 18f
+                ) { showRecordVocalsAlone() } to 1f
+            )
+        )
+        songViews.add(
+            weightedButtonRow(
+                64,
+                btn(
+                    if (recording) "■ Stop — Keep This Take"
+                    else "● Record Over Music", 18f
                 ) { showRecordVocalOverMusic() } to 1.3f,
                 btn("🎹 Make Music Over Vocal ▾", 17f) {
                     showMakeMusicOverVocal()
@@ -5923,12 +6348,16 @@ class MainActivity : Activity() {
                 showChoice(
                     "No takes on \"${track?.name ?: "Vocal"}\" yet",
                     listOf(
-                        "Record a take over the music from bar ${bar + 1}",
+                        "Record vocals ALONE from bar ${bar + 1} (NO music plays)",
+                        "Record over the music from bar ${bar + 1}",
                         "Go to the Vocals tab"
                     )
                 ) { index ->
-                    if (index == 0) startVocalTake(overMusic = true, punchIn = false)
-                    else showTab(Tab.VOCAL)
+                    when (index) {
+                        0 -> startVocalTake(overMusic = false, punchIn = false)
+                        1 -> startVocalTake(overMusic = true, punchIn = false)
+                        else -> showTab(Tab.VOCAL)
+                    }
                 }
             }
             clips.size == 1 -> {
@@ -6172,11 +6601,12 @@ class MainActivity : Activity() {
      * (and the other vocal tracks) play. Plain choices, count-in from
      * the shared setting, take auto-added to the song on that track.
      */
-    private fun showRecordVocalOverMusic() {
+    /** True when the tap just stopped a take / cancelled a count-in. */
+    private fun vocalRecordTapHandled(): Boolean {
         if (recording) {
             stopRecording(save = true)
-            if (currentTab == Tab.VOCAL) refreshContent()
-            return
+            refreshContent()
+            return true
         }
         if (vocalCountInPending) {
             vocalCountInToken++
@@ -6184,16 +6614,32 @@ class MainActivity : Activity() {
             autoAddVocalTake = false
             refreshContent()
             setStatus("Count-in cancelled. Nothing recorded.")
-            return
+            return true
         }
+        return false
+    }
+
+    /**
+     * Record Vocals Alone: NO music playback at all. Any playing
+     * music stops first, and it is silent by default — count-in /
+     * metronome clicks only if turned on for alone recording.
+     */
+    private fun showRecordVocalsAlone() {
+        if (vocalRecordTapHandled()) return
+        startVocalTake(overMusic = false, punchIn = false)
+    }
+
+    /** Record Over Music: music + other vocal tracks play along. */
+    private fun showRecordVocalOverMusic() {
+        if (vocalRecordTapHandled()) return
         val track = selectedVocalTrack()
         showChoice(
-            "Record a new take onto \"${track.name}\" — how?",
+            "Record over the music onto \"${track.name}\" — how?",
             listOf(
                 "Over the music from bar ${vocalStartBar + 1} " +
                     "(count-in, then music + other vocals play)",
                 "Over the music right where it is playing now (punch in)",
-                "Just my voice, no music"
+                "No music — record vocals ALONE instead"
             )
         ) { index ->
             when (index) {
@@ -6203,6 +6649,41 @@ class MainActivity : Activity() {
             }
         }
     }
+
+    /** Alone-recording click toggles (both start Off = silent). */
+    private fun vocalAloneCountInButton(): Button =
+        btn(
+            "Alone count-in clicks: ${if (vocalAloneCountIn) "On" else "Off"} ▾",
+            16f
+        ) { button ->
+            showChoice(
+                "Count-in clicks before recording vocals ALONE? " +
+                    "(Off = silent, starts straight away)",
+                listOf("Off — silent, start straight away", "On — one bar of clicks first")
+            ) { index ->
+                vocalAloneCountIn = index == 1
+                (button as? Button)?.text =
+                    "Alone count-in clicks: ${if (vocalAloneCountIn) "On" else "Off"} ▾"
+                savePreferences()
+            }
+        }
+
+    private fun vocalAloneMetronomeButton(): Button =
+        btn(
+            "Alone metronome clicks: ${if (vocalAloneMetronome) "On" else "Off"} ▾",
+            16f
+        ) { button ->
+            showChoice(
+                "Metronome clicks while recording vocals ALONE? " +
+                    "(Off = silent, just your voice)",
+                listOf("Off — silent, just my voice", "On — click on every beat")
+            ) { index ->
+                vocalAloneMetronome = index == 1
+                (button as? Button)?.text =
+                    "Alone metronome clicks: ${if (vocalAloneMetronome) "On" else "Off"} ▾"
+                savePreferences()
+            }
+        }
 
     private fun startVocalTake(overMusic: Boolean, punchIn: Boolean) {
         if (recording || beatboxRecording) {
@@ -6235,6 +6716,12 @@ class MainActivity : Activity() {
     ) {
         val beatMs = (60000.0 / project.bpm.coerceIn(40.0, 240.0)).toLong()
         val stepsPerBar = project.stepsPerBar.coerceIn(4, 32)
+        val plan = VocalRecordModes.plan(
+            if (overMusic) VocalRecordMode.OVER_MUSIC else VocalRecordMode.ALONE,
+            aloneCountIn = vocalAloneCountIn,
+            aloneMetronome = vocalAloneMetronome,
+            overMusicCountIn = overdubCountIn
+        )
         fun go(startBar: Int, playMusic: Boolean) {
             pendingVocalStartBar = startBar
             vocalStartBar = startBar
@@ -6244,15 +6731,21 @@ class MainActivity : Activity() {
                 updateTransport()
             }
             startRecording()
+            if (plan.metronomeClicks) startVocalAloneMetronome(beatMs)
             if (currentTab == Tab.VOCAL) refreshContent()
             setStatus(
                 "Recording a new take onto \"${track.name}\" at bar " +
                     "${startBar + 1}. " +
-                    if (playMusic) {
-                        "Music and the other vocal tracks keep playing — " +
-                            "headphones on! Tap Stop when you are done."
-                    } else {
-                        "Just your voice. Tap Stop when you are done."
+                    when {
+                        playMusic ->
+                            "Music and the other vocal tracks keep playing — " +
+                                "headphones on! Tap Stop when you are done."
+                        plan.mode == VocalRecordMode.ALONE ->
+                            "Vocals ALONE — no music playing" +
+                                (if (plan.metronomeClicks) ", metronome clicks on"
+                                 else ", silent") +
+                                ". Tap Stop when you are done."
+                        else -> "Just your voice. Tap Stop when you are done."
                     }
             )
         }
@@ -6282,11 +6775,15 @@ class MainActivity : Activity() {
                 }
             }
             else -> {
-                if (player.playing) {
-                    player.stopTransport()
+                // ALONE: no music playback, no matter what was
+                // playing. Stop the song and any vocal preview
+                // first; silent unless alone clicks were turned on.
+                if (plan.stopMusicFirst) {
+                    if (player.playing) player.stopTransport()
+                    stopPreview()
                     updateTransport()
                 }
-                if (overdubCountIn) {
+                if (plan.countInClicks) {
                     countInThen(4 * beatMs, beatMs) {
                         go(vocalStartBar, playMusic = false)
                     }
@@ -6322,6 +6819,19 @@ class MainActivity : Activity() {
                 go()
             }
         }, totalMs)
+    }
+
+    /** Metronome clicks while recording alone; stops with the take. */
+    private fun startVocalAloneMetronome(beatMs: Long) {
+        val token = ++vocalAloneMetronomeToken
+        var beat = 0
+        fun click() {
+            if (!recording || token != vocalAloneMetronomeToken) return
+            previewNote(InstrumentId.RIM, if (beat % 4 == 0) 84 else 72)
+            beat++
+            handler.postDelayed({ click() }, beatMs)
+        }
+        handler.postDelayed({ click() }, beatMs)
     }
 
     /** Make music over the vocal: keys, beatbox, or tapping blocks. */
@@ -6488,6 +6998,13 @@ class MainActivity : Activity() {
                     trackMute to 0.9f, trackSolo to 0.9f
                 )
             )
+            val renameTrackButton = btn(
+                "✏ Rename Track — ${track.name}", 17f
+            ) { renameVocalTrack(track) }
+            renameTrackButton.setTypeface(
+                renameTrackButton.typeface, Typeface.BOLD
+            )
+            views.add(weightedButtonRow(60, renameTrackButton to 1f))
         }
         views.add(
             weightedButtonRow(
@@ -6634,13 +7151,32 @@ class MainActivity : Activity() {
                 "music row — zipped, all starting at the same time so they " +
                 "line up anywhere."
         ))
+        views.add(weightedButtonRow(64, mixRecordButtonView() to 1f))
+        views.add(hint(
+            "Record Whole Mix (bounce): the grid music and ALL vocal " +
+                "tracks start playing together and everything you hear " +
+                "is recorded. Tap ■ Stop — Save Whole Mix, name it, and " +
+                "it lands in My Vocals, ready to export. Up to 5 minutes."
+        ))
 
-        // The big obvious record workflow.
+        // The big obvious record workflow: two clear choices.
+        val recordAloneButton = btn(
+            when {
+                recording -> "■ Stop — Keep This Take"
+                vocalCountInPending -> "Count-in… tap to cancel"
+                else -> "● Record Vocals Alone (NO music)"
+            }, 20f
+        ) { showRecordVocalsAlone() }
+        recordAloneButton.setTypeface(recordAloneButton.typeface, Typeface.BOLD)
+        styleButton(recordAloneButton, DarkColors.RED_DARK, DarkColors.RED)
+        recordAloneButton.minHeight = dp(72)
+        recordAloneButton.minimumHeight = dp(72)
+        views.add(recordAloneButton)
         val recordOverButton = btn(
             when {
                 recording -> "■ Stop — Keep This Take"
                 vocalCountInPending -> "Count-in… tap to cancel"
-                else -> "● Record Vocal Over Music"
+                else -> "● Record Over Music"
             }, 20f
         ) { showRecordVocalOverMusic() }
         recordOverButton.setTypeface(recordOverButton.typeface, Typeface.BOLD)
@@ -6648,6 +7184,13 @@ class MainActivity : Activity() {
         recordOverButton.minHeight = dp(72)
         recordOverButton.minimumHeight = dp(72)
         views.add(recordOverButton)
+        views.add(
+            weightedButtonRow(
+                56,
+                vocalAloneCountInButton() to 1f,
+                vocalAloneMetronomeButton() to 1f
+            )
+        )
         views.add(
             weightedButtonRow(
                 60,
@@ -6658,12 +7201,15 @@ class MainActivity : Activity() {
             )
         )
         views.add(hint(
-            "Record Vocal Over Music: count-in, then the music and your " +
-                "other vocal tracks play while you sing a new take onto " +
-                "\"${chosenTrack.name}\". It lands in the song by itself — " +
-                "adjust it after with the sliders, or find it in My Vocals. " +
-                "Make Music Over Vocal does it the other way: keys, " +
-                "beatbox or blocks while the vocal plays."
+            "Record Vocals Alone: NO music plays — anything playing " +
+                "stops first, and it is silent unless you turn the " +
+                "alone count-in / metronome clicks on above. " +
+                "Record Over Music: count-in, then the music and your " +
+                "other vocal tracks play while you sing. Either way the " +
+                "take lands on \"${chosenTrack.name}\" in the song by " +
+                "itself — adjust it after with the sliders, or find it " +
+                "in My Vocals. Make Music Over Vocal does it the other " +
+                "way: keys, beatbox or blocks while the vocal plays."
         ))
 
 
@@ -6748,6 +7294,7 @@ class MainActivity : Activity() {
         views.add(hint(Names.vocalPresetDescription(vocalPreset)))
 
         views.add(label("Shape the voice", 18f, bold = true))
+        views.addAll(pitchToneSliderViews())
         views.add(
             sliderRow("Cluster", (vocalParams.cluster * 100).roundToInt(), { "$it%" }) {
                 vocalParams.cluster = it / 100f
@@ -6801,16 +7348,12 @@ class MainActivity : Activity() {
         )
 
         val recordButton = btn(
-            if (recording) "■ Stop — Keep This Take"
-            else "● Record Just My Voice (no music)", 19f
-        ) {
-            if (recording) {
-                stopRecording(save = true)
-                refreshContent()
-            } else {
-                startVocalTake(overMusic = false, punchIn = false)
-            }
-        }
+            when {
+                recording -> "■ Stop — Keep This Take"
+                vocalCountInPending -> "Count-in… tap to cancel"
+                else -> "● Record Vocals Alone (NO music)"
+            }, 19f
+        ) { showRecordVocalsAlone() }
         styleButton(recordButton, DarkColors.RED_DARK, DarkColors.RED)
         recordButton.minHeight = dp(68)
         views.add(recordButton)
@@ -6829,8 +7372,8 @@ class MainActivity : Activity() {
             when {
                 recording -> "Recording your voice..."
                 lastVocalFile != null -> "Last recording: $lastVocalFile"
-                else -> "No vocal recorded yet. Tap ● Record Vocal Over Music " +
-                    "at the top — count-in, music plays, you sing."
+                else -> "No vocal recorded yet. Tap ● Record Vocals Alone " +
+                    "(NO music) or ● Record Over Music at the top."
             },
             17f
         )
@@ -6904,7 +7447,8 @@ class MainActivity : Activity() {
         views.add(label("Takes in this song — comp and layer", 18f, bold = true))
         if (project.vocalClips.isEmpty()) {
             views.add(hint(
-                "None yet. Tap ● Record Vocal Over Music at the top."
+                "None yet. Tap ● Record Vocals Alone (NO music) or " +
+                        "● Record Over Music at the top."
             ))
         }
         for ((clipIndex, clip) in project.vocalClips.withIndex()) {
@@ -7326,6 +7870,14 @@ class MainActivity : Activity() {
                         (saved?.let { "  ·  ${Names.vocalPreset(it.first)}" } ?: ""),
                     17f, bold = true
                 ))
+                val bigRename = btn(
+                    "✏ Rename — ${file.name.removeSuffix(".wav")}", 18f
+                ) {
+                    dialog.dismiss()
+                    renameLibraryVocal(file.name)
+                }
+                bigRename.setTypeface(bigRename.typeface, Typeface.BOLD)
+                controls.addView(weightedButtonRow(64, bigRename to 1f))
                 controls.addView(row(
                     btn("Preview", 16f) { previewLibraryVocal(file.name) },
                     btn("Load Into Song", 16f) {
@@ -7334,10 +7886,6 @@ class MainActivity : Activity() {
                     }
                 ))
                 controls.addView(row(
-                    btn("Rename", 16f) {
-                        dialog.dismiss()
-                        renameLibraryVocal(file.name)
-                    },
                     btn("Export WAV", 16f) { exportLibraryVocal(file) },
                     btn("Delete", 16f) {
                         dialog.dismiss()
@@ -7477,34 +8025,46 @@ class MainActivity : Activity() {
         )
     }
 
+    /**
+     * Rename a saved vocal (file, sidecar, cache, takes in the
+     * song follow). Returns the new file name, or null.
+     */
+    private fun renameVocalFile(fileName: String, requestedName: String): String? {
+        val clean = safeFileName(requestedName)
+        if (clean.isEmpty()) return null
+        val newName = uniqueMediaName(vocalsDir(), "$clean.wav")
+        if (newName == fileName) return fileName
+        return try {
+            val oldFile = File(vocalsDir(), fileName)
+            val newFile = File(vocalsDir(), newName)
+            if (!oldFile.renameTo(newFile)) {
+                newFile.writeBytes(oldFile.readBytes())
+                oldFile.delete()
+            }
+            val oldSidecar = vocalSidecar(fileName)
+            if (oldSidecar.exists()) {
+                oldSidecar.renameTo(vocalSidecar(newName))
+            }
+            vocalAudio.remove(fileName)?.let { vocalAudio[newName] = it }
+            if (lastVocalFile == fileName) lastVocalFile = newName
+            for (clip in project.vocalClips) {
+                if (clip.fileName == fileName) clip.fileName = newName
+            }
+            refreshPlayerMedia()
+            scheduleAutosave()
+            newName
+        } catch (e: Exception) {
+            setStatus("Renaming failed: ${e.message}")
+            null
+        }
+    }
+
     private fun renameLibraryVocal(fileName: String) {
         showTextInput("Rename vocal", fileName.removeSuffix(".wav"), false) { name ->
-            val clean = safeFileName(name)
-            if (clean.isEmpty()) return@showTextInput
-            val newName = uniqueMediaName(vocalsDir(), "$clean.wav")
-            try {
-                val oldFile = File(vocalsDir(), fileName)
-                val newFile = File(vocalsDir(), newName)
-                if (!oldFile.renameTo(newFile)) {
-                    newFile.writeBytes(oldFile.readBytes())
-                    oldFile.delete()
-                }
-                val oldSidecar = vocalSidecar(fileName)
-                if (oldSidecar.exists()) {
-                    oldSidecar.renameTo(vocalSidecar(newName))
-                }
-                vocalAudio.remove(fileName)?.let { vocalAudio[newName] = it }
-                if (lastVocalFile == fileName) lastVocalFile = newName
-                for (clip in project.vocalClips) {
-                    if (clip.fileName == fileName) clip.fileName = newName
-                }
-                refreshPlayerMedia()
-                scheduleAutosave()
-                setStatus("Renamed to \"$newName\".")
-                showMyVocals()
-            } catch (e: Exception) {
-                setStatus("Renaming failed: ${e.message}")
-            }
+            val newName = renameVocalFile(fileName, name)
+                ?: return@showTextInput
+            setStatus("Renamed to \"$newName\". Takes in the song follow it.")
+            showMyVocals()
         }
     }
 
@@ -7563,6 +8123,56 @@ class MainActivity : Activity() {
     }
 
     /**
+     * Pitch + Tone, right at the TOP of the vocal adjustments so
+     * they are obvious: Pitch moves the whole voice higher/lower
+     * (length stays the same), Tone makes it darker/brighter.
+     * Both are heard live while the vocal plays — preview and song
+     * read the params every block and glide smoothly, no restart.
+     */
+    private fun pitchToneSliderViews(): List<View> = listOf(
+        sliderRow(
+            "Pitch",
+            ((vocalParams.pitchShift + 12) / 24 * 100).roundToInt(),
+            { percent ->
+                val semis = (percent / 100.0 * 24 - 12).roundToInt()
+                when {
+                    semis > 0 -> "+$semis higher"
+                    semis < 0 -> "$semis lower"
+                    else -> "Normal"
+                }
+            }
+        ) { percent ->
+            vocalParams.pitchShift =
+                (percent / 100.0 * 24 - 12).roundToInt().toDouble()
+            applyVocalTweaksToClip()
+        },
+        hint(
+            "Pitch: left = lower voice, right = higher voice. " +
+                "Move it while the vocal plays — heard right away."
+        ),
+        sliderRow(
+            "Tone",
+            ((vocalParams.toneEq + 1) * 50).roundToInt(),
+            { percent ->
+                when {
+                    percent < 25 -> "Much darker"
+                    percent < 45 -> "Darker"
+                    percent > 75 -> "Much brighter"
+                    percent > 55 -> "Brighter"
+                    else -> "Original"
+                }
+            }
+        ) { percent ->
+            vocalParams.toneEq = (percent / 50f - 1f).coerceIn(-1f, 1f)
+            applyVocalTweaksToClip()
+        },
+        hint(
+            "Tone: left = darker and heavier, right = brighter and " +
+                "sharper. Move it while the vocal plays — heard right away."
+        )
+    )
+
+    /**
      * Pop-up adjustment panel for the chosen preset: big sliders with plain
      * labels and values. Opens when a preset is chosen; tweaks apply live
      * to the current vocal clip and to preview playback.
@@ -7580,6 +8190,7 @@ class MainActivity : Activity() {
 
         val sliders = LinearLayout(this)
         sliders.orientation = LinearLayout.VERTICAL
+        for (view in pitchToneSliderViews()) sliders.addView(view)
         sliders.addView(
             sliderRow("Cluster", (vocalParams.cluster * 100).roundToInt(), { "$it%" }) {
                 vocalParams.cluster = it / 100f
@@ -7840,6 +8451,7 @@ class MainActivity : Activity() {
 
     private fun stopRecording(save: Boolean) {
         if (!recording && audioRecord == null) return
+        vocalAloneMetronomeToken++
         recording = false
         val recorder = audioRecord
         audioRecord = null
@@ -7879,12 +8491,15 @@ class MainActivity : Activity() {
             }
         }
         val fileName = "vocal-${System.currentTimeMillis()}.wav"
+        var savedSeconds = 0
+        var suggestedName: String? = null
         try {
             val file = File(vocalsDir(), fileName)
             file.writeBytes(EngineBridge.writeWav(samples, 1))
             vocalAudio[fileName] = samples
             lastVocalFile = fileName
             val seconds = total / AudioPlayer.SAMPLE_RATE
+            savedSeconds = seconds
             if (autoAddVocalTake) {
                 // New take lands in the song by itself, on its track.
                 autoAddVocalTake = false
@@ -7898,6 +8513,9 @@ class MainActivity : Activity() {
                         track.params.copy(), trackId = track.id
                     )
                 )
+                suggestedName = VocalNaming.suggestedTakeName(
+                    track.name, TrackMix.takesOn(project, track.id).size
+                )
                 pendingVocalTrackId = null
                 pendingVocalStartBar = null
                 player.refreshVocals(vocalAudio)
@@ -7909,6 +8527,9 @@ class MainActivity : Activity() {
                         "record another take over it, or find it in My Vocals."
                 )
             } else {
+                suggestedName = VocalNaming.suggestedTakeName(
+                    selectedVocalTrack().name, 1
+                )
                 player.refreshVocals(vocalAudio)
                 setStatus(
                     "Vocal saved ($seconds seconds). Tap Play Vocal With " +
@@ -7917,6 +8538,28 @@ class MainActivity : Activity() {
             }
         } catch (e: Exception) {
             setStatus("The vocal could not be saved: ${e.message}")
+        }
+        // Name it right now, while it is fresh: name box + Save.
+        // Cancel keeps the automatic name; the big ✏ Rename button
+        // in My Vocals (and the track list) renames it any time.
+        val suggested = suggestedName
+        if (suggested != null) {
+            handler.post {
+                showTextInput(
+                    "Name this vocal take ($savedSeconds seconds) — tap Save",
+                    suggested, false
+                ) { name ->
+                    val target = renameVocalFile(fileName, name)
+                    if (target != null) {
+                        saveVocalSidecar(target)
+                        setStatus(
+                            "Saved as \"$target\" in My Vocals. Rename it " +
+                                "any time with the big ✏ Rename button there."
+                        )
+                        if (currentTab == Tab.VOCAL) refreshContent()
+                    }
+                }
+            }
         }
     }
 

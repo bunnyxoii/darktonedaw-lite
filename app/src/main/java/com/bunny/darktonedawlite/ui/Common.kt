@@ -1,6 +1,7 @@
 package com.bunny.darktonedawlite.ui
 
 import com.bunny.darktonedawlite.engine.Channel
+import com.bunny.darktonedawlite.engine.GridLength
 import com.bunny.darktonedawlite.engine.InstrumentId
 import com.bunny.darktonedawlite.engine.Pattern
 import com.bunny.darktonedawlite.engine.Project
@@ -162,9 +163,31 @@ object Names {
             "Dry centred commands, micro-pitch double, slapback. Words first."
         "GANG_CHANT" ->
             "Choir of the damned: harmonizer stack and big dark hall for chants."
+        "MID_RIOT_SCREAM" ->
+            "Mid riot scream: pitched up just a little, classic cluster, " +
+                "hard-clipped mids. Words still punch through."
+        "MID_CLUSTER_SHOUT" ->
+            "Mid cluster shout: full pitch cluster at your own pitch, " +
+                "crunch distortion, made for shouted hooks."
+        "FACTORY_MID_GROWL" ->
+            "Factory mid growl: pitched down a little, fuzz and metal " +
+                "over a deep monster layer. Heavy and industrial."
+        "HIGH_TERROR_SCREAM" ->
+            "High terror scream: voice pitched way up into a strong " +
+                "distorted cluster. Move Pitch and Tone while it plays."
+        "HIGH_CLUSTER_BANSHEE" ->
+            "High cluster banshee: the wildest high one — full cluster, " +
+                "fuzz and an octave shriek on top."
+        "GLASS_SHRIEK" ->
+            "Glass shriek: bright and metallic, pitched up with shiny " +
+                "space. Tone slider makes it darker or brighter, live."
+        "SIREN_RIOT" ->
+            "Siren riot: pitched highest, telephone/megaphone edge and " +
+                "crunch — like a siren screaming through a riot speaker."
         else ->
             "A vocal effect preset. Use the adjustment sliders to shape it: " +
-                "Cluster, Monster, Grit, Metal, Space and Words."
+                "Pitch and Tone at the top, then Cluster, Monster, Grit, " +
+                "Metal, Space and Words — all heard live while it plays."
     }
 
     val ROOT_NAMES = listOf("C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B")
@@ -200,7 +223,10 @@ object ProjectFactory {
     fun defaultChannel(instrument: InstrumentId): Channel =
         Channel.defaultFor(instrument)
 
-    fun emptyPattern(name: String, lengthSteps: Int = 16): Pattern {
+    /** A new empty grid: 32 steps (2 bars) unless told otherwise. */
+    fun emptyPattern(
+        name: String, lengthSteps: Int = GridLength.DEFAULT_STEPS
+    ): Pattern {
         val channels = InstrumentId.CORE.map { defaultChannel(it) }.toMutableList()
         return Pattern(name, lengthSteps, channels)
     }
@@ -209,7 +235,7 @@ object ProjectFactory {
         return Project(
             name,
             140.0,
-            mutableListOf(emptyPattern("Pattern 1", 16)),
+            mutableListOf(emptyPattern("Pattern 1")),
             mutableListOf(),
             mutableListOf(),
             0.9f
