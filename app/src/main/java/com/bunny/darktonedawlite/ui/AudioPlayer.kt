@@ -468,6 +468,12 @@ class AudioPlayer(
                 samples = if (playing) {
                         val rendered = session.renderBlock(BLOCK_FRAMES)
                         currentStep = session.playheadStep
+                        if (session.patternFinished) {
+                            // Full whole-song grid: played through, stop.
+                            playing = false
+                            patternVocalsPlaying = false
+                            patternVocalTrackIdPlaying = null
+                        }
                         rendered
                     } else {
                         liveSession.renderBlock(BLOCK_FRAMES)

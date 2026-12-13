@@ -115,6 +115,7 @@ import com.bunny.darktonedawlite.ui.KeyboardView
 import com.bunny.darktonedawlite.ui.Names
 import com.bunny.darktonedawlite.ui.PianoRollView
 import com.bunny.darktonedawlite.ui.ProjectFactory
+import com.bunny.darktonedawlite.ui.StepGridView
 import java.io.File
 import java.util.zip.ZipEntry
 import java.util.zip.ZipOutputStream
@@ -401,7 +402,6 @@ class MainActivity : Activity() {
     private var selectedChannelIndex = 5 // Hellektro Bass by default
     private var modeSong = false
     private var recordArm = false
-    private var stepPage = 0
 
     // Keys state
     private var keyboardOctave = 4 // left edge C4
@@ -494,7 +494,7 @@ class MainActivity : Activity() {
     private lateinit var bpmButton: Button
     private lateinit var patternButton: Button
     private val tabButtons = mutableMapOf<Tab, Button>()
-    private var stepButtons: Array<Array<Button?>> = emptyArray()
+    private var stepGridView: StepGridView? = null
     private var stepChannelButtons: Array<Button?> = emptyArray()
     private var lastPlayheadColumn = -2
     private var songCellButtons: List<List<Button>> = emptyList()
@@ -1293,7 +1293,7 @@ class MainActivity : Activity() {
         for ((eachTab, button) in tabButtons) {
             setButtonActive(button, eachTab == tab)
         }
-        stepButtons = emptyArray()
+        stepGridView = null
         stepChannelButtons = emptyArray()
         songCellButtons = emptyList()
         songVocalRows = emptyList()
@@ -1940,7 +1940,6 @@ class MainActivity : Activity() {
             return
         }
         currentPatternIndex = index.coerceIn(0, project.patterns.size - 1)
-        stepPage = 0
         pianoPage = 0
         player.setPattern(currentPatternIndex)
         savePreferences()
@@ -4506,7 +4505,6 @@ class MainActivity : Activity() {
         if (player.playing) player.stopTransport()
         project = newProject
         currentPatternIndex = 0
-        stepPage = 0
         pianoPage = 0
         normalizeProject(project)
         loadMediaCache()
@@ -4590,7 +4588,6 @@ class MainActivity : Activity() {
         rootPc = prefs.getInt("rootPc", 0).coerceIn(0, 11)
         scaleIndex = prefs.getInt("scaleIndex", 0).coerceIn(0, Names.SCALES.size - 1)
         selectedChannelIndex = prefs.getInt("selectedChannel", 5).coerceIn(0, MAX_CHANNELS - 1)
-        stepPage = prefs.getInt("stepPage", 0).coerceAtLeast(0)
         pianoPage = prefs.getInt("pianoPage", 0).coerceAtLeast(0)
         // Scroll places survive recreation too: "key=x,y;key=x,y".
         prefs.getString("scrollPositions", null)?.split(";")?.forEach { entry ->
@@ -4654,7 +4651,6 @@ class MainActivity : Activity() {
                 .putInt("rootPc", rootPc)
                 .putInt("scaleIndex", scaleIndex)
                 .putInt("selectedChannel", selectedChannelIndex)
-                .putInt("stepPage", stepPage)
                 .putInt("pianoPage", pianoPage)
                 .putString(
                     "scrollPositions",
@@ -4766,9 +4762,10 @@ class MainActivity : Activity() {
             )
         }
         val step = player.currentStep
-        if (currentTab == Tab.PATTERN && stepButtons.isNotEmpty()) {
-            val stepInPattern = floor(step).toInt().mod(maxOf(1, pattern.lengthSteps))
-            val column = if (stepInPattern / 16 == stepPage) stepInPattern % 16 else -1
+        if (currentTab == Tab.PATTERN && stepGridView != null) {
+            val stepInPattern = floor(step).toInt()
+                .coerceIn(0, maxOf(0, pattern.lengthSteps - 1))
+            val column = stepInPattern // every step is drawn; column == step
             if (column != lastPlayheadColumn) {
                 lastPlayheadColumn = column
                 refreshStepColors(column)
@@ -4799,8 +4796,12 @@ class MainActivity : Activity() {
 
     private fun buildPatternTab(): View {
         val currentPattern = pattern
-        val pageCount = maxOf(1, (currentPattern.lengthSteps + 15) / 16)
-        stepPage = stepPage.coerceIn(0, pageCount - 1)
+        // The grid is ALWAYS full size: all 64 squares in one
+        // sideways-scrolling grid at the same square size. The
+        // 16/32/64 switch only chooses where the music starts
+        // over — squares past the loop point are dimmed but still
+        // editable (v2.3.2, Bunny's bug + her full-size rule).
+        val shownSteps = GridLength.columnsShown(currentPattern.lengthSteps)
 
         val patternChoiceButton = btn("Pattern: ${currentPattern.name} ▾", 17f) {
             showPatternChoice()
@@ -4850,20 +4851,37 @@ class MainActivity : Activity() {
             }
         }
 
+        fun wholeSongSteps(): Int {
+            val furthest = currentPattern.channels
+                .flatMap { it.notes }.maxOfOrNull { it.startStep.toInt() } ?: 0
+            val vocalEnd = (project.vocalClips.maxOfOrNull { it.startBar + 1 } ?: 0) *
+                project.stepsPerBar
+            return GridLength.wholeSongSteps(
+                maxOf(project.songLengthBars() * project.stepsPerBar, vocalEnd),
+                furthest, project.bpm
+            )
+        }
         val lengthButton = btn(
             "Grid length: ${GridLength.label(currentPattern.lengthSteps)} ▾", 17f
         ) {
             showChoice(
-                "How long is the grid before it repeats? " +
+                "Where does the music start over? Full plays the " +
+                    "whole song through with no loop. (The grid always " +
+                    "shows all 64 squares.) " +
                     "(16 steps = 1 bar of music)",
                 listOf(
                     "16 steps (1 bar) — short loop",
                     "32 steps (2 bars) — normal",
-                    "64 steps (4 bars) — long"
+                    "64 steps (4 bars) — long loop",
+                    "Full — whole 3-minute song (${wholeSongSteps()} steps), no loop"
                 )
             ) { index ->
-                currentPattern.lengthSteps = GridLength.CHOICES[index]
-                stepPage = 0
+                currentPattern.lengthSteps =
+                    if (index < GridLength.CHOICES.size) {
+                        GridLength.CHOICES[index]
+                    } else {
+                        wholeSongSteps()
+                    }
                 val keptPastEnd = currentPattern.channels.sumOf { channel ->
                     channel.notes.count {
                         it.startStep >= currentPattern.lengthSteps
@@ -4872,8 +4890,17 @@ class MainActivity : Activity() {
                 scheduleAutosave()
                 refreshContent()
                 setStatus(
-                    "Grid is now ${GridLength.label(currentPattern.lengthSteps)} " +
-                        "long, then it repeats." +
+                    (if (GridLength.isFull(currentPattern.lengthSteps)) {
+                        "Full grid: ${GridLength.label(currentPattern.lengthSteps)} " +
+                            "— plays through once, no loop. "
+                    } else {
+                        "Music now starts over every " +
+                            "${GridLength.label(currentPattern.lengthSteps)}. "
+                    }) +
+                        "The grid below always shows all 64 squares — " +
+                        "squares past step ${currentPattern.lengthSteps} " +
+                        "are dimmed and will not play until the loop " +
+                        "is longer. Scroll sideways to see them all." +
                         if (keptPastEnd > 0) {
                             " $keptPastEnd " +
                                 "${if (keptPastEnd == 1) "note" else "notes"} " +
@@ -4884,28 +4911,6 @@ class MainActivity : Activity() {
                             ""
                         }
                 )
-            }
-        }
-        val pageDownButton = btn("◀ Steps", 17f) {
-            if (stepPage > 0) {
-                stepPage--
-                savePreferences()
-                refreshContent()
-            }
-        }
-        val pageLabel = label(
-            "Steps ${stepPage * 16 + 1}–" +
-                "${minOf(currentPattern.lengthSteps, stepPage * 16 + 16)} " +
-                "of ${currentPattern.lengthSteps} " +
-                "(bar ${stepPage + 1} of ${GridLength.bars(currentPattern.lengthSteps)})",
-            17f, bold = true
-        )
-        pageLabel.gravity = Gravity.CENTER
-        val pageUpButton = btn("Steps ▶", 17f) {
-            if (stepPage < pageCount - 1) {
-                stepPage++
-                savePreferences()
-                refreshContent()
             }
         }
         val clearButton = btn("Clear Pattern", 17f) {
@@ -4921,40 +4926,26 @@ class MainActivity : Activity() {
             }
         }
 
-        // Step grid: rows = channels, columns = 16 steps on this page.
+        // Step grid: row controls on the left, then the canvas
+        // grid (numbered the whole way, long enough for a whole
+        // 3-minute song in Full) scrolling sideways with them.
         val grid = LinearLayout(this)
-        grid.orientation = LinearLayout.VERTICAL
-
-        // Header row with step numbers.
-        val headerRow = LinearLayout(this)
-        headerRow.orientation = LinearLayout.HORIZONTAL
-        headerRow.gravity = Gravity.CENTER_VERTICAL
-        val headerSpacer = label("Channel · Sound · Shape · Vol (this sound's volume)", 16f, bold = true)
-        headerRow.addView(headerSpacer, LinearLayout.LayoutParams(dp(512), dp(44)))
-        for (column in 0 until 16) {
-            val stepNumber = stepPage * 16 + column + 1
-            val numberLabel = label(
-                if (stepNumber <= currentPattern.lengthSteps) stepNumber.toString() else "",
-                15f
-            )
-            numberLabel.gravity = Gravity.CENTER
-            if ((stepNumber - 1) % 4 == 0) {
-                numberLabel.setTextColor(DarkColors.PURPLE_BRIGHT)
-            }
-            headerRow.addView(numberLabel, LinearLayout.LayoutParams(dp(56), dp(44)))
-        }
-        grid.addView(headerRow)
-
-        stepButtons = Array(currentPattern.channels.size) { arrayOfNulls<Button>(16) }
+        grid.orientation = LinearLayout.HORIZONTAL
+        val controlsColumn = LinearLayout(this)
+        controlsColumn.orientation = LinearLayout.VERTICAL
+        val headerSpacer = label(
+            "Channel · Sound · Shape · Vol (this sound's volume)",
+            16f, bold = true
+        )
+        controlsColumn.addView(
+            headerSpacer, LinearLayout.LayoutParams(dp(512), dp(44))
+        )
         stepChannelButtons = arrayOfNulls(currentPattern.channels.size)
         for ((rowIndex, eachChannel) in currentPattern.channels.withIndex()) {
             val gridRow = LinearLayout(this)
             gridRow.orientation = LinearLayout.HORIZONTAL
             gridRow.gravity = Gravity.CENTER_VERTICAL
             if (rowIndex == selectedChannelIndex) {
-                // The chosen row, highlighted across its whole grid
-                // line: this is the row Record My Keys fills and the
-                // row the keys sound like.
                 gridRow.setBackgroundColor(DarkColors.ACCENT_SOFT)
             }
 
@@ -5063,45 +5054,68 @@ class MainActivity : Activity() {
                 }
             )
 
-            for (column in 0 until 16) {
-                val stepIndex = stepPage * 16 + column
-                val stepButton = btn("", 20f) {
-                    toggleStep(rowIndex, stepIndex)
-                }
-                // Hold a block to adjust that block only.
-                stepButton.setOnLongClickListener {
-                    if (stepIndex < currentPattern.lengthSteps) {
-                        var note = eachChannel.notes.firstOrNull {
-                            it.startStep == stepIndex.toDouble()
-                        }
-                        if (note == null) {
-                            note = NoteEvent(
-                                stepIndex.toDouble(),
-                                ProjectFactory.defaultLength(eachChannel.instrument),
-                                ProjectFactory.defaultMidi(eachChannel.instrument),
-                                0.9f
-                            )
-                            eachChannel.notes.add(note)
-                            refreshStepColors(lastPlayheadColumn)
-                            scheduleAutosave()
-                        }
-                        showBlockAdjust(rowIndex, note)
-                    }
-                    true
-                }
-                stepButtons[rowIndex][column] = stepButton
-                gridRow.addView(
-                    stepButton,
-                    LinearLayout.LayoutParams(dp(56), dp(56)).apply {
-                        setMargins(dp(2), dp(2), dp(2), dp(2))
-                    }
-                )
-            }
-            grid.addView(gridRow)
+            controlsColumn.addView(
+                gridRow,
+                LinearLayout.LayoutParams(dp(512), dp(60))
+            )
         }
+        grid.addView(controlsColumn)
+        val canvasGrid = StepGridView(this)
+        canvasGrid.pattern = currentPattern
+        canvasGrid.shownSteps = shownSteps
+        canvasGrid.selectedRow = selectedChannelIndex
+        canvasGrid.stepInputOn = stepInputOn
+        canvasGrid.stepInput = stepInput
+        canvasGrid.onToggle = { row, step -> toggleStep(row, step) }
+        canvasGrid.onLongPress = { row, step ->
+            val channel = currentPattern.channels[row]
+            var note = channel.notes.firstOrNull {
+                it.startStep == step.toDouble()
+            }
+            if (note == null) {
+                note = NoteEvent(
+                    step.toDouble(),
+                    ProjectFactory.defaultLength(channel.instrument),
+                    ProjectFactory.defaultMidi(channel.instrument),
+                    0.9f
+                )
+                channel.notes.add(note)
+                refreshStepColors(lastPlayheadColumn)
+                scheduleAutosave()
+            }
+            showBlockAdjust(row, note)
+        }
+        stepGridView = canvasGrid
+        grid.addView(
+            canvasGrid,
+            LinearLayout.LayoutParams(
+                dp(GridLength.widthUnits(shownSteps, 60)),
+                dp(44 + currentPattern.channels.size * 60)
+            )
+        )
         val gridScroll = HorizontalScrollView(this)
         gridScroll.addView(grid)
         preserveScroll(gridScroll, "pattern:grid")
+        // Jump one bar (16 squares) sideways at a time; the grid
+        // itself always shows every step, these just scroll it.
+        val barJumpPx = dp(GridLength.widthUnits(16, 60))
+        val pageDownButton = btn("◀ Bar", 17f) {
+            gridScroll.smoothScrollBy(-barJumpPx, 0)
+        }
+        val pageLabel = label(
+            if (GridLength.isFull(currentPattern.lengthSteps)) {
+                "Full whole-song grid — $shownSteps steps, no loop"
+            } else {
+                "Full 64-step grid — starts over at step " +
+                    "${currentPattern.lengthSteps + 1} " +
+                    "(loops every ${GridLength.label(currentPattern.lengthSteps)})"
+            },
+            17f, bold = true
+        )
+        pageLabel.gravity = Gravity.CENTER
+        val pageUpButton = btn("Bar ▶", 17f) {
+            gridScroll.smoothScrollBy(barJumpPx, 0)
+        }
 
         val beatboxButton = btn("Beatbox It — mouth beat to blocks", 18f) {
             showBeatboxDialog()
@@ -5194,7 +5208,7 @@ class MainActivity : Activity() {
                     "one block (★ means adjusted). Tap a channel name to choose it. " +
                     "\"Sound ▾\" changes the instrument, \"Shape\" changes distortion, " +
                     "pitch and tone — notes stay. \"Vol\" is that sound's own volume. " +
-                    "Scroll sideways or down for more channels."
+                    "Scroll sideways for every step of the grid, down for more channels."
             ),
             hint(cpuHintText()),
             gridScroll,
@@ -5215,10 +5229,6 @@ class MainActivity : Activity() {
         }
         val carry = carryBlock
         if (carry != null) {
-            if (stepIndex >= pattern.lengthSteps) {
-                setStatus("That step is past the end of this pattern.")
-                return
-            }
             val targetChannel = pattern.channels[channelIndex]
             selectedChannelIndex = channelIndex
             var note = targetChannel.notes.firstOrNull {
@@ -5269,10 +5279,8 @@ class MainActivity : Activity() {
             return
         }
         val targetPattern = pattern
-        if (stepIndex >= targetPattern.lengthSteps) {
-            setStatus("That step is past the end of this pattern. Make the pattern longer first.")
-            return
-        }
+        // Squares past the loop point are editable too; their notes
+        // just wait until the loop is made longer.
         val targetChannel = targetPattern.channels[channelIndex]
         selectedChannelIndex = channelIndex
         val existing = targetChannel.notes.filter { it.startStep == stepIndex.toDouble() }
@@ -5289,7 +5297,15 @@ class MainActivity : Activity() {
                     0.9f
                 )
             )
-            setStatus("Note on: ${channelLabel(channelIndex)}, step ${stepIndex + 1}.")
+            setStatus(
+                "Note on: ${channelLabel(channelIndex)}, step ${stepIndex + 1}." +
+                    if (stepIndex >= targetPattern.lengthSteps) {
+                        " Past the start-over point, so it will not " +
+                            "play until the loop is longer."
+                    } else {
+                        ""
+                    }
+            )
             if (!player.playing) previewNote(targetChannel.instrument, midi, channelIndex)
         }
         refreshStepColors(lastPlayheadColumn)
@@ -5306,58 +5322,17 @@ class MainActivity : Activity() {
     }
 
     private fun refreshStepColors(playheadColumn: Int) {
-        if (stepButtons.isEmpty()) return
-        val currentPattern = pattern
-        for (rowIndex in stepButtons.indices) {
-            val eachChannel = currentPattern.channels.getOrNull(rowIndex) ?: continue
-            val nameButton = stepChannelButtons.getOrNull(rowIndex)
-            if (nameButton != null) {
-                setButtonActive(nameButton, rowIndex == selectedChannelIndex)
-            }
-            for (column in 0 until 16) {
-                val button = stepButtons[rowIndex].getOrNull(column) ?: continue
-                val stepIndex = stepPage * 16 + column
-                val noteHere = eachChannel.notes.firstOrNull {
-                    floor(it.startStep).toInt() == stepIndex
-                }
-                val active = noteHere != null
-                val isPlayhead = column == playheadColumn
-                val beyond = stepIndex >= currentPattern.lengthSteps
-                button.text = when {
-                    noteHere?.hasBlockAdjustments() == true -> "★"
-                    active -> "●"
-                    else -> ""
-                }
-                if (noteHere?.hasBlockAdjustments() == true) {
-                    button.setTextColor(0xFFFFD54F.toInt())
-                }
-                val fill = when {
-                    beyond -> DarkColors.BG
-                    active && isPlayhead -> DarkColors.RED
-                    active -> DarkColors.channelColor(rowIndex)
-                    isPlayhead -> 0xFF4A2A6E.toInt()
-                    stepIndex % 4 == 0 -> DarkColors.PANEL
-                    else -> DarkColors.PANEL_DARK
-                }
-                val isSelected = stepInputOn && when (stepInput.mode) {
-                    StepInputMode.BLOCK, StepInputMode.ROW ->
-                        rowIndex == stepInput.channelIndex && stepIndex == stepInput.step
-                    StepInputMode.COLUMN -> stepIndex == stepInput.step
-                }
-                val inSelectedRowCol = stepInputOn && when (stepInput.mode) {
-                    StepInputMode.ROW -> rowIndex == stepInput.channelIndex
-                    StepInputMode.COLUMN -> stepIndex == stepInput.step
-                    StepInputMode.BLOCK -> false
-                }
-                val stroke = when {
-                    isSelected -> 0xFFFFD54F.toInt()
-                    inSelectedRowCol -> DarkColors.ACCENT
-                    isPlayhead -> DarkColors.PLAYHEAD
-                    active -> DarkColors.MAGENTA
-                    else -> 0xFF3A1C66.toInt()
-                }
-                styleButton(button, fill, stroke)
-                button.textSize = 20f
+        val view = stepGridView ?: return
+        view.pattern = pattern
+        view.shownSteps = GridLength.columnsShown(pattern.lengthSteps)
+        view.selectedRow = selectedChannelIndex
+        view.playheadColumn = playheadColumn
+        view.stepInputOn = stepInputOn
+        view.stepInput = stepInput
+        view.invalidate()
+        for ((rowIndex, nameButton) in stepChannelButtons.withIndex()) {
+            nameButton?.let {
+                setButtonActive(it, rowIndex == selectedChannelIndex)
             }
         }
     }
@@ -6200,7 +6175,8 @@ class MainActivity : Activity() {
 
     private fun buildPianoTab(): View {
         val currentPattern = pattern
-        val pageCount = maxOf(1, (currentPattern.lengthSteps + pianoVisibleSteps - 1) / pianoVisibleSteps)
+        val pianoFullSteps = GridLength.columnsShown(currentPattern.lengthSteps)
+        val pageCount = maxOf(1, (pianoFullSteps + pianoVisibleSteps - 1) / pianoVisibleSteps) // full grid always
         pianoPage = pianoPage.coerceIn(0, pageCount - 1)
 
         val channelButton = btn("Channel: ${channelLabel(selectedChannelIndex)} ▾", 17f) {
@@ -6220,8 +6196,10 @@ class MainActivity : Activity() {
         }
         val pageLabel = label(
             "Steps ${pianoPage * pianoVisibleSteps + 1}–" +
-                "${minOf(currentPattern.lengthSteps, (pianoPage + 1) * pianoVisibleSteps)} " +
-                "of ${currentPattern.lengthSteps}",
+                "${minOf(pianoFullSteps, (pianoPage + 1) * pianoVisibleSteps)} " +
+                "of $pianoFullSteps" +
+                if (GridLength.isFull(currentPattern.lengthSteps)) " (Full, no loop)"
+                else " (starts over at ${currentPattern.lengthSteps + 1})",
             17f, bold = true
         )
         pageLabel.gravity = Gravity.CENTER
@@ -6277,6 +6255,7 @@ class MainActivity : Activity() {
         roll.channel = channel
         roll.startStep = pianoPage * pianoVisibleSteps
         roll.visibleSteps = pianoVisibleSteps
+        roll.fullSteps = pianoFullSteps
         roll.topMidi = pianoTopMidi
         roll.rootPc = rootPc
         roll.scaleIntervals = Names.SCALES[scaleIndex].second

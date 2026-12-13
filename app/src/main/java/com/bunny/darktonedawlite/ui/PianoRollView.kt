@@ -33,6 +33,7 @@ class PianoRollView(context: Context) : View(context) {
     var channel: Channel? = null
     var startStep: Int = 0
     var visibleSteps: Int = 16
+    var fullSteps: Int = 64
     var topMidi: Int = 83 // bottom row = topMidi - visibleRows + 1 = 60 (C4)
     var visibleRows: Int = 24
     var rootPc: Int = 0
@@ -134,7 +135,7 @@ class PianoRollView(context: Context) : View(context) {
                 }
                 if (dragging) {
                     longPressHandler.removeCallbacks(longPressRunnable)
-                    dragStep = stepAt(event.x).coerceIn(0, maxOf(0, pat.lengthSteps - 1))
+                    dragStep = stepAt(event.x).coerceIn(0, maxOf(0, fullSteps - 1))
                     dragMidi = midiAt(event.y).coerceIn(0, 127)
                     invalidate()
                 }
@@ -166,7 +167,7 @@ class PianoRollView(context: Context) : View(context) {
                         ch.notes.remove(downNote)
                         onChanged?.invoke()
                     }
-                    step in 0 until pat.lengthSteps && midi in 0..127 -> {
+                    step in 0 until fullSteps && midi in 0..127 -> {
                         // Do not stack a second note on the same square.
                         if (noteAt(step, midi) == null) {
                             ch.notes.add(

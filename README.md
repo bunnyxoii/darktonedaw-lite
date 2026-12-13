@@ -32,6 +32,11 @@ Tiny (about 1.4 MB), fast, offline, no account, no subscription, no ads. If your
 
 Nobody made a music maker for our music. So we did — and the lite edition is free for everybody.
 
+## New in v2.3.2 — the grid really gets bigger
+
+- **The grid is always full size (all 64 squares).** Grid length 16 / 32 / 64 only chooses where the music starts over, and **Full** makes the grid long enough for the whole song and plays it through with no loop — the start-over point is marked ↩ in red, squares past it are dimmed but still editable, and ◀ Bar / Bar ▶ jump sideways. (Before, the extra steps hid behind a Steps page button, so the sound got longer but the grid looked the same.)
+- Everything from v2.3.1 stays: big ■ Stop Vocals, pattern only changes by hand, 109 instruments, 36 vocal presets.
+
 ## New in v2.3.1 — big Stop Vocals button, pattern never changes by accident
 
 - **■ Stop Vocals** — one big obvious button everywhere vocals can play: Pattern/grid (top and under the grid), Vocals tab, Playlist, Mixer, Keys, My Vocals and the voice adjust panel. Tap it and the vocals stop right away; music playing with them keeps playing. Play Both / Just Vocals / Play Vocal Track / Preview buttons also turn into ■ Stop while they are playing.
@@ -141,9 +146,9 @@ Playable WAV/M4A, and editable MIDI / stems ZIP / project file for other music m
 
 ## Download — newest version only
 
-**[⬇ Download DarkToneDAW Lite v2.3.1 (APK, about 1.4 MB)](https://github.com/bunnyxoii/darktonedaw-lite/releases/download/v2.3.1/DarkToneDAW-Lite-2.3.1.apk)**
+**[⬇ Download DarkToneDAW Lite v2.3.2 (APK, about 1.4 MB)](https://github.com/bunnyxoii/darktonedaw-lite/releases/download/v2.3.2/DarkToneDAW-Lite-2.3.2.apk)**
 
-v2.3.1 fix: big **■ Stop Vocals** button everywhere vocals play (music keeps playing, vocals stop right away), and your **pattern/song only changes when you change it by hand** — recording, naming, playing or stopping vocals, switching tabs and rotating no longer touch it, with stronger autosave so work is not lost.
+v2.3.2 fix: grid always full size (all 64 squares shown, scroll sideways); 16/32/64 chooses where the music starts over. v2.3.1 fix: big **■ Stop Vocals** button everywhere vocals play (music keeps playing, vocals stop right away), and your **pattern/song only changes when you change it by hand** — recording, naming, playing or stopping vocals, switching tabs and rotating no longer touch it, with stronger autosave so work is not lost.
 
 v2.3: **109 instruments** (46 Dark Industrial / Hellektro — 18 new sounds), **one-tap shaping macros**, **36 vocal presets** (6 new), plugin-style dark tools with rooms generated in code, and Cathedral Gold + Ultraviolet themes — still all synthesised in code, no sample packs, still tiny and free. Everything from v2.2.1 below stays exactly as it was.
 
@@ -152,7 +157,7 @@ v2.2.1 fix: **Record Vocals Alone (NO music)** is now a big obvious button right
 v2.2: **Record My Keys** — pick a row, tap Record, play the keys, tap Done and that row of the chart fills in as blocks (no need to press Play first; Add on top or Replace the row, optional count-in, Light timing help by default, Undo Last Take). **Separate music + vocal tracks** — Play Both / Just Music / Just Vocals, any number of named vocal tracks layered over the music (each with volume, pan, effects, Mute/Solo, Play/Stop, timing nudge and speed % with pitch kept), big **● Record Vocals Alone (NO music)** / **● Record Over Music** and **Make Music Over Vocal**, Sync, and Export Mix / Export Stems right where you work. Everything from v2.1 stays: Keys piano always shows, pop-up Close/Size first, dismissible status, per-sound volume everywhere, and the screen stays exactly where you are working.
 
 1. Tap the download link above.
-2. Open the downloaded `DarkToneDAW-Lite-2.3.1.apk` file and tap **Install** (Android may ask you to allow installing from your browser/files app — that is normal for APK downloads).
+2. Open the downloaded `DarkToneDAW-Lite-2.3.2.apk` file and tap **Install** (Android may ask you to allow installing from your browser/files app — that is normal for APK downloads).
 3. Open **DarkToneDAW Lite** and make something dark. 🦇
 
 Android 7.0 (API 24) or newer. It installs alongside other music apps, keeps your songs when you update, and asks only for microphone permission when you record vocals or beatbox. Older versions are removed on purpose — always download the newest one above. All versions: [Releases](https://github.com/bunnyxoii/darktonedaw-lite/releases).
