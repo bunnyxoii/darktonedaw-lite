@@ -32,6 +32,12 @@ Tiny (about 1.4 MB), fast, offline, no account, no subscription, no ads. If your
 
 Nobody made a music maker for our music. So we did — and the lite edition is free for everybody.
 
+## New in v2.3.3 — play it with a MIDI keyboard/controller
+
+- **A MIDI keyboard/controller controls DarkToneDAW Lite.** Plug in a USB MIDI keyboard, or pair a Bluetooth MIDI keyboard in Android Bluetooth settings first. In the app, tap **🎹 MIDI Keyboard** on the Keys tab (or Project → Information) and tap **Connect**.
+- Your MIDI notes play the chosen row with velocity, the sustain pedal works, and **Record My Keys records your MIDI playing** into the row chart just like the touch keys. **MIDI Learn** can give one knob/slider the master-volume job and remembers it.
+- No MIDI keyboard? Nothing changes — the app still installs and works on low-performance phones exactly as before.
+
 ## New in v2.3.2 — the grid really gets bigger
 
 - **The grid is always full size (all 64 squares).** Grid length 16 / 32 / 64 only chooses where the music starts over, and **Full** makes the grid long enough for the whole song and plays it through with no loop — the start-over point is marked ↩ in red, squares past it are dimmed but still editable, and ◀ Bar / Bar ▶ jump sideways. (Before, the extra steps hid behind a Steps page button, so the sound got longer but the grid looked the same.)
@@ -130,6 +136,7 @@ Playable WAV/M4A, and editable MIDI / stems ZIP / project file for other music m
 - **Block step sequencer** — tap blocks in the grid, up to 24 rows/channels, grid length 16 steps (1 bar), 32 steps (2 bars, the normal new-song length so vocals and music loop evenly) or 64 steps (4 bars), playhead, step input by block/row/column, layer/overdub recording (keys, pads, beatbox, vocal — each pass adds blocks, undo last layer, mute/solo, quantize). Old songs keep their grid length exactly — a 16-step song stays 16 steps
 - **Piano roll** — add, delete and drag notes, scale tints
 - **Playlist** — arrange pattern blocks into a song, vocal row
+- **MIDI keyboard/controller support** — USB or Bluetooth MIDI plays the chosen row, sustain pedal works, MIDI Learn assigns a master-volume knob, and Record My Keys records MIDI playing into the chart. Connect from **🎹 MIDI Keyboard** on Keys or Project → Information.
 - **Wide pop-up keyboard** — 1/3, 1/2 or full screen, key-width and number-of-keys adjustments, scale-lock, record your playing live into the pattern. Your working screen shrinks and stays visible above the keys, like the Android typing keyboard. Works in portrait and landscape.
 - **Separate music + vocal tracks (v2.2)** — Music and Vocals each have Mute/Solo: Play Both, Just Music, or Just Vocals. Any number of named vocal tracks layer over the music, each with its own volume, pan, effects, Mute/Solo, Play/Stop, timing nudge (ms/beats) and speed % with pitch kept; Sync aligns everything to the bar. On the Pattern/grid screen, big **▶ Play Vocals (with grid music)** plays the vocals and the grid music together from the start and loops them evenly (the grid repeats under longer vocals, both restart together; tap **■ Stop Vocals + Grid Music** to stop) — no need to place the pattern in the Playlist first. Two big obvious choices — **● Record Vocals Alone (NO music)** (anything playing stops first, silent by default, optional alone count-in/metronome clicks) and **● Record Over Music** (count-in, music and your other vocal tracks play while you sing a new take onto the chosen track) — it lands in the song by itself, adjust after, comp takes with Use This Take or Layer All Takes, keep them in My Vocals (Load All puts every saved vocal in at once, each on its own track, all playing together). The other way too: **Make Music Over Vocal** records keys or beatbox, or taps blocks, while the vocal plays. Export Mix (whole song WAV) and Export Stems (Music, each vocal track by name, each music row — one ZIP, all starting together) are right on the Vocals, Playlist and Mixer tabs.
 - **Beatbox It** — make the beat with your mouth (boom = kick, ka = snare, tss = hat) and DarkToneDAW Lite fills in the blocks. Swap each row's sound, layer takes on top, mute/solo/undo per layer.
@@ -146,9 +153,9 @@ Playable WAV/M4A, and editable MIDI / stems ZIP / project file for other music m
 
 ## Download — newest version only
 
-**[⬇ Download DarkToneDAW Lite v2.3.2 (APK, about 1.4 MB)](https://github.com/bunnyxoii/darktonedaw-lite/releases/download/v2.3.2/DarkToneDAW-Lite-2.3.2.apk)**
+**[⬇ Download DarkToneDAW Lite v2.3.3 (APK, about 1.4 MB)](https://github.com/bunnyxoii/darktonedaw-lite/releases/download/v2.3.3/DarkToneDAW-Lite-2.3.3.apk)**
 
-v2.3.2 fix: grid always full size (all 64 squares shown, scroll sideways); 16/32/64 chooses where the music starts over. v2.3.1 fix: big **■ Stop Vocals** button everywhere vocals play (music keeps playing, vocals stop right away), and your **pattern/song only changes when you change it by hand** — recording, naming, playing or stopping vocals, switching tabs and rotating no longer touch it, with stronger autosave so work is not lost.
+v2.3.3: **MIDI keyboard/controller support** — plug in USB or pair Bluetooth, tap **🎹 MIDI Keyboard** on Keys or Project → Information, tap Connect, then play/record the chosen row. v2.3.2 fix: grid always full size (all 64 squares shown, scroll sideways); 16/32/64 chooses where the music starts over. v2.3.1 fix: big **■ Stop Vocals** button everywhere vocals play (music keeps playing, vocals stop right away), and your **pattern/song only changes when you change it by hand** — recording, naming, playing or stopping vocals, switching tabs and rotating no longer touch it, with stronger autosave so work is not lost.
 
 v2.3: **109 instruments** (46 Dark Industrial / Hellektro — 18 new sounds), **one-tap shaping macros**, **36 vocal presets** (6 new), plugin-style dark tools with rooms generated in code, and Cathedral Gold + Ultraviolet themes — still all synthesised in code, no sample packs, still tiny and free. Everything from v2.2.1 below stays exactly as it was.
 
@@ -157,10 +164,10 @@ v2.2.1 fix: **Record Vocals Alone (NO music)** is now a big obvious button right
 v2.2: **Record My Keys** — pick a row, tap Record, play the keys, tap Done and that row of the chart fills in as blocks (no need to press Play first; Add on top or Replace the row, optional count-in, Light timing help by default, Undo Last Take). **Separate music + vocal tracks** — Play Both / Just Music / Just Vocals, any number of named vocal tracks layered over the music (each with volume, pan, effects, Mute/Solo, Play/Stop, timing nudge and speed % with pitch kept), big **● Record Vocals Alone (NO music)** / **● Record Over Music** and **Make Music Over Vocal**, Sync, and Export Mix / Export Stems right where you work. Everything from v2.1 stays: Keys piano always shows, pop-up Close/Size first, dismissible status, per-sound volume everywhere, and the screen stays exactly where you are working.
 
 1. Tap the download link above.
-2. Open the downloaded `DarkToneDAW-Lite-2.3.2.apk` file and tap **Install** (Android may ask you to allow installing from your browser/files app — that is normal for APK downloads).
+2. Open the downloaded `DarkToneDAW-Lite-2.3.3.apk` file and tap **Install** (Android may ask you to allow installing from your browser/files app — that is normal for APK downloads).
 3. Open **DarkToneDAW Lite** and make something dark. 🦇
 
-Android 7.0 (API 24) or newer. It installs alongside other music apps, keeps your songs when you update, and asks only for microphone permission when you record vocals or beatbox. Older versions are removed on purpose — always download the newest one above. All versions: [Releases](https://github.com/bunnyxoii/darktonedaw-lite/releases).
+Android 7.0 (API 24) or newer. It installs alongside other music apps, keeps your songs when you update, and asks only for microphone permission when you record vocals or beatbox; MIDI keyboard support is optional and needs no extra permission for a USB keyboard or an already-paired Bluetooth MIDI keyboard. Older versions are removed on purpose — always download the newest one above. All versions: [Releases](https://github.com/bunnyxoii/darktonedaw-lite/releases).
 
 ## Honest notes
 

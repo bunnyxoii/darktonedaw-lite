@@ -25,6 +25,11 @@ import android.media.AudioFormat
 import android.media.AudioRecord
 import android.media.AudioTrack
 import android.media.MediaRecorder
+import android.media.midi.MidiDevice
+import android.media.midi.MidiDeviceInfo
+import android.media.midi.MidiManager
+import android.media.midi.MidiOutputPort
+import android.media.midi.MidiReceiver
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
@@ -73,6 +78,10 @@ import com.bunny.darktonedawlite.engine.Loops
 import com.bunny.darktonedawlite.engine.MidiExport
 import com.bunny.darktonedawlite.engine.MidiImport
 import com.bunny.darktonedawlite.engine.MidiImportResult
+import com.bunny.darktonedawlite.engine.MidiKeyboardCallbacks
+import com.bunny.darktonedawlite.engine.MidiKeyboardParser
+import com.bunny.darktonedawlite.engine.MidiKeyboardRouter
+import com.bunny.darktonedawlite.engine.MidiKeyboardTarget
 import com.bunny.darktonedawlite.engine.NoteEvent
 import com.bunny.darktonedawlite.engine.AutomationLane
 import com.bunny.darktonedawlite.engine.Overdub
@@ -322,7 +331,7 @@ class ExportFileProvider : ContentProvider() {
 class MainActivity : Activity() {
 
     companion object {
-        private const val VERSION = "2.3.1"
+        private const val VERSION = "2.3.3"
         private const val REQUEST_RECORD_AUDIO = 41
         private const val REQUEST_IMPORT_FILE = 42
         private const val SONG_BARS = 32
@@ -525,6 +534,49 @@ class MainActivity : Activity() {
     private var mixRecording = false
     private val panelTabButtons = mutableMapOf<Tab, Button>()
 
+    // Physical MIDI keyboard/controller (USB or Bluetooth). Optional:
+    // phones without MIDI simply show "none found" and work as before.
+    private var midiManager: MidiManager? = null
+    private var midiDeviceCallback: MidiManager.DeviceCallback? = null
+    private var midiDevice: MidiDevice? = null
+    private var midiPorts = mutableListOf<MidiOutputPort>()
+    private var midiConnectedInfo: MidiDeviceInfo? = null
+    private var midiAvailableInfos = listOf<MidiDeviceInfo>()
+    private var midiEnabled = true
+    private var midiInputSuspended = false
+    private var midiLearnedCc = -1
+    private var midiSelectedDeviceName: String? = null
+    private var midiKeysSustain = false
+    private var midiStatusMessage = "MIDI keyboard: looking…"
+    private val midiButtons = mutableListOf<Button>()
+    private var midiDialog: Dialog? = null
+    private var midiDialogColumn: LinearLayout? = null
+    private val midiRouter = MidiKeyboardRouter(object : MidiKeyboardCallbacks {
+        override fun noteOn(target: MidiKeyboardTarget, note: Int, velocity: Float) {
+            if (target == MidiKeyboardTarget.KEYS) keysNoteOn(note, velocity)
+        }
+        override fun noteOff(target: MidiKeyboardTarget, note: Int) {
+            if (target == MidiKeyboardTarget.KEYS) keysNoteOff(note)
+        }
+        override fun sustain(target: MidiKeyboardTarget, on: Boolean) {
+            setMidiKeysSustain(on)
+        }
+        override fun masterVolume(value: Float) {
+            if (::project.isInitialized) {
+                project.masterVolume = value.coerceIn(0f, 1f)
+                scheduleAutosave()
+            }
+        }
+        override fun learnCaptured(controller: Int) {
+            midiLearnedCc = controller
+            savePreferences()
+            setMidiStatus(
+                "MIDI Learn done: knob CC $controller now controls " +
+                    "master volume. It is remembered."
+            )
+        }
+    })
+
     private val handler = Handler(Looper.getMainLooper())
     private val pollRunnable = object : Runnable {
         override fun run() {
@@ -562,6 +614,7 @@ class MainActivity : Activity() {
         player.setPattern(currentPatternIndex)
         player.setMode(modeSong, currentPatternIndex)
         buildRootLayout()
+        startMidiInput()
         showTab(Tab.PATTERN)
         setStatus(
             "Welcome to DarkToneDAW Lite — \"${project.name}\" is loaded. " +
@@ -589,6 +642,8 @@ class MainActivity : Activity() {
 
     override fun onResume() {
         super.onResume()
+        midiInputSuspended = false
+        refreshMidiDevices(autoConnect = midiEnabled)
         player.startThread()
         handler.removeCallbacks(pollRunnable)
         handler.post(pollRunnable)
@@ -606,6 +661,8 @@ class MainActivity : Activity() {
         auditionKey = null
         keyboardView?.releaseAll()
         panelKeyboard?.releaseAll()
+        midiInputSuspended = true
+        midiRouter.releaseAll()
         player.stopTransport()
         player.stopThread()
         flushAutosave()
@@ -645,6 +702,7 @@ class MainActivity : Activity() {
     }
 
     override fun onDestroy() {
+        stopMidiInput()
         handler.removeCallbacks(pollRunnable)
         if (recording) stopRecording(save = false)
         stopPreview()
@@ -4619,6 +4677,10 @@ class MainActivity : Activity() {
         modeSong = prefs.getBoolean("modeSong", false)
         vocalStartBar = prefs.getInt("vocalStartBar", 0).coerceIn(0, 31)
         currentUserPresetName = prefs.getString("currentUserPresetName", null)
+        midiLearnedCc = prefs.getInt("midiLearnedCc", -1).coerceIn(-1, 127)
+        midiRouter.restoreLearnedMasterVolume(midiLearnedCc)
+        midiEnabled = prefs.getBoolean("midiEnabled", true)
+        midiSelectedDeviceName = prefs.getString("midiSelectedDeviceName", null)
         if (prefs.contains("macroWords")) {
             try {
                 EngineBridge.setWords(
@@ -4669,6 +4731,9 @@ class MainActivity : Activity() {
                 .putBoolean("modeSong", modeSong)
                 .putInt("vocalStartBar", vocalStartBar)
                 .putString("currentUserPresetName", currentUserPresetName)
+                .putInt("midiLearnedCc", midiLearnedCc)
+                .putBoolean("midiEnabled", midiEnabled)
+                .putString("midiSelectedDeviceName", midiSelectedDeviceName)
                 .putString("theme", DarkColors.themeName)
                 .putFloat(
                     "macroWords",
@@ -5563,6 +5628,7 @@ class MainActivity : Activity() {
         val restColumn = LinearLayout(this)
         restColumn.orientation = LinearLayout.VERTICAL
         restColumn.setPadding(0, dp(4), 0, dp(16))
+        restColumn.addView(weightedRow(60, midiKeyboardButton() to 1f))
         restColumn.addView(
             weightedRow(
                 56,
@@ -5753,7 +5819,7 @@ class MainActivity : Activity() {
             refreshStepColors(lastPlayheadColumn)
             setStatus(stepInputStatus())
         }
-        if (sustainOn) {
+        if (sustainOn || midiKeysSustain) {
             // Note keeps ringing; a Record My Keys note stays open
             // until sustain lifts (or Done closes it).
             sustainedNotes.add(midi)
@@ -5793,6 +5859,407 @@ class MainActivity : Activity() {
     }
 
 
+
+    // =====================================================================
+    // Physical MIDI keyboard/controller (USB + Bluetooth)
+    // =====================================================================
+
+    private fun midiDeviceName(info: MidiDeviceInfo): String {
+        val props = try { info.properties } catch (e: Exception) { null }
+        val name = listOf(
+            MidiDeviceInfo.PROPERTY_NAME,
+            MidiDeviceInfo.PROPERTY_PRODUCT,
+            MidiDeviceInfo.PROPERTY_MANUFACTURER
+        ).firstNotNullOfOrNull { key ->
+            props?.getString(key)?.trim()?.takeIf { it.isNotEmpty() }
+        }
+        return name ?: "MIDI keyboard"
+    }
+
+    private fun midiDeviceKind(info: MidiDeviceInfo): String = when (info.type) {
+        MidiDeviceInfo.TYPE_USB -> "USB"
+        MidiDeviceInfo.TYPE_BLUETOOTH -> "Bluetooth"
+        else -> "MIDI"
+    }
+
+    private fun midiButtonText(): String {
+        val connected = midiConnectedInfo
+        return if (connected != null) {
+            "🎹 MIDI Keyboard: Connected — ${midiDeviceName(connected)} ▾"
+        } else if (midiAvailableInfos.isNotEmpty()) {
+            "🎹 MIDI Keyboard: Found — tap to connect ▾"
+        } else {
+            "🎹 MIDI Keyboard: None found — tap for help ▾"
+        }
+    }
+
+    private fun midiKeyboardButton(): Button {
+        val button = btn(midiButtonText(), 17f) { showMidiKeyboardDialog() }
+        button.minHeight = dp(56)
+        button.minimumHeight = dp(56)
+        midiButtons.add(button)
+        return button
+    }
+
+    private fun setMidiStatus(message: String, announce: Boolean = true) {
+        midiStatusMessage = message
+        midiButtons.removeAll { it.parent == null }
+        for (button in midiButtons) button.text = midiButtonText()
+        if (midiDialog?.isShowing == true) populateMidiDialog()
+        if (announce && ::statusText.isInitialized) setStatus(message)
+    }
+
+    private fun startMidiInput() {
+        midiManager = try {
+            getSystemService(Context.MIDI_SERVICE) as? MidiManager
+        } catch (e: Exception) {
+            null
+        }
+        val manager = midiManager
+        if (manager == null) {
+            midiStatusMessage =
+                "This phone does not offer MIDI keyboard support. " +
+                    "Everything else works as before."
+            return
+        }
+        val callback = object : MidiManager.DeviceCallback() {
+            override fun onDeviceAdded(info: MidiDeviceInfo) {
+                handler.post {
+                    refreshMidiDevices(autoConnect = midiEnabled)
+                    if (midiConnectedInfo == null) {
+                        setMidiStatus(
+                            "MIDI keyboard found: ${midiDeviceName(info)}. " +
+                                if (midiEnabled) "Connecting…" else
+                                    "Tap MIDI Keyboard, then Connect."
+                        )
+                    }
+                }
+            }
+            override fun onDeviceRemoved(info: MidiDeviceInfo) {
+                handler.post {
+                    if (midiConnectedInfo?.id == info.id) {
+                        closeMidiConnection()
+                        setMidiStatus(
+                            "MIDI keyboard unplugged. Held notes were " +
+                                "released; your song is untouched."
+                        )
+                    }
+                    refreshMidiDevices(autoConnect = false)
+                }
+            }
+        }
+        midiDeviceCallback = callback
+        try {
+            manager.registerDeviceCallback(callback, handler)
+        } catch (e: Exception) {
+            // Hot-plug notices are a bonus; manual Refresh still works.
+        }
+        refreshMidiDevices(autoConnect = midiEnabled)
+    }
+
+    private fun stopMidiInput() {
+        try {
+            midiDeviceCallback?.let { midiManager?.unregisterDeviceCallback(it) }
+        } catch (e: Exception) {
+            // Nothing to undo if Android already dropped it.
+        }
+        midiDeviceCallback = null
+        closeMidiConnection()
+    }
+
+    private fun refreshMidiDevices(autoConnect: Boolean) {
+        val manager = midiManager ?: return
+        midiAvailableInfos = try {
+            manager.devices.filter { info ->
+                info.outputPortCount > 0 &&
+                    (info.type == MidiDeviceInfo.TYPE_USB ||
+                        info.type == MidiDeviceInfo.TYPE_BLUETOOTH)
+            }
+        } catch (e: Exception) {
+            emptyList()
+        }
+        if (midiConnectedInfo != null &&
+            midiAvailableInfos.none { it.id == midiConnectedInfo?.id }
+        ) {
+            closeMidiConnection()
+        }
+        if (autoConnect && midiEnabled && midiConnectedInfo == null) {
+            val chosen = midiAvailableInfos.firstOrNull {
+                midiDeviceName(it) == midiSelectedDeviceName
+            } ?: midiAvailableInfos.firstOrNull()
+            if (chosen != null) connectMidiDevice(chosen)
+        }
+        midiButtons.removeAll { it.parent == null }
+        for (button in midiButtons) button.text = midiButtonText()
+        if (midiDialog?.isShowing == true) populateMidiDialog()
+    }
+
+    private fun connectMidiDevice(info: MidiDeviceInfo) {
+        val manager = midiManager ?: run {
+            setMidiStatus("This phone does not offer MIDI keyboard support.")
+            return
+        }
+        if (midiConnectedInfo?.id == info.id) {
+            setMidiStatus("MIDI keyboard already connected: ${midiDeviceName(info)}.")
+            return
+        }
+        closeMidiConnection()
+        midiEnabled = true
+        midiSelectedDeviceName = midiDeviceName(info)
+        savePreferences()
+        setMidiStatus("Connecting to ${midiDeviceName(info)}…")
+        try {
+            manager.openDevice(info, { device ->
+                handler.post {
+                    if (device == null) {
+                        setMidiStatus(
+                            "Could not open ${midiDeviceName(info)}. " +
+                                "Unplug/replug it, then tap Refresh."
+                        )
+                        return@post
+                    }
+                    try {
+                        val ports = mutableListOf<MidiOutputPort>()
+                        for (portInfo in info.ports) {
+                            if (portInfo.type != MidiDeviceInfo.PortInfo.TYPE_OUTPUT) {
+                                continue
+                            }
+                            val port = device.openOutputPort(portInfo.portNumber)
+                                ?: continue
+                            val parser = MidiKeyboardParser()
+                            port.connect(object : MidiReceiver() {
+                                override fun onSend(
+                                    msg: ByteArray, offset: Int,
+                                    count: Int, timestamp: Long
+                                ) {
+                                    if (midiInputSuspended) return
+                                    val events = try {
+                                        parser.feed(msg, offset, count)
+                                    } catch (e: Exception) {
+                                        emptyList()
+                                    }
+                                    if (events.isNotEmpty()) {
+                                        handler.post {
+                                            if (!midiInputSuspended) {
+                                                midiRouter.handleAll(events)
+                                            }
+                                        }
+                                    }
+                                }
+                            })
+                            ports.add(port)
+                        }
+                        if (ports.isEmpty()) {
+                            try { device.close() } catch (e: Exception) {}
+                            setMidiStatus(
+                                "${midiDeviceName(info)} has no MIDI output " +
+                                    "port this app can listen to."
+                            )
+                            return@post
+                        }
+                        midiDevice = device
+                        midiPorts = ports
+                        midiConnectedInfo = info
+                        setMidiStatus(
+                            "MIDI keyboard connected: ${midiDeviceName(info)}. " +
+                                "Play it — it sounds like the chosen row. " +
+                                "Record My Keys records it too."
+                        )
+                    } catch (e: Exception) {
+                        try { device.close() } catch (ignored: Exception) {}
+                        setMidiStatus(
+                            "MIDI connection failed safely: ${e.message}. " +
+                                "Your song is untouched."
+                        )
+                    }
+                }
+            }, handler)
+        } catch (e: Exception) {
+            setMidiStatus(
+                "MIDI connection failed safely: ${e.message}. " +
+                    "Your song is untouched."
+            )
+        }
+    }
+
+    private fun closeMidiConnection() {
+        midiRouter.releaseAll()
+        for (port in midiPorts) {
+            try { port.close() } catch (e: Exception) {}
+        }
+        midiPorts.clear()
+        try { midiDevice?.close() } catch (e: Exception) {}
+        midiDevice = null
+        midiConnectedInfo = null
+    }
+
+    private fun disconnectMidiByHand() {
+        midiEnabled = false
+        savePreferences()
+        closeMidiConnection()
+        setMidiStatus(
+            "MIDI keyboard disconnected. It will not reconnect by " +
+                "itself until you tap Connect."
+        )
+    }
+
+    private fun setMidiKeysSustain(on: Boolean) {
+        midiKeysSustain = on
+        if (!on && !sustainOn && sustainedNotes.isNotEmpty()) {
+            val held = sustainedNotes.toList()
+            sustainedNotes.clear()
+            for (midi in held) {
+                player.liveNoteOff(channel.instrument, midi)
+                simpleSession?.noteOff(midi, SystemClock.uptimeMillis())
+                finishRecordingNote(midi)
+            }
+            refreshSimpleRecordButtons()
+        }
+    }
+
+    private fun showMidiKeyboardDialog() {
+        refreshMidiDevices(autoConnect = false)
+        val dialog = Dialog(this)
+        val column = LinearLayout(this)
+        column.orientation = LinearLayout.VERTICAL
+        column.background = screenBackground()
+        column.setPadding(dp(16), dp(16), dp(16), dp(16))
+        val scroll = ScrollView(this)
+        preserveScroll(scroll, "dialog:midiKeyboard:scroll")
+        scroll.addView(column)
+        dialog.setContentView(scroll)
+        dialog.window?.setLayout(
+            ViewGroup.LayoutParams.MATCH_PARENT,
+            ViewGroup.LayoutParams.WRAP_CONTENT
+        )
+        dialog.setOnDismissListener {
+            if (midiDialog === dialog) {
+                midiDialog = null
+                midiDialogColumn = null
+            }
+            midiRouter.cancelLearningMasterVolume()
+        }
+        midiDialog = dialog
+        midiDialogColumn = column
+        populateMidiDialog()
+        dialog.show()
+    }
+
+    private fun populateMidiDialog() {
+        val column = midiDialogColumn ?: return
+        val dialog = midiDialog ?: return
+        column.removeAllViews()
+        column.addView(label("🎹 MIDI Keyboard / Controller", 21f, bold = true))
+        column.addView(hint(midiStatusMessage))
+        column.addView(
+            hint(
+                "Plug in a USB MIDI keyboard, or pair a Bluetooth MIDI " +
+                    "keyboard in Android Bluetooth settings first. " +
+                    "Connected keyboards reconnect by themselves unless " +
+                    "you tap Disconnect. It plays the chosen row; the " +
+                    "sustain pedal works; Record My Keys records it."
+            )
+        )
+        if (midiAvailableInfos.isEmpty()) {
+            column.addView(
+                hint(
+                    "No MIDI keyboard found yet. Plug it in (a USB " +
+                        "adapter may be needed), or pair Bluetooth, then " +
+                        "tap Refresh."
+                )
+            )
+        } else {
+            for (info in midiAvailableInfos) {
+                val connected = midiConnectedInfo?.id == info.id
+                val button = btn(
+                    if (connected) {
+                        "✓ Connected: ${midiDeviceName(info)} " +
+                            "(${midiDeviceKind(info)})"
+                    } else {
+                        "Connect: ${midiDeviceName(info)} " +
+                            "(${midiDeviceKind(info)})"
+                    },
+                    18f
+                ) { connectMidiDevice(info) }
+                button.minHeight = dp(60)
+                button.minimumHeight = dp(60)
+                setButtonActive(button, connected)
+                column.addView(button)
+            }
+        }
+        val refreshButton = btn("Refresh — look again", 18f) {
+            refreshMidiDevices(autoConnect = midiEnabled)
+            if (midiAvailableInfos.isEmpty()) {
+                setMidiStatus(
+                    "Still no MIDI keyboard found. Check the cable or " +
+                        "Bluetooth pairing, then Refresh."
+                )
+            }
+        }
+        refreshButton.minHeight = dp(60)
+        refreshButton.minimumHeight = dp(60)
+        column.addView(refreshButton)
+        if (midiConnectedInfo != null) {
+            val disconnectButton = btn("Disconnect MIDI Keyboard", 18f) {
+                disconnectMidiByHand()
+            }
+            disconnectButton.minHeight = dp(60)
+            disconnectButton.minimumHeight = dp(60)
+            column.addView(disconnectButton)
+        }
+        column.addView(label("MIDI Learn — master volume knob", 18f, bold = true))
+        column.addView(
+            hint(
+                when {
+                    midiRouter.learningMasterVolume ->
+                        "Move the knob or slider you want now. Notes and " +
+                            "the sustain pedal will not be learned."
+                    midiLearnedCc >= 0 ->
+                        "Knob CC $midiLearnedCc controls master volume. " +
+                            "Remembered in this app."
+                    else ->
+                        "No knob learned yet. Tap Learn, then move a knob."
+                }
+            )
+        )
+        val learnButton = btn(
+            if (midiRouter.learningMasterVolume) {
+                "Cancel MIDI Learn"
+            } else {
+                "MIDI Learn: Master Volume Knob"
+            },
+            18f
+        ) {
+            if (midiRouter.learningMasterVolume) {
+                midiRouter.cancelLearningMasterVolume()
+                setMidiStatus("MIDI Learn cancelled. Nothing changed.")
+            } else if (midiConnectedInfo == null) {
+                setMidiStatus("Connect a MIDI keyboard first, then MIDI Learn.")
+            } else {
+                midiRouter.startLearningMasterVolume()
+                setMidiStatus("MIDI Learn: move the knob you want for master volume.")
+            }
+        }
+        learnButton.minHeight = dp(60)
+        learnButton.minimumHeight = dp(60)
+        column.addView(learnButton)
+        if (midiLearnedCc >= 0) {
+            val clearButton = btn("Clear Learned Knob", 18f) {
+                midiRouter.clearLearnedMasterVolume()
+                midiLearnedCc = -1
+                savePreferences()
+                setMidiStatus("Learned master-volume knob cleared.")
+            }
+            clearButton.minHeight = dp(60)
+            clearButton.minimumHeight = dp(60)
+            column.addView(clearButton)
+        }
+        val closeButton = btn("Close", 18f) { dialog.dismiss() }
+        closeButton.minHeight = dp(60)
+        closeButton.minimumHeight = dp(60)
+        column.addView(closeButton)
+    }
+
     // =====================================================================
     // Pop-up keyboard panel: slides up in the layout stack, working screen
     // shrinks and stays visible/usable above it (like the Android typing
@@ -5821,7 +6288,7 @@ class MainActivity : Activity() {
 
     private fun toggleSustain() {
         sustainOn = !sustainOn
-        if (!sustainOn) {
+        if (!sustainOn && !midiKeysSustain) {
             for (midi in sustainedNotes) {
                 player.liveNoteOff(channel.instrument, midi)
                 simpleSession?.noteOff(midi, SystemClock.uptimeMillis())
@@ -9671,6 +10138,20 @@ class MainActivity : Activity() {
             )
         )
 
+        views.add(label("Information — MIDI keyboard/controller", 19f, bold = true))
+        views.add(
+            hint(
+                "A MIDI keyboard/controller controls DarkToneDAW Lite. " +
+                    "Plug in a USB MIDI keyboard, or pair a Bluetooth MIDI " +
+                    "keyboard in Android Bluetooth settings first. Then tap " +
+                    "MIDI Keyboard below or on the Keys tab and tap Connect. " +
+                    "It plays the chosen row, the sustain pedal works, and " +
+                    "MIDI Learn can give one knob the master-volume job. " +
+                    "Tap Record My Keys and your MIDI playing records into " +
+                    "the row chart, just like the touch keys."
+            )
+        )
+        views.add(midiKeyboardButton())
         views.add(label("Look", 19f, bold = true))
         val themeButton = btn("Theme: ${DarkColors.themeName} ▾", 18f) {
             showChoice("Choose the look", DarkColors.THEMES) { index ->
@@ -11573,6 +12054,9 @@ class MainActivity : Activity() {
                 "Music you make with it is yours.\n\n" +
                 "Your songs and vocal recordings stay on this phone unless you export " +
                 "or share them yourself. The app sends nothing anywhere on its own.\n\n" +
+                "MIDI keyboard/controller: plug in USB or pair Bluetooth, " +
+                "tap MIDI Keyboard on Keys or in Project Information, then " +
+                "Connect. It plays and records through Record My Keys.\n\n" +
                 "Loading from other places: you can load your own audio, MIDI, " +
                 "project and stems files. Nothing third-party is bundled with the app. " +
                 "You are responsible for the rights to whatever you load — only use " +

@@ -5,6 +5,10 @@
          in the app before the system permission box appears. -->
     <uses-permission android:name="android.permission.RECORD_AUDIO" />
 
+    <!-- Optional: a MIDI keyboard/controller if the phone has one.
+         Phones without MIDI still install and run exactly as before. -->
+    <uses-feature android:name="android.software.midi" android:required="false" />
+
     <application
         android:label="@string/app_name"
         android:icon="@mipmap/ic_launcher"
