@@ -183,7 +183,8 @@ enum class InstrumentId(val displayName: String, val category: InstrumentCategor
     }
 }
 
-const val MAX_CHANNELS = 24
+// No MAX_CHANNELS: rows are uncapped (v2.3.4). The only bound is
+// the load-safety one for damaged files — see ChannelRows.kt.
 
 enum class DistortionType(val displayName: String) {
     GRIT("Grit"), CRUNCH("Crunch"), FUZZ("Fuzz"), BITCRUSH("Bitcrush"),
@@ -672,6 +673,17 @@ class Pattern(
     fun channel(instrument: InstrumentId): Channel =
         channels.firstOrNull { it.instrument == instrument }
             ?: channels.getOrElse(instrument.ordinal) { channels.first() }
+
+    /**
+     * The row for [instrument], adding a new row at the end when the
+     * pattern has none yet. Rows are uncapped, so imported notes
+     * always land on a row that really sounds like their instrument
+     * instead of borrowing some other row. Callers that add rows to
+     * one pattern pad the rest with ChannelRows.normalizeRows.
+     */
+    fun channelOrAdd(instrument: InstrumentId): Channel =
+        channels.firstOrNull { it.instrument == instrument }
+            ?: Channel.defaultFor(instrument).also { channels.add(it) }
 
     fun copy(newName: String = name): Pattern {
         val p = Pattern(newName, lengthSteps, mutableListOf())

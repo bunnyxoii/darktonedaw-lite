@@ -64,7 +64,7 @@ import com.bunny.darktonedawlite.engine.GridLength
 import com.bunny.darktonedawlite.engine.DistortionType
 import com.bunny.darktonedawlite.engine.InstrumentCategory
 import com.bunny.darktonedawlite.engine.InstrumentId
-import com.bunny.darktonedawlite.engine.MAX_CHANNELS
+import com.bunny.darktonedawlite.engine.ChannelRows
 import com.bunny.darktonedawlite.engine.SoundPresets
 import com.bunny.darktonedawlite.engine.SoundShape
 import com.bunny.darktonedawlite.engine.UserSoundPreset
@@ -331,7 +331,7 @@ class ExportFileProvider : ContentProvider() {
 class MainActivity : Activity() {
 
     companion object {
-        private const val VERSION = "2.3.3"
+        private const val VERSION = "2.3.4"
         private const val REQUEST_RECORD_AUDIO = 41
         private const val REQUEST_IMPORT_FILE = 42
         private const val SONG_BARS = 32
@@ -505,6 +505,7 @@ class MainActivity : Activity() {
     private val tabButtons = mutableMapOf<Tab, Button>()
     private var stepGridView: StepGridView? = null
     private var stepChannelButtons: Array<Button?> = emptyArray()
+    private var lastStyledSelectedRow = Int.MIN_VALUE
     private var lastPlayheadColumn = -2
     private var songCellButtons: List<List<Button>> = emptyList()
     private var songVocalRows: List<Pair<Int, List<Button>>> = emptyList()
@@ -2191,30 +2192,18 @@ class MainActivity : Activity() {
     // ---- Channel rows: add / duplicate / remove / rename (song-wide) ----
 
     private fun addChannel(instrument: InstrumentId, copyFromIndex: Int = -1) {
-        if (pattern.channels.size >= MAX_CHANNELS) {
-            setStatus("That is the most channels DarkToneDAW Lite can have ($MAX_CHANNELS). " +
-                "Remove one first if you need a different sound.")
-            return
-        }
-        for (eachPattern in project.patterns) {
-            val newChannel = if (copyFromIndex >= 0) {
-                val copy = eachPattern.channels[copyFromIndex].copy()
-                if (eachPattern !== pattern) copy.notes.clear()
-                copy.name = uniqueChannelName(copy.displayName() + " copy")
-                copy
-            } else {
-                Channel.defaultFor(instrument)
-            }
-            eachPattern.channels.add(newChannel)
-        }
-        selectedChannelIndex = pattern.channels.size - 1
+        // No row limit (v2.3.4): add as many channels as you want.
+        selectedChannelIndex = ChannelRows.addRow(
+            project, instrument, copyFromIndex, currentPattern = pattern)
         player.syncLivePattern(pattern)
         scheduleAutosave()
         refreshContent()
         setStatus(
             "Channel ${pattern.channels.size} added: " +
                 "${channelLabel(selectedChannelIndex)}. " +
-                "It is in every pattern, ready for blocks."
+                "It is in every pattern, ready for blocks. " +
+                "You have ${pattern.channels.size} rows now — " +
+                "add as many as you want, there is no limit."
         )
         previewNote(channel.instrument, channel.instrument.defaultMidi, selectedChannelIndex)
     }
@@ -2228,13 +2217,10 @@ class MainActivity : Activity() {
     }
 
     private fun showAddChannel() {
-        if (pattern.channels.size >= MAX_CHANNELS) {
-            setStatus("That is the most channels DarkToneDAW Lite can have ($MAX_CHANNELS).")
-            return
-        }
         var addedIndex = -1
         showInstrumentPicker(
-            "Add a channel — tap a sound to add it (${pattern.channels.size} of $MAX_CHANNELS now)",
+            "Add a channel — tap a sound to add it " +
+                "(${pattern.channels.size} rows now, no limit)",
             InstrumentId.BASS,
             onClose = {
                 if (addedIndex >= 0) {
@@ -2243,7 +2229,10 @@ class MainActivity : Activity() {
                     refreshContent()
                     setStatus(
                         "Channel ${addedIndex + 1} added: " +
-                            "${channelLabel(addedIndex)}. It is in every pattern."
+                            "${channelLabel(addedIndex)}. It is in every " +
+                            "pattern. You have ${pattern.channels.size} " +
+                            "rows now — add as many as you want, " +
+                            "there is no limit."
                     )
                 } else {
                     refreshContent()
@@ -2251,10 +2240,8 @@ class MainActivity : Activity() {
             }
         ) { inst ->
             if (addedIndex < 0) {
-                for (eachPattern in project.patterns) {
-                    eachPattern.channels.add(Channel.defaultFor(inst))
-                }
-                addedIndex = pattern.channels.size - 1
+                addedIndex = ChannelRows.addRow(
+                    project, inst, currentPattern = pattern)
                 selectedChannelIndex = addedIndex
                 player.syncLivePattern(pattern)
             } else {
@@ -2266,39 +2253,55 @@ class MainActivity : Activity() {
     }
 
     private fun duplicateChannel(index: Int) {
-        if (pattern.channels.size >= MAX_CHANNELS) {
-            setStatus("That is the most channels DarkToneDAW Lite can have ($MAX_CHANNELS).")
-            return
-        }
+        // Duplicating is uncapped too.
         addChannel(pattern.channels[index].instrument, copyFromIndex = index)
     }
 
     private fun removeChannel(index: Int) {
         if (pattern.channels.size <= 1) {
-            setStatus("A song needs at least one channel.")
+            setStatus(
+                "This is the only row left, so it cannot be removed — " +
+                    "a song needs at least one channel. " +
+                    "Add another row first if you want to remove this one.")
             return
         }
         val labelText = channelLabel(index)
         val noteCount = project.patterns.sumOf {
             it.channels.getOrNull(index)?.notes?.size ?: 0
         }
+        val rowsNow = pattern.channels.size
         showConfirm(
-            "Remove channel?",
+            "Remove this row?",
             "Remove \"$labelText\" from every pattern? " +
-                "It has $noteCount notes in the song. This cannot be undone.",
+                "It has $noteCount " +
+                "${if (noteCount == 1) "note" else "notes"} in the song. " +
+                "You have $rowsNow rows now; ${rowsNow - 1} will be left. " +
+                "This cannot be undone.",
             "Yes, remove it"
         ) {
-            for (eachPattern in project.patterns) {
-                if (index in eachPattern.channels.indices) {
-                    eachPattern.channels.removeAt(index)
-                }
-            }
-            selectedChannelIndex = selectedChannelIndex.coerceIn(
+            val wasSelected = selectedChannelIndex
+            if (!ChannelRows.removeRow(project, index)) return@showConfirm
+            // Combinations stay safe: a take being recorded right now
+            // follows its row (or drops notes for the removed row),
+            // step input follows its row, and Undo Last Take is
+            // cleared rather than restoring notes to a shifted row.
+            simpleSession?.onRowRemoved(index)
+            if (stepInput.channelIndex > index) stepInput.channelIndex--
+            stepInput.channelIndex = stepInput.channelIndex.coerceIn(
                 0, pattern.channels.size - 1)
+            lastTake = null
+            // Keep the chosen row chosen: rows below the removed one
+            // shift up, so the selection shifts with them.
+            selectedChannelIndex = when {
+                index < wasSelected -> wasSelected - 1
+                else -> wasSelected.coerceIn(0, pattern.channels.size - 1)
+            }
             player.syncLivePattern(pattern)
             scheduleAutosave()
             refreshContent()
-            setStatus("\"$labelText\" removed. ${pattern.channels.size} channels left.")
+            setStatus(
+                "\"$labelText\" removed. ${pattern.channels.size} " +
+                    "${if (pattern.channels.size == 1) "row" else "rows"} left.")
         }
     }
 
@@ -4410,13 +4413,19 @@ class MainActivity : Activity() {
 
     private fun cpuHintText(): String {
         val cpu = player.cpuPercent
+        val rows = pattern.channels.size
+        val manyRows = if (rows >= 40) {
+            " You have $rows rows — add as many as you want, " +
+                "nothing is blocked; muting or freezing a row " +
+                "helps if it crackles."
+        } else ""
         return when {
             cpu > 85f -> "Phone load: ${cpu.roundToInt()}% — struggling. " +
                 "Mute some channels, or freeze a heavy channel to audio " +
-                "(Shape Sound → Freeze) to save power."
+                "(Shape Sound → Freeze) to save power." + manyRows
             cpu > 65f -> "Phone load: ${cpu.roundToInt()}% — working hard. " +
-                "If it crackles, mute a channel or freeze one to audio."
-            else -> "Phone load: ${cpu.roundToInt()}% — comfortable."
+                "If it crackles, mute a channel or freeze one to audio." + manyRows
+            else -> "Phone load: ${cpu.roundToInt()}% — comfortable." + manyRows
         }
     }
 
@@ -4429,28 +4438,16 @@ class MainActivity : Activity() {
         if (target.patterns.isEmpty()) {
             target.patterns.add(ProjectFactory.emptyPattern("Pattern 1"))
         }
-        // Channel rows are song-wide: every pattern has the same number of
-        // rows (1..24), so a row means the same sound everywhere.
-        var rowCount = target.patterns.maxOfOrNull { it.channels.size } ?: 10
-        rowCount = rowCount.coerceIn(1, MAX_CHANNELS)
-        val template = target.patterns.firstOrNull { it.channels.size == rowCount }
-        for (eachPattern in target.patterns) {
-            // Bunny's law: a saved grid length is preserved EXACTLY
-            // on load/restore (16 stays 16, 32 stays 32, even an
-            // odd imported length stays). Grid length only ever
-            // changes when she picks a new one by hand. Playback
-            // loops evenly either way (see GridLength).
-            while (eachPattern.channels.size > rowCount) {
-                eachPattern.channels.removeAt(eachPattern.channels.size - 1)
-            }
-            while (eachPattern.channels.size < rowCount) {
-                val idx = eachPattern.channels.size
-                val copy = template?.channels?.getOrNull(idx)?.copy()
-                    ?: Channel.defaultFor(InstrumentId.CORE[idx % InstrumentId.CORE.size])
-                copy.notes.clear()
-                eachPattern.channels.add(copy)
-            }
-        }
+        // Channel rows are song-wide: every pattern has the same
+        // number of rows, so a row means the same sound everywhere.
+        // Rows are uncapped (v2.3.4): normalising only PADS shorter
+        // patterns with empty rows — it never removes or truncates
+        // a row, however many the song has.
+        // Bunny's law: a saved grid length is preserved EXACTLY on
+        // load/restore (16 stays 16, 32 stays 32, even an odd
+        // imported length stays). Grid length only ever changes
+        // when she picks a new one by hand.
+        val rowCount = ChannelRows.normalizeRows(target)
         target.blocks.removeAll { it.patternIndex !in target.patterns.indices }
         target.bpm = target.bpm.coerceIn(40.0, 240.0)
         currentPatternIndex = currentPatternIndex.coerceIn(0, target.patterns.size - 1)
@@ -4465,26 +4462,7 @@ class MainActivity : Activity() {
      * row still means the same sound everywhere.
      */
     private fun padPatternToSongRows(target: Pattern) {
-        val rowCount = maxOf(pattern.channels.size, target.channels.size)
-            .coerceIn(1, MAX_CHANNELS)
-        while (target.channels.size < rowCount) {
-            val idx = target.channels.size
-            val copy = pattern.channels.getOrNull(idx)?.copy()
-                ?: Channel.defaultFor(InstrumentId.CORE[idx % InstrumentId.CORE.size])
-            copy.notes.clear()
-            target.channels.add(copy)
-        }
-        for (eachPattern in project.patterns) {
-            while (eachPattern.channels.size < rowCount) {
-                val idx = eachPattern.channels.size
-                val copy = target.channels.getOrNull(idx)?.copy()
-                    ?: Channel.defaultFor(
-                        InstrumentId.CORE[idx % InstrumentId.CORE.size]
-                    )
-                copy.notes.clear()
-                eachPattern.channels.add(copy)
-            }
-        }
+        ChannelRows.padPatternToSongRows(project, target)
     }
 
     private fun autosaveFile(): File = File(filesDir, "autosave.json")
@@ -4645,7 +4623,7 @@ class MainActivity : Activity() {
         scaleLock = prefs.getBoolean("scaleLock", false)
         rootPc = prefs.getInt("rootPc", 0).coerceIn(0, 11)
         scaleIndex = prefs.getInt("scaleIndex", 0).coerceIn(0, Names.SCALES.size - 1)
-        selectedChannelIndex = prefs.getInt("selectedChannel", 5).coerceIn(0, MAX_CHANNELS - 1)
+        selectedChannelIndex = prefs.getInt("selectedChannel", 5).coerceAtLeast(0)
         pianoPage = prefs.getInt("pianoPage", 0).coerceAtLeast(0)
         // Scroll places survive recreation too: "key=x,y;key=x,y".
         prefs.getString("scrollPositions", null)?.split(";")?.forEach { entry ->
@@ -4816,15 +4794,22 @@ class MainActivity : Activity() {
                 previewNote(InstrumentId.RIM, if (beat % 4 == 0) 84 else 72)
             }
         }
-        // CPU guard: plain words, at most once a minute, never a pop-up.
+        // CPU guard: plain words, at most once a minute, never a
+        // pop-up, and it never blocks adding or playing rows. The
+        // playing-row scan only runs when the phone is already
+        // working hard and the warn window has passed, so it costs
+        // nothing per frame however many rows there are.
         val now = System.currentTimeMillis()
-        if (player.cpuPercent > 85f && now - cpuWarnedAt > 60_000) {
-            cpuWarnedAt = now
-            setStatus(
-                "The phone is working very hard (${player.cpuPercent.roundToInt()}%). " +
-                    "If the sound crackles, mute a channel, or freeze one to audio " +
-                    "(Shape Sound → Freeze This Channel)."
+        if (player.cpuPercent > 65f && now - cpuWarnedAt > 60_000) {
+            val warning = ChannelRows.cpuWarningText(
+                pattern.channels.size,
+                ChannelRows.playingRowCount(pattern),
+                player.cpuPercent
             )
+            if (warning != null) {
+                cpuWarnedAt = now
+                setStatus(warning)
+            }
         }
         val step = player.currentStep
         if (currentTab == Tab.PATTERN && stepGridView != null) {
@@ -4999,13 +4984,14 @@ class MainActivity : Activity() {
         val controlsColumn = LinearLayout(this)
         controlsColumn.orientation = LinearLayout.VERTICAL
         val headerSpacer = label(
-            "Channel · Sound · Shape · Vol (this sound's volume)",
+            "Channel · Sound · Shape · Vol (this sound's volume) · Remove row",
             16f, bold = true
         )
         controlsColumn.addView(
-            headerSpacer, LinearLayout.LayoutParams(dp(512), dp(44))
+            headerSpacer, LinearLayout.LayoutParams(dp(616), dp(44))
         )
         stepChannelButtons = arrayOfNulls(currentPattern.channels.size)
+        lastStyledSelectedRow = Int.MIN_VALUE
         for ((rowIndex, eachChannel) in currentPattern.channels.withIndex()) {
             val gridRow = LinearLayout(this)
             gridRow.orientation = LinearLayout.HORIZONTAL
@@ -5118,10 +5104,25 @@ class MainActivity : Activity() {
                     setMargins(dp(2), dp(2), dp(2), dp(2))
                 }
             )
+            // Removing a row is just as obvious as adding one: a big
+            // ✕ Remove button on every row (asks first, plain words,
+            // and the last row cannot be removed).
+            val removeRowButton = btn("✕ Remove", 15f) {
+                removeChannel(rowIndex)
+            }
+            removeRowButton.contentDescription =
+                "Remove row ${rowIndex + 1}, ${eachChannel.displayName()}"
+            styleButton(removeRowButton, DarkColors.RED_DARK, DarkColors.RED)
+            gridRow.addView(
+                removeRowButton,
+                LinearLayout.LayoutParams(dp(100), dp(56)).apply {
+                    setMargins(dp(2), dp(2), dp(2), dp(2))
+                }
+            )
 
             controlsColumn.addView(
                 gridRow,
-                LinearLayout.LayoutParams(dp(512), dp(60))
+                LinearLayout.LayoutParams(dp(616), dp(60))
             )
         }
         grid.addView(controlsColumn)
@@ -5213,8 +5214,20 @@ class MainActivity : Activity() {
         setButtonActive(stepInputButton, stepInputOn)
         val layersButton = btn("Layers / Overdub ▾", 17f) { showLayersDialog() }
         val addChannelButton = btn(
-            "＋ Add Channel (${currentPattern.channels.size} of $MAX_CHANNELS)", 17f
+            "＋ Add Channel — as many rows as you want " +
+                "(${currentPattern.channels.size} rows now, no limit)", 17f
         ) { showAddChannel() }
+        val duplicateRowButton = btn("⧉ Duplicate Chosen Row", 17f) {
+            duplicateChannel(
+                selectedChannelIndex.coerceIn(
+                    0, currentPattern.channels.size - 1))
+        }
+        val removeRowButton = btn("✕ Remove Chosen Row", 17f) {
+            removeChannel(
+                selectedChannelIndex.coerceIn(
+                    0, currentPattern.channels.size - 1))
+        }
+        styleButton(removeRowButton, DarkColors.RED_DARK, DarkColors.RED)
         val view = scrollColumn(
             simpleRecordRow(),
             weightedButtonRow(
@@ -5264,6 +5277,7 @@ class MainActivity : Activity() {
             stretchRow(patternChoiceButton, addPatternButton),
             row(beatboxButton, loadButton),
             addChannelButton,
+            row(duplicateRowButton, removeRowButton),
             row(stepInputButton, layersButton),
             *(if (carryBanner != null) arrayOf<View>(carryBanner) else emptyArray()),
             row(renameButton, deleteButton, lengthButton),
@@ -5273,6 +5287,7 @@ class MainActivity : Activity() {
                     "one block (★ means adjusted). Tap a channel name to choose it. " +
                     "\"Sound ▾\" changes the instrument, \"Shape\" changes distortion, " +
                     "pitch and tone — notes stay. \"Vol\" is that sound's own volume. " +
+                    "\"✕ Remove\" on a row takes that row out (it asks first). " +
                     "Scroll sideways for every step of the grid, down for more channels."
             ),
             hint(cpuHintText()),
@@ -5395,9 +5410,15 @@ class MainActivity : Activity() {
         view.stepInputOn = stepInputOn
         view.stepInput = stepInput
         view.invalidate()
-        for ((rowIndex, nameButton) in stepChannelButtons.withIndex()) {
-            nameButton?.let {
-                setButtonActive(it, rowIndex == selectedChannelIndex)
+        // Only restyle row-name buttons when the chosen row actually
+        // changed — with uncapped rows this must not scan every row
+        // on every playhead step.
+        if (selectedChannelIndex != lastStyledSelectedRow) {
+            lastStyledSelectedRow = selectedChannelIndex
+            for ((rowIndex, nameButton) in stepChannelButtons.withIndex()) {
+                nameButton?.let {
+                    setButtonActive(it, rowIndex == selectedChannelIndex)
+                }
             }
         }
     }
@@ -9694,9 +9715,9 @@ class MainActivity : Activity() {
         views.add(
             row(
                 btn("＋ Add Channel", 17f) { showAddChannel() },
-                btn("Duplicate", 17f) { duplicateChannel(selectedChannelIndex) },
+                btn("⧉ Duplicate Row", 17f) { duplicateChannel(selectedChannelIndex) },
                 btn("Rename", 17f) { renameChannel(selectedChannelIndex) },
-                btn("Remove", 17f) { removeChannel(selectedChannelIndex) }
+                btn("✕ Remove Row", 17f) { removeChannel(selectedChannelIndex) }
             )
         )
         views.add(hint(cpuHintText()))
@@ -9777,7 +9798,7 @@ class MainActivity : Activity() {
         }
         views.add(loadSampleButton)
 
-        views.add(label("All channels (${pattern.channels.size} of $MAX_CHANNELS)", 18f, bold = true))
+        views.add(label("All channels (${pattern.channels.size} rows — no limit, add as many as you want)", 18f, bold = true))
         views.add(hint("Tap a channel to choose it. Sound ▾ changes its instrument. Shape changes distortion, pitch and tone."))
         views.add(btn("＋ Add Channel — any sound", 17f) { showAddChannel() })
         for ((index, eachChannel) in pattern.channels.withIndex()) {
@@ -9798,7 +9819,13 @@ class MainActivity : Activity() {
             val channelSoundButton = btn("Sound ▾", 16f) { showInstrumentChoice(index) }
             val channelShapeButton = btn("Shape", 16f) { showShapeSound(index) }
             styleButton(channelShapeButton, DarkColors.PANEL, DarkColors.channelColor(index))
-            views.add(stretchRow(nameButton, channelSoundButton, channelShapeButton))
+            val channelRemoveButton = btn("✕ Remove", 16f) { removeChannel(index) }
+            channelRemoveButton.contentDescription =
+                "Remove row ${index + 1}, ${eachChannel.displayName()}"
+            styleButton(channelRemoveButton, DarkColors.RED_DARK, DarkColors.RED)
+            views.add(stretchRow(
+                nameButton, channelSoundButton, channelShapeButton,
+                channelRemoveButton))
         }
         views.add(label("My Sounds", 18f, bold = true))
         val allSounds = (mySounds + project.userSoundPresets).distinctBy { it.name }
@@ -10138,6 +10165,17 @@ class MainActivity : Activity() {
             )
         )
 
+        views.add(label("Information — channels/rows, no limit", 19f, bold = true))
+        views.add(
+            hint(
+                "Add as many channels/rows as you want — no limit. " +
+                    "On the Pattern screen tap ＋ Add Channel and pick a " +
+                    "sound; every row also has its own ✕ Remove button " +
+                    "(it asks first, and the last row cannot be removed), " +
+                    "and ⧉ Duplicate Chosen Row copies a row. New songs " +
+                    "still start with 10 rows."
+            )
+        )
         views.add(label("Information — MIDI keyboard/controller", 19f, bold = true))
         views.add(
             hint(
@@ -11980,9 +12018,7 @@ class MainActivity : Activity() {
                 // Make sure every row sound has a channel row to land on.
                 for (kind in BeatboxKind.values()) {
                     val inst = beatboxRowInstruments[kind] ?: kind.instrument
-                    if (pattern.channels.none { it.instrument == inst } &&
-                        pattern.channels.size < MAX_CHANNELS
-                    ) {
+                    if (pattern.channels.none { it.instrument == inst }) {
                         for (eachPattern in project.patterns) {
                             eachPattern.channels.add(Channel.defaultFor(inst))
                         }
@@ -11995,6 +12031,7 @@ class MainActivity : Activity() {
                     rowInstruments = beatboxRowInstruments
                 )
                 lastBeatboxLayerId = layer.id
+                normalizeProject(project)
                 var clipNote = ""
                 if (beatboxKeepClip) {
                     val stereo = FloatArray(mono.size * 2)
@@ -12054,6 +12091,9 @@ class MainActivity : Activity() {
                 "Music you make with it is yours.\n\n" +
                 "Your songs and vocal recordings stay on this phone unless you export " +
                 "or share them yourself. The app sends nothing anywhere on its own.\n\n" +
+                "Channels/rows: add as many as you want — no limit " +
+                    "(＋ Add Channel on the Pattern screen; ✕ Remove on " +
+                    "every row).\n\n" +
                 "MIDI keyboard/controller: plug in USB or pair Bluetooth, " +
                 "tap MIDI Keyboard on Keys or in Project Information, then " +
                 "Connect. It plays and records through Record My Keys.\n\n" +

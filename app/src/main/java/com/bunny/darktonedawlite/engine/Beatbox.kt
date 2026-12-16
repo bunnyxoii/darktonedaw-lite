@@ -398,8 +398,8 @@ object Beatbox {
         val neededSteps = bars.coerceIn(1, 4) * STEPS_PER_BAR
         if (pattern.lengthSteps < neededSteps) pattern.lengthSteps = neededSteps
         for ((instrument, list) in notes) {
-            pattern.channel(instrument).notes.addAll(list)
-            pattern.channel(instrument).notes.sortBy { it.startStep }
+            pattern.channelOrAdd(instrument).notes.addAll(list)
+            pattern.channelOrAdd(instrument).notes.sortBy { it.startStep }
         }
         project.beatboxLayers.add(layer)
         return layer

@@ -353,8 +353,23 @@ object ProjectIO {
         (root["busLevels"] as? Map<*, *>)?.forEach { (k, v) ->
             if (k is String && v is Number) project.busLevels[k] = v.toFloat()
         }
+        var totalLoadedChannels = 0
         for (pAny in root.list("patterns")) {
             val p = pAny as? Map<*, *> ?: continue
+            // Load safety only (v2.3.4): rows are uncapped when you
+            // make music, but a damaged/fake file claiming millions
+            // of rows must not freeze the phone. Refuse it plainly.
+            val claimedChannels = p.list("channels").size
+            totalLoadedChannels += claimedChannels
+            if (claimedChannels > MAX_LOAD_CHANNELS_PER_PATTERN ||
+                totalLoadedChannels > MAX_LOAD_CHANNELS_TOTAL
+            ) {
+                throw IllegalArgumentException(
+                    "This project file claims $claimedChannels channel " +
+                        "rows in one pattern, which is not a real song " +
+                        "file — it looks damaged. Nothing was loaded."
+                )
+            }
             val pattern = Pattern(
                 name = p.str("name", "Pattern"),
                 // A saved length is preserved exactly (old 16-step
@@ -418,8 +433,10 @@ object ProjectIO {
                 }
                 pattern.channels.add(channel)
             }
-            // Channels are rows: 1..MAX_CHANNELS, any instruments, duplicates
-            // allowed. Old projects have the ten core rows and load as-is.
+            // Channels are rows: as many as the song has (no limit),
+            // any instruments, duplicates allowed. Old projects have
+            // the ten core rows and load as-is; a 40-row song loads
+            // with all 40 rows — loading never truncates rows.
             if (pattern.channels.isEmpty()) {
                 pattern.channels.addAll(Channel.defaultChannels())
             }
@@ -431,9 +448,6 @@ object ProjectIO {
                         pattern.channels.add(Channel.defaultFor(core))
                     }
                 }
-            }
-            while (pattern.channels.size > MAX_CHANNELS) {
-                pattern.channels.removeAt(pattern.channels.size - 1)
             }
             project.patterns.add(pattern)
         }

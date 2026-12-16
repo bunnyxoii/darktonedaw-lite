@@ -23,6 +23,10 @@ import kotlin.math.floor
  * are dimmed but tappable; the start-over point is marked red.
  * Tap a square = note on/off, hold = adjust that block only.
  * Sideways scrolling is the parent HorizontalScrollView's job.
+ *
+ * Rows are uncapped (v2.3.4), so drawing only ever touches the
+ * rows and steps inside the clip bounds: 60+ rows cost the same
+ * per frame as 10, because off-screen rows are never scanned.
  */
 class StepGridView(context: Context) : View(context) {
 
@@ -117,8 +121,18 @@ class StepGridView(context: Context) : View(context) {
                 headerPx - dp(14), text
             )
         }
+        // Visible rows only: with uncapped rows the grid can be
+        // thousands of dp tall, and off-screen rows must not be
+        // scanned on every playhead frame.
+        val firstRow = maxOf(
+            0, floor(((clip.top - headerPx) / cellPx).toDouble()).toInt() - 1)
+        val lastRow = minOf(
+            pat.channels.size - 1,
+            floor(((clip.bottom - headerPx) / cellPx).toDouble()).toInt() + 1)
+        if (lastRow < firstRow) return
         // Note lookup for visible steps only.
-        for ((row, channel) in pat.channels.withIndex()) {
+        for (row in firstRow..lastRow) {
+            val channel = pat.channels[row]
             val notesHere = HashMap<Int, Boolean>()
             for (note in channel.notes) {
                 val s = floor(note.startStep).toInt()

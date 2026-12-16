@@ -653,7 +653,7 @@ object MidiImport {
         }
         require(placed.isNotEmpty()) { "No tracks were chosen, so nothing was loaded." }
 
-        return when (destination) {
+        val summary = when (destination) {
             Destination.CURRENT_PATTERN -> {
                 val pattern = project.patterns.getOrNull(currentPatternIndex)
                     ?: throw IllegalArgumentException("There is no current pattern to load into.")
@@ -661,7 +661,7 @@ object MidiImport {
                 var dropped = 0
                 for ((inst, note) in placed) {
                     if (note.startStep < pattern.lengthSteps) {
-                        pattern.channel(inst).notes.add(note)
+                        pattern.channelOrAdd(inst).notes.add(note)
                         kept++
                     } else dropped++
                 }
@@ -685,7 +685,7 @@ object MidiImport {
                     val to = from + chunkSteps
                     for ((inst, note) in placed) {
                         if (note.startStep >= from && note.startStep < to) {
-                            pattern.channel(inst).notes.add(
+                            pattern.channelOrAdd(inst).notes.add(
                                 NoteEvent(
                                     note.startStep - from,
                                     minOf(note.lengthSteps, to - note.startStep),
@@ -710,6 +710,10 @@ object MidiImport {
                 }
             }
         } + if (skippedTracks > 0) " $skippedTracks track(s) skipped." else ""
+        // Imported rows are uncapped: pad every pattern to the same
+        // row count (empty rows only — notes never move or vanish).
+        ChannelRows.normalizeRows(project)
+        return summary
     }
 
     private fun tempoNote(useFileTempo: Boolean, result: MidiImportResult): String =

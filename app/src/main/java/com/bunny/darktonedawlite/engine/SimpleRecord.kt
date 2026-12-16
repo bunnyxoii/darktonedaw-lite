@@ -162,6 +162,28 @@ class SimpleRecordSession(
      * take in the order it was played. Empty if nothing was played
      * (or Done was tapped during the count-in).
      */
+    /**
+     * A row was removed mid-take (rows are uncapped and removable
+     * any time): notes played into rows below it shift up with
+     * their row, and notes played into the removed row itself are
+     * dropped — they must never land on whichever row slides into
+     * its place.
+     */
+    fun onRowRemoved(removedIndex: Int) {
+        fun remap(keys: List<PlayedKey>): List<PlayedKey> =
+            keys.filter { it.channelIndex != removedIndex }
+                .map {
+                    if (it.channelIndex > removedIndex) {
+                        it.copy(channelIndex = it.channelIndex - 1)
+                    } else it
+                }
+        val newFinished = remap(finished)
+        finished.clear(); finished.addAll(newFinished)
+        val newOpen = remap(open.values.toList())
+        open.clear()
+        for (key in newOpen) open[key.midi] = key
+    }
+
     fun finish(nowMs: Long): List<PlayedKey> {
         for (midi in open.keys.toList()) noteOff(midi, nowMs)
         return finished.sortedWith(compareBy({ it.startMs }, { it.midi }))
