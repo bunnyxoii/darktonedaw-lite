@@ -16,15 +16,15 @@
 
 🦇 I made a FREE music maker app for Android — DarkToneDAW Lite 🦇
 
-Made specifically for.... Goth, industrial, hellektro, aggrotech, EBM, dark electro, emo, metal, hyperpop — block step sequencer, piano roll, wide pop-up keys, make a beat and it fills in the blocks, pitch-cluster monster vocal presets, editable loops, load your own sounds and MIDI, export your songs. Vocal tools.
+Made specifically for.... Goth, industrial, witch house, hellektro, aggrotech, EBM, dark electro, emo, metal, hyperpop — block step sequencer, piano roll, wide pop-up keys, make a beat and it fills in the blocks, pitch-cluster monster vocal presets, editable loops, load your own sounds and MIDI, export your songs. Vocal tools.
 
-#hellektro #aggrotech #industrialmusic #goth #ebm #darkelectro #emo #metal #musicmaker #beatmaker #freeapp #android #daw #free #music #musicmaking #musicmaker #hyperpop #emo #scene #synth #darkwave #synthwave #cybergoth #industrial #gothic #alternativemusic #electronicmusic #musicproducer #musicproduction #stepsequencer #pianoroll #vocaleffects #beatbox #offline #opensource #freedaw #androidapp
+#witchhouse #hellektro #aggrotech #industrialmusic #goth #ebm #darkelectro #emo #metal #musicmaker #beatmaker #freeapp #android #daw #free #music #musicmaking #musicmaker #hyperpop #emo #scene #synth #darkwave #synthwave #cybergoth #industrial #gothic #alternativemusic #electronicmusic #musicproducer #musicproduction #stepsequencer #pianoroll #vocaleffects #beatbox #offline #opensource #freedaw #androidapp
 
 Designed for very low-performance phones: it's only about 1.4 MB, works offline, no account, no subscription, no ads. Free for everybody.
 
 Make something dark with it and tell me what you think! 🖤
 
-**Free DAW for Android — a free music maker and free beat maker for goth, industrial, hellektro, aggrotech, EBM, dark electro and emo metal, designed for very low-performance phones.**
+**Free DAW for Android — a free music maker and free beat maker for goth, industrial, witch house, hellektro, aggrotech, EBM, dark electro and emo metal, designed for very low-performance phones.** Held Tone drones that pulse and bend, deep sub holds and chopped vocals in reverb make it great for witch house and industrial.
 
 Looking for a free FL Studio alternative on Android? DarkToneDAW Lite gives you the block step sequencer, piano roll, playlist, wide pop-up keys and vocal effects workflow — free, tiny and offline. (Not affiliated with Image-Line or FL Studio; name used only for comparison.)
 
