@@ -8,9 +8,9 @@ package com.bunny.darktonedawlite.engine
 object ProjectIO {
 
     fun save(project: Project): String {
-        // A saved song always carries its named vocal track(s), so
+        // A saved song always carries its 3+ vocal grid rows, so
         // save -> load -> save reproduces the identical file.
-        TrackMix.ensureTracks(project)
+        VocalGridRows.ensureDefaultRows(project)
         val sb = StringBuilder()
         sb.append("{\n")
         sb.append("  \"format\": \"darktonedaw-project\", \"version\": 3,\n")
@@ -137,6 +137,10 @@ object ProjectIO {
                 .append(", \"track\": ").append(v.trackId)
                 .append(", \"mute\": ").append(v.mute)
                 .append(", \"solo\": ").append(v.solo)
+                .append(", \"stepOffset\": ").append(v.startStepOffset)
+                .append(", \"durationSteps\": ").append(v.durationSteps)
+                .append(", \"trimStart\": ").append(v.trimStartSec)
+                .append(", \"trimEnd\": ").append(v.trimEndSec)
                 .append(", \"params\": ").append(paramsJson(v.params)).append("}")
         }
         sb.append("],\n  \"userVocalPresets\": [")
@@ -498,7 +502,15 @@ object ProjectIO {
                     params = paramsFrom(v["params"] as? Map<*, *>, VocalChain.paramsFor(preset)),
                     trackId = v.dbl("track", 1.0).toInt(),
                     mute = v.bool("mute", false),
-                    solo = v.bool("solo", false)
+                    solo = v.bool("solo", false),
+                    // Old files have none of these: on the bar,
+                    // whole recording, length from the audio.
+                    startStepOffset = v.dbl("stepOffset", 0.0),
+                    durationSteps = v.dbl("durationSteps", 0.0)
+                        .coerceAtLeast(0.0),
+                    trimStartSec = v.dbl("trimStart", 0.0)
+                        .coerceAtLeast(0.0),
+                    trimEndSec = v.dbl("trimEnd", -1.0)
                 )
             )
         }
@@ -584,7 +596,9 @@ object ProjectIO {
                 )
             )
         }
-        TrackMix.ensureTracks(project)
+        // Old songs gain the 3 vocal grid rows here; their takes,
+        // pattern and settings are not changed.
+        VocalGridRows.ensureDefaultRows(project)
         return project
     }
 

@@ -150,18 +150,32 @@ class RenderSession(
      * from 100% can sound grainy — the UI says so plainly.
      */
     private fun vocalAudioFor(clip: VocalClip, track: VocalTrack?): FloatArray? {
-        val raw = vocalAudio[clip.fileName] ?: return null
+        val full = vocalAudio[clip.fileName] ?: return null
+        // Trim (v2.3.5): only the kept piece of the recording plays.
+        // The file itself is never changed; split/trim just move
+        // these two numbers, so nothing is ever lost.
+        val raw = if (clip.trimStartSec > 0.0 || clip.trimEndSec > 0.0) {
+            val from = (clip.trimStartSec * SAMPLE_RATE).roundToInt()
+                .coerceIn(0, full.size)
+            val to = if (clip.trimEndSec > clip.trimStartSec) {
+                (clip.trimEndSec * SAMPLE_RATE).roundToInt()
+                    .coerceIn(from, full.size)
+            } else full.size
+            if (from == 0 && to == full.size) full
+            else full.copyOfRange(from, to)
+        } else full
         val speed = (track?.speed ?: 1.0).coerceIn(0.5, 1.5)
         if (kotlin.math.abs(speed - 1.0) < 0.001) return raw
         val key = clip.fileName + "|" + speed + "|" +
-            System.identityHashCode(raw) + "|" + raw.size
+            clip.trimStartSec + "|" + clip.trimEndSec + "|" +
+            System.identityHashCode(full) + "|" + raw.size
         return stretchedVocalCache.getOrPut(key) {
             StudioTools.timeStretch(raw, 1.0 / speed)
         }
     }
 
     private fun clipStartStep(clip: VocalClip, track: VocalTrack?): Double =
-        clip.startBar * project.stepsPerBar.coerceIn(4, 32).toDouble() +
+        clip.startStep(project.stepsPerBar) +
             TrackMix.offsetSteps(
                 (track?.offsetMs ?: 0.0) - project.vocalLatencyMs, project.bpm
             )
@@ -175,7 +189,12 @@ class RenderSession(
     /** Earliest audible vocal's bar: Play Vocals starts there, with the grid. */
     private fun patternVocalFromBar(): Int? =
         project.vocalClips.filter { patternClipIncluded(it) }
-            .minOfOrNull { it.startBar }
+            .minOfOrNull {
+                kotlin.math.floor(
+                    it.startStep(project.stepsPerBar) /
+                        project.stepsPerBar.coerceIn(4, 32)
+                ).toInt()
+            }
 
     /** Where a vocal starts inside the grid loop, in steps. */
     private fun patternVocalOffsetSteps(

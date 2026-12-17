@@ -757,8 +757,27 @@ class VocalClip(
     /** Comping: muted takes stay saved but silent. */
     @Volatile var mute: Boolean = false,
     /** Comping: soloed takes are the only ones heard on their track. */
-    @Volatile var solo: Boolean = false
-)
+    @Volatile var solo: Boolean = false,
+    /** Extra offset inside the bar, in steps (0 = on the bar). Vocal
+     *  blocks on the grid can start on any square, like notes. */
+    @Volatile var startStepOffset: Double = 0.0,
+    /** How long the block is on the grid, in steps. 0 = not known
+     *  yet (old songs); the grid then uses the recording length. */
+    @Volatile var durationSteps: Double = 0.0,
+    /** Trim: play only from trimStartSec to trimEndSec (-1 = to the
+     *  end) of the recording. The recording file is never changed. */
+    @Volatile var trimStartSec: Double = 0.0,
+    @Volatile var trimEndSec: Double = -1.0
+) {
+    /** Where this block starts, in song steps. */
+    fun startStep(stepsPerBar: Int): Double =
+        startBar * stepsPerBar.coerceIn(4, 32).toDouble() + startStepOffset
+
+    fun copy(): VocalClip = VocalClip(
+        fileName, startBar, preset, volume, params.copy(), trackId,
+        mute, solo, startStepOffset, durationSteps, trimStartSec, trimEndSec
+    )
+}
 
 /**
  * One named vocal track layered over the music (v2.2). Own volume,
@@ -998,7 +1017,12 @@ class Project(
             val bars = if (b.patternIndex in patterns.indices) patterns[b.patternIndex].lengthBars else 1
             end = maxOf(end, b.startBar + bars)
         }
-        for (v in vocalClips) end = maxOf(end, v.startBar + 1)
+        for (v in vocalClips) {
+            val spb = stepsPerBar.coerceIn(4, 32).toDouble()
+            val endStep = v.startStep(stepsPerBar) +
+                if (v.durationSteps > 0) v.durationSteps else spb
+            end = maxOf(end, kotlin.math.ceil(endStep / spb).toInt())
+        }
         val barSec = 4.0 * 60.0 / bpm.coerceIn(30.0, 300.0)
         for (clip in audioClips) {
             val clipBars = kotlin.math.ceil(clip.playLengthSec() / barSec).toInt()

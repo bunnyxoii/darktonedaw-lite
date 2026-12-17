@@ -219,7 +219,9 @@ class TrackMixTest {
             cleanParams(), trackId = harmony.id, solo = true))
         val loaded = ProjectIO.load(ProjectIO.save(p))
         assertTrue(loaded.musicMute)
-        assertEquals(listOf("Vocal 1", "Harmony left"),
+        // v2.3.5: loading ensures 3 vocal grid rows; the two saved
+        // rows come first, exactly as saved, then the added row.
+        assertEquals(listOf("Vocal 1", "Harmony left", "Vocals 3"),
             loaded.vocalTracks.map { it.name })
         assertEquals(-0.6f, loaded.vocalTracks[1].pan)
         assertEquals(0.7f, loaded.vocalTracks[1].volume)
@@ -230,8 +232,9 @@ class TrackMixTest {
         assertTrue(loaded.vocalClips[1].solo)
         assertEquals(ProjectIO.save(p), ProjectIO.save(loaded))
 
-        // Old project JSON without track fields: one track appears,
-        // inheriting the take's preset, and the take belongs to it.
+        // Old project JSON without track fields: the 3 vocal grid
+        // rows appear (v2.3.5), the first inheriting the take's
+        // preset, and the take belongs to it.
         val oldJson = ProjectIO.save(song())
             .replace(Regex(", \"musicMute\": (true|false)"), "")
             .replace(Regex(", \"musicSolo\": (true|false)"), "")
@@ -243,7 +246,7 @@ class TrackMixTest {
         ).replace(Regex(", \"track\": \\d+"), "")
             .replace(Regex(", \"mute\": (true|false), \"solo\": (true|false)"), "")
         val old = ProjectIO.load(stripped)
-        assertEquals(1, old.vocalTracks.size)
+        assertEquals(3, old.vocalTracks.size)
         assertEquals("Vocal 1", old.vocalTracks[0].name)
         assertEquals(VocalPreset.CLEAN, old.vocalTracks[0].preset)
         assertEquals(old.vocalTracks[0].id, old.vocalClips[0].trackId)

@@ -60,7 +60,10 @@ import com.bunny.darktonedawlite.engine.Block
 import com.bunny.darktonedawlite.engine.Channel
 import com.bunny.darktonedawlite.engine.DemoProject
 import com.bunny.darktonedawlite.engine.Engine
+import com.bunny.darktonedawlite.engine.GridClipboard
 import com.bunny.darktonedawlite.engine.GridLength
+import com.bunny.darktonedawlite.engine.GridSelection
+import com.bunny.darktonedawlite.engine.VocalGridRows
 import com.bunny.darktonedawlite.engine.DistortionType
 import com.bunny.darktonedawlite.engine.InstrumentCategory
 import com.bunny.darktonedawlite.engine.InstrumentId
@@ -229,7 +232,7 @@ object EngineBridge {
         // Music together, then each named vocal track on its own.
         stems["Music"] = Engine.renderMusicStem(
             project, vocals, clips, samples, bundled)
-        for (track in TrackMix.ensureTracks(project)) {
+        for (track in VocalGridRows.ensureDefaultRows(project)) {
             if (project.vocalClips.any { it.trackId == track.id }) {
                 // Two tracks may share a name; never lose a stem.
                 var stemName = "Vocal - ${track.name}"
@@ -331,7 +334,7 @@ class ExportFileProvider : ContentProvider() {
 class MainActivity : Activity() {
 
     companion object {
-        private const val VERSION = "2.3.4"
+        private const val VERSION = "2.3.5"
         private const val REQUEST_RECORD_AUDIO = 41
         private const val REQUEST_IMPORT_FILE = 42
         private const val SONG_BARS = 32
@@ -448,6 +451,14 @@ class MainActivity : Activity() {
     private var selectedVocalTrackId = 1
     private var pendingVocalTrackId: Int? = null
     private var pendingVocalStartBar: Int? = null
+    /** Step inside the bar a punched-in take started on (v2.3.5). */
+    private var pendingVocalStartStepOffset: Double = 0.0
+    // Highlight / copy / paste on the grid (v2.3.5).
+    private var gridSelectMode = false
+    private var gridPasteTapMode = false
+    private var gridSelection: GridSelection? = null
+    private var gridClipboard: GridClipboard.Clipboard? = null
+    private var selectedVocalBlock: VocalClip? = null
     private var autoAddVocalTake = false
     private var vocalCountInPending = false
     private var vocalCountInToken = 0
@@ -1700,6 +1711,557 @@ class MainActivity : Activity() {
         )
     }
 
+    // =====================================================================
+    // Vocal rows on the grid + highlight/copy/paste (v2.3.5)
+    // =====================================================================
+
+    /** Snapshot before a grid operation so Undo puts it back. */
+    private fun pushGridUndoSnapshot() {
+        val snapshot = EngineBridge.saveProject(project)
+        if (undoStack.lastOrNull() != snapshot) {
+            undoStack.add(snapshot)
+            if (undoStack.size > 30) undoStack.removeAt(0)
+        }
+    }
+
+    /** After a grid operation: save now (Undo gets the new state too). */
+    private fun finishGridOp(status: String) {
+        lastUndoSnapshotAt = 0L
+        flushAutosave()
+        player.updateProject(project, vocalAudio, clipAudio, sampleAudio)
+        player.syncLivePattern(pattern)
+        refreshContent()
+        setStatus(status)
+    }
+
+    private fun gridSelectionStatus(selection: GridSelection): String {
+        val rows = selection.rowCount
+        val steps = selection.stepCount
+        val clipboard = GridClipboard.copy(project, pattern, selection)
+        return "Highlighted $rows ${if (rows == 1) "row" else "rows"} × " +
+            "$steps ${if (steps == 1) "square" else "squares"} " +
+            "(${clipboard.describe()}). Tap Copy, Cut, Duplicate or Delete."
+    }
+
+    /** Big Select / Copy / Paste / Cut / Duplicate / Done buttons. */
+    private fun gridSelectBarViews(): List<View> {
+        val selectButton = btn(
+            if (gridSelectMode) "▦ Select: ON — drag on the grid"
+            else "▦ Select — highlight squares", 17f
+        ) {
+            gridSelectMode = !gridSelectMode
+            gridPasteTapMode = false
+            refreshContent()
+            setStatus(
+                if (gridSelectMode) {
+                    "Select is ON. Drag your finger over the squares " +
+                        "you want — one row or many rows, music and " +
+                        "vocal rows together. Then tap Copy."
+                } else {
+                    "Select is off. Tapping squares works as normal again."
+                }
+            )
+        }
+        setButtonActive(selectButton, gridSelectMode)
+        val copyButton = btn("⧉ Copy", 17f) { copyGridSelection() }
+        val pasteButton = btn(
+            if (gridPasteTapMode) "⎘ Paste: tap a square (again = playhead)"
+            else "⎘ Paste", 17f
+        ) { pasteGridButton() }
+        setButtonActive(pasteButton, gridPasteTapMode)
+        val cutButton = btn("✂ Cut", 17f) { cutGridSelection() }
+        val duplicateButton = btn("⧉⧉ Duplicate", 17f) {
+            duplicateGridSelection()
+        }
+        val deleteButton = btn("🗑 Delete", 17f) { deleteGridSelection() }
+        styleButton(deleteButton, DarkColors.RED_DARK, DarkColors.RED)
+        val undoButton = btn("↩ Undo", 17f) { undoEdit() }
+        val doneButton = btn("✓ Done", 17f) {
+            gridSelectMode = false
+            gridPasteTapMode = false
+            gridSelection = null
+            refreshContent()
+            setStatus("Done highlighting. Your copy is kept — Paste still works.")
+        }
+        return listOf(
+            label("Highlight, copy and paste grid stuff", 18f, bold = true),
+            hint(
+                "Select, drag over squares (one row, many rows, a whole " +
+                    "chorus with vocals), Copy, then Paste somewhere else. " +
+                    "Music notes paste on music rows, vocal blocks on vocal rows."
+            ),
+            weightedButtonRow(
+                64, selectButton to 1.6f, copyButton to 1f, pasteButton to 1.4f
+            ),
+            weightedButtonRow(
+                64, cutButton to 1f, duplicateButton to 1.3f,
+                deleteButton to 1f, undoButton to 1f, doneButton to 1f
+            )
+        )
+    }
+
+    private fun copyGridSelection() {
+        val selection = gridSelection
+        if (selection == null) {
+            setStatus("Highlight some squares first: tap Select, then drag on the grid.")
+            return
+        }
+        val clipboard = GridClipboard.copy(project, pattern, selection)
+        if (clipboard.isEmpty) {
+            setStatus("Those squares are empty, so there is nothing to copy.")
+            return
+        }
+        gridClipboard = clipboard
+        gridSelectMode = false
+        refreshContent()
+        setStatus(
+            "Copied ${clipboard.describe()}. Tap Paste, then tap the " +
+                "square where it should go. You can paste again and again."
+        )
+    }
+
+    private fun cutGridSelection() {
+        val selection = gridSelection
+        if (selection == null) {
+            setStatus("Highlight some squares first: tap Select, then drag on the grid.")
+            return
+        }
+        val peek = GridClipboard.copy(project, pattern, selection)
+        if (peek.isEmpty) {
+            setStatus("Those squares are empty, so there is nothing to cut.")
+            return
+        }
+        pushGridUndoSnapshot()
+        gridClipboard = GridClipboard.cut(project, pattern, selection)
+        gridSelectMode = false
+        finishGridOp(
+            "Cut ${peek.describe()}. Tap Paste to put it somewhere " +
+                "else, or Undo to put it back."
+        )
+    }
+
+    private fun deleteGridSelection() {
+        val selection = gridSelection
+        if (selection == null) {
+            setStatus("Highlight some squares first: tap Select, then drag on the grid.")
+            return
+        }
+        val peek = GridClipboard.copy(project, pattern, selection)
+        if (peek.isEmpty) {
+            setStatus("Those squares are already empty.")
+            return
+        }
+        showConfirm(
+            "Delete highlighted squares?",
+            "Delete ${peek.describe()} from the highlighted squares? " +
+                "Undo can put it back.",
+            "Yes, delete"
+        ) {
+            pushGridUndoSnapshot()
+            GridClipboard.delete(project, pattern, selection)
+            gridSelectMode = false
+            gridSelection = null
+            finishGridOp("Deleted ${peek.describe()}. Undo puts it back.")
+        }
+    }
+
+    private fun duplicateGridSelection() {
+        val selection = gridSelection
+        if (selection == null) {
+            setStatus("Highlight some squares first: tap Select, then drag on the grid.")
+            return
+        }
+        pushGridUndoSnapshot()
+        val result = GridClipboard.duplicate(project, pattern, selection)
+        if (result.problem != null) {
+            setStatus(result.problem)
+            return
+        }
+        gridSelectMode = false
+        finishGridOp(
+            "Duplicated right after itself: ${result.notes} " +
+                "${if (result.notes == 1) "note" else "notes"} and " +
+                "${result.blocks} vocal " +
+                "${if (result.blocks == 1) "block" else "blocks"}. " +
+                "Undo puts it back."
+        )
+    }
+
+    private fun pasteGridButton() {
+        val clipboard = gridClipboard
+        if (clipboard == null || clipboard.isEmpty) {
+            setStatus("Nothing copied yet. Tap Select, drag over squares, then Copy.")
+            return
+        }
+        if (!gridPasteTapMode) {
+            gridPasteTapMode = true
+            gridSelectMode = false
+            refreshContent()
+            setStatus(
+                "Tap the square where the copy should go — its top-left " +
+                    "corner lands there. Or tap Paste again to paste at " +
+                    "the playhead."
+            )
+            return
+        }
+        // Second tap: paste at the playhead, on the highlighted row
+        // (or the chosen music row when nothing is highlighted).
+        val destRow = gridSelection?.firstRow ?: selectedChannelIndex
+        val destStep = floor(player.currentStep).toInt().coerceAtLeast(0)
+        pasteGridClipboardAt(destRow, destStep)
+    }
+
+    private fun pasteGridClipboardAt(row: Int, step: Int) {
+        val clipboard = gridClipboard ?: return
+        pushGridUndoSnapshot()
+        val result = GridClipboard.paste(project, pattern, clipboard, row, step)
+        if (result.problem != null) {
+            setStatus(result.problem)
+            return
+        }
+        gridPasteTapMode = false
+        gridSelection = GridSelection(
+            row, row + clipboard.rowCount - 1,
+            step, step + clipboard.stepCount - 1
+        )
+        finishGridOp(
+            "Pasted ${result.notes} " +
+                "${if (result.notes == 1) "note" else "notes"} and " +
+                "${result.blocks} vocal " +
+                "${if (result.blocks == 1) "block" else "blocks"} at " +
+                "step ${step + 1}. Tap Paste to paste it again, or Undo."
+        )
+    }
+
+    /** ✕ Remove on a vocal row: asks first, blocks go too. */
+    private fun confirmRemoveVocalRow(track: VocalTrack) {
+        if (project.vocalTracks.size <= 1) {
+            setStatus(
+                "This is the only vocal row left, so it stays. " +
+                    "Add another vocal row first if you want to remove this one."
+            )
+            return
+        }
+        val blocks = VocalGridRows.blocksOnRow(project, track.id).size
+        val left = project.vocalTracks.size - 1
+        showConfirm(
+            "Remove vocal row?",
+            "Remove \"${track.name}\" and its $blocks vocal " +
+                "${if (blocks == 1) "block" else "blocks"} from the grid? " +
+                "The recordings stay safe in My Vocals. You have " +
+                "${project.vocalTracks.size} vocal rows now; $left will " +
+                "be left. Undo can put the row back.",
+            "Yes, remove row"
+        ) {
+            pushGridUndoSnapshot()
+            val removed = VocalGridRows.removeVocalRow(project, track.id)
+            if (removed < 0) {
+                setStatus("That vocal row could not be removed.")
+                return@showConfirm
+            }
+            if (selectedVocalTrackId == track.id) {
+                selectVocalTrack(project.vocalTracks.first(), announce = false)
+            }
+            if (selectedVocalBlock?.trackId == track.id) {
+                selectedVocalBlock = null
+            }
+            finishGridOp(
+                "\"${track.name}\" removed with its $removed " +
+                    "${if (removed == 1) "block" else "blocks"}. " +
+                    "$left vocal ${if (left == 1) "row" else "rows"} left. " +
+                    "Undo puts it back."
+            )
+        }
+    }
+
+    /**
+     * Per-row vocal adjustment boxes: this row's own volume, pan,
+     * mute/solo, preset and voice sliders. Heard live while the
+     * row plays (adjust-while-listening), like every other sound.
+     */
+    private fun showVocalRowAdjust(track: VocalTrack) {
+        selectVocalTrack(track, announce = false)
+        captureVoiceUndo()
+        val dialog = Dialog(this)
+        val column = LinearLayout(this)
+        column.orientation = LinearLayout.VERTICAL
+        column.background = screenBackground()
+        column.setPadding(dp(14), dp(14), dp(14), dp(14))
+        column.addView(label("Adjust vocal row: ${track.name}", 20f, bold = true))
+        column.addView(hint(
+            "These boxes shape only \"${track.name}\". Play the row and " +
+                "move sliders while it plays — every change is heard " +
+                "right away. Other vocal rows keep their own sound."
+        ))
+        val sliders = LinearLayout(this)
+        sliders.orientation = LinearLayout.VERTICAL
+        val presetButton = btn(
+            "Voice preset: ${Names.vocalPreset(track.preset)} ▾", 18f
+        ) {
+            showVocalPresetChoice { preset, params, userName ->
+                vocalPreset = preset
+                vocalParams = params
+                currentUserPresetName = userName
+                applyVocalTweaksToClip()
+                dialog.dismiss()
+                showVocalRowAdjust(track)
+                setStatus(
+                    "\"${track.name}\" now sounds like " +
+                        "${Names.vocalPreset(preset)}."
+                )
+            }
+        }
+        sliders.addView(presetButton)
+        val (muteButton, soloButton) = muteSoloButtons(
+            { track.mute }, { track.mute = it },
+            { track.solo }, { track.solo = it },
+            "\"${track.name}\""
+        )
+        sliders.addView(row(muteButton, soloButton))
+        sliders.addView(sliderRow(
+            "Volume", (track.volume * 100).roundToInt(), { "$it%" }
+        ) {
+            track.volume = it / 100f
+            scheduleAutosave()
+        })
+        sliders.addView(sliderRow(
+            "Pan", ((track.pan + 1f) * 50f).roundToInt(),
+            { percent ->
+                when {
+                    percent < 45 -> "Left ${50 - percent}"
+                    percent > 55 -> "Right ${percent - 50}"
+                    else -> "Centre"
+                }
+            }
+        ) { percent ->
+            track.pan = (percent / 50f - 1f).coerceIn(-1f, 1f)
+            scheduleAutosave()
+        })
+        for (view in pitchToneSliderViews()) sliders.addView(view)
+        fun macro(name: String, get: () -> Float, set: (Float) -> Unit,
+                  help: String) {
+            sliders.addView(sliderRow(
+                name, (get() * 100).roundToInt(), { "$it%" }
+            ) {
+                set(it / 100f)
+                applyVocalTweaksToClip()
+            })
+            sliders.addView(hint(help))
+        }
+        macro("Cluster", { vocalParams.cluster },
+            { vocalParams.cluster = it },
+            "Cluster: pitched copies above and below your voice.")
+        macro("Monster", { vocalParams.monster },
+            { vocalParams.monster = it },
+            "Monster: a deep copy an octave below. Bigger, darker.")
+        macro("Grit", { vocalParams.grit }, { vocalParams.grit = it },
+            "Grit: distortion and bite.")
+        macro("Metal", { vocalParams.metal }, { vocalParams.metal = it },
+            "Metal: robotic ring-mod and crushed, crunchy edges.")
+        macro("Distortion", { vocalParams.distortionAmount },
+            { vocalParams.distortionAmount = it },
+            "Distortion: extra crunch on top of the preset.")
+        macro("Space (reverb)", { vocalParams.space },
+            { vocalParams.space = it },
+            "Space: echo and dark reverb around the voice.")
+        macro("Words", { EngineBridge.getWords(vocalParams) },
+            { EngineBridge.setWords(vocalParams, it) },
+            "Words: how clear and understandable your words stay.")
+        sliders.addView(btn("More voice boxes — full Vocal Rack", 17f) {
+            showVocalRackDialog()
+        })
+        sliders.addView(btn("✏ Rename This Vocal Row", 17f) {
+            dialog.dismiss()
+            renameVocalTrack(track)
+        })
+        val slidersScroll = ScrollView(this)
+        preserveScroll(slidersScroll, "dialog:vocalRowAdjust:${track.id}")
+        slidersScroll.addView(sliders)
+        column.addView(
+            slidersScroll,
+            LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f)
+        )
+        val playButton = btn("▶ Play This Vocal Row (with grid)", 18f) {
+            togglePlayVocalsOnGrid(track)
+        }
+        column.addView(
+            playButton,
+            LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, dp(64)).apply {
+                setMargins(0, dp(8), 0, dp(6))
+            }
+        )
+        column.addView(
+            stopVocalsButton(),
+            LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, dp(72)).apply {
+                setMargins(0, dp(4), 0, dp(6))
+            }
+        )
+        val closeButton = btn("Close", 18f) {
+            dialog.dismiss()
+            savePreferences()
+            scheduleAutosave()
+            refreshContent()
+        }
+        column.addView(
+            closeButton,
+            LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, dp(60))
+        )
+        dialog.setContentView(column)
+        dialog.window?.setLayout(
+            ViewGroup.LayoutParams.MATCH_PARENT,
+            ViewGroup.LayoutParams.MATCH_PARENT
+        )
+        dialog.show()
+    }
+
+    /** Tap a vocal block: move / copy / remove / split / trim it. */
+    private fun showVocalBlockMenu(clip: VocalClip) {
+        val track = project.vocalTracks.firstOrNull { it.id == clip.trackId }
+        val start = VocalGridRows.blockStartStep(project, clip)
+        val audioSeconds = (vocalAudio[clip.fileName]?.size ?: 0)
+            .toDouble() / AudioPlayer.SAMPLE_RATE
+        val duration = VocalGridRows.blockDurationSteps(
+            project, clip, audioSeconds)
+        val bar = floor(start / project.stepsPerBar.coerceIn(4, 32))
+            .toInt() + 1
+        val options = listOf(
+            "◀ Move 1 square earlier",
+            "▶ Move 1 square later",
+            "◀◀ Move 1 bar earlier",
+            "▶▶ Move 1 bar later",
+            "Move to another vocal row ▾",
+            "⧉ Copy block 1 bar later",
+            "⧉ Copy block to another vocal row ▾",
+            "✂ Split block in the middle",
+            "Trim: start half a second later",
+            "Trim: end half a second sooner",
+            "Trim: whole recording again",
+            "Adjust this row's voice boxes",
+            "✕ Remove block (recording stays in My Vocals)"
+        )
+        showChoice(
+            "🎤 ${clip.fileName.removeSuffix(".wav")} — " +
+                "\"${track?.name ?: "Vocals"}\", bar $bar, " +
+                "${duration.roundToInt()} squares",
+            options
+        ) { index ->
+            val spb = project.stepsPerBar.coerceIn(4, 32).toDouble()
+            fun moveTo(newTrackId: Int, newStart: Double, what: String) {
+                pushGridUndoSnapshot()
+                if (VocalGridRows.moveBlock(project, clip, newTrackId, newStart)) {
+                    selectedVocalBlock = clip
+                    finishGridOp("$what Undo puts it back.")
+                } else {
+                    setStatus("That block could not move there.")
+                }
+            }
+            when (index) {
+                0 -> moveTo(clip.trackId, start - 1,
+                    "Block moved 1 square earlier.")
+                1 -> moveTo(clip.trackId, start + 1,
+                    "Block moved 1 square later.")
+                2 -> moveTo(clip.trackId, start - spb,
+                    "Block moved 1 bar earlier.")
+                3 -> moveTo(clip.trackId, start + spb,
+                    "Block moved 1 bar later.")
+                4 -> showChoice(
+                    "Move block to which vocal row?",
+                    project.vocalTracks.map { it.name }
+                ) { rowIndex ->
+                    val dest = project.vocalTracks[rowIndex]
+                    moveTo(dest.id, start,
+                        "Block moved to \"${dest.name}\".")
+                }
+                5 -> {
+                    pushGridUndoSnapshot()
+                    val copy = VocalGridRows.copyBlock(
+                        project, clip, clip.trackId, start + spb)
+                    if (copy != null) {
+                        selectedVocalBlock = copy
+                        finishGridOp(
+                            "Block copied 1 bar later. Undo puts it back.")
+                    }
+                }
+                6 -> showChoice(
+                    "Copy block to which vocal row?",
+                    project.vocalTracks.map { it.name }
+                ) { rowIndex ->
+                    val dest = project.vocalTracks[rowIndex]
+                    pushGridUndoSnapshot()
+                    val copy = VocalGridRows.copyBlock(
+                        project, clip, dest.id, start)
+                    if (copy != null) {
+                        selectedVocalBlock = copy
+                        finishGridOp(
+                            "Block copied to \"${dest.name}\". " +
+                                "Undo puts it back.")
+                    }
+                }
+                7 -> {
+                    pushGridUndoSnapshot()
+                    val second = VocalGridRows.splitBlock(
+                        project, clip, start + duration / 2.0, audioSeconds)
+                    if (second != null) {
+                        selectedVocalBlock = second
+                        finishGridOp(
+                            "Block split in the middle into two blocks. " +
+                                "The sound is unchanged. Undo puts it back.")
+                    } else {
+                        setStatus("That block is too short to split.")
+                    }
+                }
+                8, 9, 10 -> {
+                    pushGridUndoSnapshot()
+                    val ok = when (index) {
+                        8 -> VocalGridRows.trimBlock(
+                            project, clip,
+                            clip.trimStartSec + 0.5, clip.trimEndSec,
+                            audioSeconds)
+                        9 -> {
+                            val end = if (clip.trimEndSec > 0) {
+                                clip.trimEndSec
+                            } else audioSeconds
+                            VocalGridRows.trimBlock(
+                                project, clip, clip.trimStartSec,
+                                end - 0.5, audioSeconds)
+                        }
+                        else -> VocalGridRows.trimBlock(
+                            project, clip, 0.0, -1.0, audioSeconds)
+                    }
+                    if (ok) {
+                        finishGridOp(
+                            when (index) {
+                                8 -> "Block trimmed: starts half a second " +
+                                    "later. The recording is unchanged."
+                                9 -> "Block trimmed: ends half a second " +
+                                    "sooner. The recording is unchanged."
+                                else -> "Block is the whole recording again."
+                            } + " Undo puts it back."
+                        )
+                    } else {
+                        setStatus("That trim would leave nothing to play.")
+                    }
+                }
+                11 -> if (track != null) showVocalRowAdjust(track)
+                12 -> showConfirm(
+                    "Remove vocal block?",
+                    "Take this block off the grid? The recording stays " +
+                        "safe in My Vocals, and Undo can put the block back.",
+                    "Yes, remove block"
+                ) {
+                    pushGridUndoSnapshot()
+                    VocalGridRows.removeBlock(project, clip)
+                    if (selectedVocalBlock === clip) selectedVocalBlock = null
+                    finishGridOp("Block removed. Undo puts it back.")
+                }
+            }
+        }
+    }
+
     /**
      * Under the grid: Play Vocal Track 1 / 2 / 3... (each track
      * plays/stops with the cycling grid music), Add Vocal Track,
@@ -1718,7 +2280,7 @@ class MainActivity : Activity() {
         ))
         views.add(weightedButtonRow(72, stopVocalsButton() to 1f))
         val buttons = mutableListOf<Pair<Int, Button>>()
-        for ((index, track) in TrackMix.ensureTracks(project).withIndex()) {
+        for ((index, track) in VocalGridRows.ensureDefaultRows(project).withIndex()) {
             val takes = TrackMix.takesOn(project, track.id).size
             val playingThis = player.playing && player.patternVocalsPlaying &&
                 player.patternVocalTrackIdPlaying == track.id
@@ -1741,18 +2303,31 @@ class MainActivity : Activity() {
         views.add(
             weightedButtonRow(
                 56,
-                btn("＋ Add Vocal Track", 17f) {
-                    val track = TrackMix.addTrack(project)
+                btn("＋ Add Vocal Row", 17f) {
+                    pushGridUndoSnapshot()
+                    val track = VocalGridRows.addVocalRow(project)
                     selectVocalTrack(track, announce = false)
-                    scheduleAutosave()
-                    refreshContent()
-                    setStatus(
-                        "\"${track.name}\" added. Its Play button is under " +
-                            "the grid; record a take onto it from the " +
-                            "Vocals tab."
+                    finishGridOp(
+                        "\"${track.name}\" added under the other vocal " +
+                            "rows on the grid. Record a take onto it, " +
+                            "or paste vocal blocks onto it."
                     )
                 } to 1f,
-                btn("✏ Rename Chosen Track", 17f) {
+                btn("⧉ Duplicate Vocal Row", 17f) {
+                    val source = selectedVocalTrack()
+                    pushGridUndoSnapshot()
+                    val copy = VocalGridRows.duplicateVocalRow(
+                        project, source.id, copyBlocks = true)
+                    if (copy != null) {
+                        selectVocalTrack(copy, announce = false)
+                        finishGridOp(
+                            "\"${source.name}\" duplicated as " +
+                                "\"${copy.name}\" with its blocks and " +
+                                "voice boxes. Undo puts it back."
+                        )
+                    }
+                } to 1f,
+                btn("✏ Rename Chosen Row", 17f) {
                     renameVocalTrack(selectedVocalTrack())
                 } to 1f
             )
@@ -4434,7 +5009,9 @@ class MainActivity : Activity() {
     // =====================================================================
 
     private fun normalizeProject(target: Project) {
-        TrackMix.ensureTracks(target)
+        // Vocals live on the grid: at least 3 vocal rows, always.
+        // Old songs gain the extra rows here; takes/pattern stay.
+        VocalGridRows.ensureDefaultRows(target)
         if (target.patterns.isEmpty()) {
             target.patterns.add(ProjectFactory.emptyPattern("Pattern 1"))
         }
@@ -4851,7 +5428,8 @@ class MainActivity : Activity() {
         // 16/32/64 switch only chooses where the music starts
         // over — squares past the loop point are dimmed but still
         // editable (v2.3.2, Bunny's bug + her full-size rule).
-        val shownSteps = GridLength.columnsShown(currentPattern.lengthSteps)
+        VocalGridRows.ensureDefaultRows(project)
+        val shownSteps = gridShownSteps()
 
         val patternChoiceButton = btn("Pattern: ${currentPattern.name} ▾", 17f) {
             showPatternChoice()
@@ -4984,7 +5562,8 @@ class MainActivity : Activity() {
         val controlsColumn = LinearLayout(this)
         controlsColumn.orientation = LinearLayout.VERTICAL
         val headerSpacer = label(
-            "Channel · Sound · Shape · Vol (this sound's volume) · Remove row",
+            "Channel · Sound · Shape · Vol · Remove — vocal rows are " +
+                "under the music rows, adjusted the same way",
             16f, bold = true
         )
         controlsColumn.addView(
@@ -5125,11 +5704,155 @@ class MainActivity : Activity() {
                 LinearLayout.LayoutParams(dp(616), dp(60))
             )
         }
+        // Vocal rows in the grid (v2.3.5): each vocal line gets a
+        // header just like a music row — name (choose it), Adjust
+        // (its own voice boxes), Vol, ✕ Remove.
+        for (track in project.vocalTracks) {
+            val gridRow = LinearLayout(this)
+            gridRow.orientation = LinearLayout.HORIZONTAL
+            gridRow.gravity = Gravity.CENTER_VERTICAL
+            if (track.id == selectedVocalTrackId) {
+                gridRow.setBackgroundColor(DarkColors.ACCENT_SOFT)
+            }
+            val takes = VocalGridRows.blocksOnRow(project, track.id).size
+            val nameButton = btn(
+                (if (track.id == selectedVocalTrackId) "▶ " else "") +
+                    "🎤 ${track.name} ($takes " +
+                    "${if (takes == 1) "block" else "blocks"})",
+                16f
+            ) {
+                selectVocalTrack(track)
+                refreshContent()
+            }
+            nameButton.gravity = Gravity.CENTER_VERTICAL or Gravity.START
+            nameButton.setOnLongClickListener {
+                renameVocalTrack(track)
+                true
+            }
+            gridRow.addView(
+                nameButton,
+                LinearLayout.LayoutParams(dp(196), dp(56)).apply {
+                    setMargins(dp(2), dp(2), dp(2), dp(2))
+                }
+            )
+            val adjustButton = btn("Adjust", 15f) {
+                showVocalRowAdjust(track)
+            }
+            styleButton(adjustButton, DarkColors.PANEL, DarkColors.MAGENTA)
+            gridRow.addView(
+                adjustButton,
+                LinearLayout.LayoutParams(dp(110), dp(56)).apply {
+                    setMargins(dp(2), dp(2), dp(2), dp(2))
+                }
+            )
+            val volBox = LinearLayout(this)
+            volBox.orientation = LinearLayout.HORIZONTAL
+            volBox.gravity = Gravity.CENTER_VERTICAL
+            val volLabel = label("Vol", 15f, bold = true)
+            volLabel.setPadding(dp(4), dp(4), dp(2), dp(4))
+            volBox.addView(volLabel, LinearLayout.LayoutParams(dp(40), dp(56)))
+            val volValue = label("${(track.volume * 100).roundToInt()}%", 15f)
+            volValue.gravity = Gravity.CENTER
+            volValue.setPadding(dp(2), dp(4), dp(4), dp(4))
+            val volSeek = SeekBar(this)
+            volSeek.max = 100
+            volSeek.progress = (track.volume * 100).roundToInt()
+                .coerceIn(0, 100)
+            volSeek.contentDescription = "Volume for vocal row ${track.name}"
+            volSeek.progressTintList =
+                ColorStateList.valueOf(DarkColors.MAGENTA)
+            volSeek.thumbTintList =
+                ColorStateList.valueOf(DarkColors.PURPLE_BRIGHT)
+            volSeek.progressBackgroundTintList =
+                ColorStateList.valueOf(DarkColors.ACCENT_SOFT)
+            volSeek.setPadding(dp(12), dp(14), dp(12), dp(14))
+            volSeek.setOnSeekBarChangeListener(
+                object : SeekBar.OnSeekBarChangeListener {
+                    override fun onProgressChanged(
+                        seekBar: SeekBar?, progress: Int, fromUser: Boolean
+                    ) {
+                        if (fromUser) {
+                            track.volume = progress / 100f
+                            volValue.text = "$progress%"
+                            scheduleAutosave()
+                        }
+                    }
+                    override fun onStartTrackingTouch(seekBar: SeekBar?) {
+                        seekBar?.parent
+                            ?.requestDisallowInterceptTouchEvent(true)
+                    }
+                    override fun onStopTrackingTouch(seekBar: SeekBar?) {}
+                })
+            volBox.addView(volSeek, LinearLayout.LayoutParams(0, dp(56), 1f))
+            volBox.addView(volValue, LinearLayout.LayoutParams(dp(52), dp(56)))
+            gridRow.addView(
+                volBox,
+                LinearLayout.LayoutParams(dp(190), dp(56)).apply {
+                    setMargins(dp(2), dp(2), dp(2), dp(2))
+                }
+            )
+            val removeButton = btn("✕ Remove", 15f) {
+                confirmRemoveVocalRow(track)
+            }
+            removeButton.contentDescription =
+                "Remove vocal row ${track.name}"
+            styleButton(removeButton, DarkColors.RED_DARK, DarkColors.RED)
+            gridRow.addView(
+                removeButton,
+                LinearLayout.LayoutParams(dp(100), dp(56)).apply {
+                    setMargins(dp(2), dp(2), dp(2), dp(2))
+                }
+            )
+            controlsColumn.addView(
+                gridRow,
+                LinearLayout.LayoutParams(dp(616), dp(60))
+            )
+        }
         grid.addView(controlsColumn)
         val canvasGrid = StepGridView(this)
         canvasGrid.pattern = currentPattern
+        canvasGrid.project = project
         canvasGrid.shownSteps = shownSteps
         canvasGrid.selectedRow = selectedChannelIndex
+        canvasGrid.selectedVocalRow = GridClipboard.rowOfVocalTrack(
+            project, currentPattern, selectedVocalTrackId)
+        canvasGrid.selectedBlock = selectedVocalBlock
+        canvasGrid.vocalAudioSeconds = vocalAudio.mapValues {
+            it.value.size.toDouble() / AudioPlayer.SAMPLE_RATE
+        }
+        canvasGrid.selectMode = gridSelectMode
+        canvasGrid.pasteTapMode = gridPasteTapMode
+        canvasGrid.selection = gridSelection
+        canvasGrid.onSelectionChanged = { selection ->
+            gridSelection = selection
+            setStatus(gridSelectionStatus(selection))
+        }
+        canvasGrid.onPasteTap = { row, step ->
+            pasteGridClipboardAt(row, step)
+        }
+        canvasGrid.onVocalBlockTap = { clip, _, _ ->
+            selectedVocalBlock = clip
+            val track = project.vocalTracks.firstOrNull {
+                it.id == clip.trackId
+            }
+            if (track != null) selectVocalTrack(track, announce = false)
+            refreshStepColors(lastPlayheadColumn)
+            showVocalBlockMenu(clip)
+        }
+        canvasGrid.onVocalEmptyTap = { row, step ->
+            val track = GridClipboard.vocalTrackAt(
+                project, currentPattern, row)
+            if (track != null) {
+                selectVocalTrack(track, announce = false)
+                vocalStartBar = step / project.stepsPerBar.coerceIn(4, 32)
+                refreshContent()
+                setStatus(
+                    "\"${track.name}\" chosen. New vocal takes record " +
+                        "onto this row at bar ${vocalStartBar + 1}. " +
+                        "Tap Adjust on the row for its voice boxes."
+                )
+            }
+        }
         canvasGrid.stepInputOn = stepInputOn
         canvasGrid.stepInput = stepInput
         canvasGrid.onToggle = { row, step -> toggleStep(row, step) }
@@ -5155,8 +5878,9 @@ class MainActivity : Activity() {
         grid.addView(
             canvasGrid,
             LinearLayout.LayoutParams(
-                dp(GridLength.widthUnits(shownSteps, 60)),
-                dp(44 + currentPattern.channels.size * 60)
+                dp(shownSteps * 60),
+                dp(44 + (currentPattern.channels.size +
+                    project.vocalTracks.size) * 60)
             )
         )
         val gridScroll = HorizontalScrollView(this)
@@ -5288,9 +6012,14 @@ class MainActivity : Activity() {
                     "\"Sound ▾\" changes the instrument, \"Shape\" changes distortion, " +
                     "pitch and tone — notes stay. \"Vol\" is that sound's own volume. " +
                     "\"✕ Remove\" on a row takes that row out (it asks first). " +
-                    "Scroll sideways for every step of the grid, down for more channels."
+                    "The 🎤 vocal rows are under the music rows: tap a vocal block " +
+                    "to move/copy/remove/split/trim it, Adjust for that row's own " +
+                    "voice boxes. Highlight squares with Select, then Copy and " +
+                    "Paste them somewhere else — one row or many rows together. " +
+                    "Scroll sideways for every step of the grid, down for more rows."
             ),
             hint(cpuHintText()),
+            *gridSelectBarViews().toTypedArray(),
             gridScroll,
             *patternVocalTrackViews().toTypedArray()
         )
@@ -5401,11 +6130,28 @@ class MainActivity : Activity() {
         }
     }
 
+    /** Grid columns shown: the full grid, wider if vocal blocks
+     *  sit further along the song so they can be seen/scrolled to. */
+    private fun gridShownSteps(): Int = maxOf(
+        GridLength.columnsShown(pattern.lengthSteps),
+        VocalGridRows.columnsToShowBlocks(project)
+    ).coerceAtMost(GridLength.MAX_STEPS)
+
     private fun refreshStepColors(playheadColumn: Int) {
         val view = stepGridView ?: return
         view.pattern = pattern
-        view.shownSteps = GridLength.columnsShown(pattern.lengthSteps)
+        view.project = project
+        view.shownSteps = gridShownSteps()
         view.selectedRow = selectedChannelIndex
+        view.selectedVocalRow = GridClipboard.rowOfVocalTrack(
+            project, pattern, selectedVocalTrackId)
+        view.selectedBlock = selectedVocalBlock
+        view.vocalAudioSeconds = vocalAudio.mapValues {
+            it.value.size.toDouble() / AudioPlayer.SAMPLE_RATE
+        }
+        view.selectMode = gridSelectMode
+        view.pasteTapMode = gridPasteTapMode
+        view.selection = gridSelection
         view.playheadColumn = playheadColumn
         view.stepInputOn = stepInputOn
         view.stepInput = stepInput
@@ -6896,7 +7642,7 @@ class MainActivity : Activity() {
 
         // One row per named vocal track, layered over the music rows.
         val vocalRows = mutableListOf<Pair<Int, List<Button>>>()
-        for (track in TrackMix.ensureTracks(project).toList()) {
+        for (track in VocalGridRows.ensureDefaultRows(project).toList()) {
             val vocalRow = LinearLayout(this)
             vocalRow.orientation = LinearLayout.HORIZONTAL
             vocalRow.gravity = Gravity.CENTER_VERTICAL
@@ -7210,7 +7956,7 @@ class MainActivity : Activity() {
     // music, or record keys / beatbox / tap blocks over the vocal.
 
     private fun selectedVocalTrack(): VocalTrack {
-        val tracks = TrackMix.ensureTracks(project)
+        val tracks = VocalGridRows.ensureDefaultRows(project)
         return tracks.firstOrNull { it.id == selectedVocalTrackId }
             ?: tracks.first().also { selectedVocalTrackId = it.id }
     }
@@ -7333,7 +8079,7 @@ class MainActivity : Activity() {
             { project.vocalSolo }, { project.vocalSolo = it },
             "Vocals"
         )
-        val trackCount = TrackMix.ensureTracks(project).size
+        val trackCount = VocalGridRows.ensureDefaultRows(project).size
         views.add(
             weightedButtonRow(
                 56,
@@ -7495,9 +8241,13 @@ class MainActivity : Activity() {
             aloneMetronome = vocalAloneMetronome,
             overMusicCountIn = overdubCountIn
         )
-        fun go(startBar: Int, playMusic: Boolean) {
+        fun go(
+            startBar: Int, playMusic: Boolean,
+            startStepOffset: Double = 0.0
+        ) {
             val guard = PatternGuard.snapshot(project)
             pendingVocalStartBar = startBar
+            pendingVocalStartStepOffset = startStepOffset
             vocalStartBar = startBar
             if (playMusic) {
                 auditionKey = "both"
@@ -7542,7 +8292,13 @@ class MainActivity : Activity() {
                 // the next bar (clicks on the beats left in this bar).
                 val currentBar = floor(player.currentStep / stepsPerBar).toInt()
                 if (!overdubCountIn) {
-                    go(currentBar, playMusic = false)
+                    // Punch in right on the playhead square: the
+                    // block lands at bar + step, like other sounds.
+                    go(
+                        currentBar, playMusic = false,
+                        startStepOffset =
+                            player.currentStep - currentBar * stepsPerBar
+                    )
                 } else {
                     val stepsLeft = (currentBar + 1) * stepsPerBar -
                         player.currentStep
@@ -7722,7 +8478,7 @@ class MainActivity : Activity() {
 
         views.add(label("Vocal tracks — layered over the music", 18f, bold = true))
         val chosenTrack = selectedVocalTrack()
-        for (track in TrackMix.ensureTracks(project).toList()) {
+        for (track in VocalGridRows.ensureDefaultRows(project).toList()) {
             val takes = TrackMix.takesOn(project, track.id)
             val isChosen = track.id == chosenTrack.id
             val selectButton = btn(
@@ -7793,8 +8549,8 @@ class MainActivity : Activity() {
         views.add(
             weightedButtonRow(
                 56,
-                btn("＋ Add Vocal Track", 17f) {
-                    val track = TrackMix.addTrack(project)
+                btn("＋ Add Vocal Row", 17f) {
+                    val track = VocalGridRows.addVocalRow(project)
                     selectVocalTrack(track, announce = false)
                     scheduleAutosave()
                     refreshContent()
@@ -7812,26 +8568,8 @@ class MainActivity : Activity() {
                         setStatus("Track renamed to \"$name\".")
                     }
                 } to 1f,
-                btn("Delete Track", 17f) {
-                    val track = selectedVocalTrack()
-                    if (project.vocalTracks.size <= 1) {
-                        setStatus("There is only one vocal track, so it stays.")
-                    } else {
-                        showConfirm(
-                            "Delete vocal track?",
-                            "Delete \"${track.name}\"? Its takes are not " +
-                                "deleted — they move to the first track.",
-                            "Yes, delete track"
-                        ) {
-                            TrackMix.deleteTrack(project, track.id)
-                            selectedVocalTrackId =
-                                project.vocalTracks.first().id
-                            selectVocalTrack(selectedVocalTrack(), announce = false)
-                            scheduleAutosave()
-                            refreshContent()
-                            setStatus("\"${track.name}\" deleted. Its takes moved.")
-                        }
-                    }
+                btn("✕ Remove Row", 17f) {
+                    confirmRemoveVocalRow(selectedVocalTrack())
                 } to 1f
             )
         )
@@ -8306,7 +9044,7 @@ class MainActivity : Activity() {
                 )
             }
             val moveTrackButton = btn("Track ▾", 16f) {
-                val tracks = TrackMix.ensureTracks(project)
+                val tracks = VocalGridRows.ensureDefaultRows(project)
                 showChoice(
                     "Move this take to which vocal track?",
                     tracks.map { track ->
@@ -8372,10 +9110,15 @@ class MainActivity : Activity() {
                     "Play Both to hear it in place."
             )
         } else {
+            val audioSeconds = (vocalAudio[fileName]?.size ?: 0)
+                .toDouble() / AudioPlayer.SAMPLE_RATE
             project.vocalClips.add(
                 VocalClip(
                     fileName, vocalStartBar, track.preset, 0.9f,
-                    track.params.copy(), trackId = track.id
+                    track.params.copy(), trackId = track.id,
+                    durationSteps = if (audioSeconds > 0) {
+                        audioSeconds / VocalGridRows.secondsPerStep(project)
+                    } else 0.0
                 )
             )
             setStatus(
@@ -9347,10 +10090,17 @@ class MainActivity : Activity() {
                     it.id == pendingVocalTrackId
                 } ?: selectedVocalTrack()
                 val startBar = pendingVocalStartBar ?: vocalStartBar
+                // The take lands as a block on the chosen vocal
+                // row, as wide on the grid as it is long.
+                val durationSteps = total.toDouble() /
+                    AudioPlayer.SAMPLE_RATE /
+                    VocalGridRows.secondsPerStep(project)
                 project.vocalClips.add(
                     VocalClip(
                         fileName, startBar, track.preset, 0.9f,
-                        track.params.copy(), trackId = track.id
+                        track.params.copy(), trackId = track.id,
+                        startStepOffset = pendingVocalStartStepOffset,
+                        durationSteps = durationSteps
                     )
                 )
                 suggestedName = VocalNaming.suggestedTakeName(
@@ -9358,6 +10108,7 @@ class MainActivity : Activity() {
                 )
                 pendingVocalTrackId = null
                 pendingVocalStartBar = null
+                pendingVocalStartStepOffset = 0.0
                 player.refreshVocals(vocalAudio)
                 if (PatternGuard.restoreMusicIfChanged(project, musicGuard)) {
                     player.updateProject(
@@ -10174,6 +10925,23 @@ class MainActivity : Activity() {
                     "(it asks first, and the last row cannot be removed), " +
                     "and ⧉ Duplicate Chosen Row copies a row. New songs " +
                     "still start with 10 rows."
+            )
+        )
+        views.add(label(
+            "Information — vocal rows + highlight/copy/paste", 19f, bold = true))
+        views.add(
+            hint(
+                "Vocals live on the grid now: 3 vocal rows under the " +
+                    "music rows, adjusted like other sounds (name, " +
+                    "Adjust voice boxes, Vol, ✕ Remove on every row). " +
+                    "Tap a vocal block to move, copy, remove, split or " +
+                    "trim it. Add or duplicate vocal rows under the " +
+                    "grid. To copy grid stuff: tap Select above the " +
+                    "grid, drag over the squares (one row or many rows, " +
+                    "a whole chorus with vocals), tap Copy, then Paste " +
+                    "and tap where it should go. Cut, Duplicate, Delete " +
+                    "and Undo are there too. Music notes paste on music " +
+                    "rows and vocal blocks on vocal rows."
             )
         )
         views.add(label("Information — MIDI keyboard/controller", 19f, bold = true))
@@ -12093,7 +12861,10 @@ class MainActivity : Activity() {
                 "or share them yourself. The app sends nothing anywhere on its own.\n\n" +
                 "Channels/rows: add as many as you want — no limit " +
                     "(＋ Add Channel on the Pattern screen; ✕ Remove on " +
-                    "every row).\n\n" +
+                    "every row). Vocals have 3 rows on the grid under " +
+                    "the music rows, with their own adjustment boxes, " +
+                    "and Select/Copy/Paste highlights squares across " +
+                    "music and vocal rows together.\n\n" +
                 "MIDI keyboard/controller: plug in USB or pair Bluetooth, " +
                 "tap MIDI Keyboard on Keys or in Project Information, then " +
                 "Connect. It plays and records through Record My Keys.\n\n" +

@@ -32,6 +32,10 @@ Tiny (about 1.4 MB), fast, offline, no account, no subscription, no ads. If your
 
 Nobody made a music maker for our music. So we did — and the lite edition is free for everybody.
 
+## New in v2.3.5 — vocal rows on the grid + highlight, copy & paste
+
+Three vocal lines (Vocals 1/2/3, add more) sit right under the music rows on the grid. Recorded vocals land as blocks you can move, copy, split, trim or remove, and each vocal row has its own adjustment boxes (preset, pitch, tone, distortion, reverb and more). Tap **Select**, drag to highlight one row or many rows, then **Copy / Cut / Paste / Duplicate** it somewhere else.
+
 ## New in v2.3.4 — add as many channels/rows as you want, no limit
 
 - **Add as many channels/rows as you want — no limit.** New songs still start with 10 rows. On the Pattern screen tap **＋ Add Channel — as many rows as you want** and pick a sound; do it as many times as you like — 40 rows, 60 rows, more. **⧉ Duplicate Chosen Row** copies a row, and every row has its own big **✕ Remove** button (it asks first and tells you how many notes and rows are involved; the last row cannot be removed).
@@ -159,7 +163,7 @@ Playable WAV/M4A, and editable MIDI / stems ZIP / project file for other music m
 
 ## Download — newest version only
 
-**[⬇ Download DarkToneDAW Lite v2.3.4 (APK, about 1.4 MB)](https://github.com/bunnyxoii/darktonedaw-lite/releases/download/v2.3.4/DarkToneDAW-Lite-2.3.4.apk)**
+**[⬇ Download DarkToneDAW Lite v2.3.5 (APK, about 1.4 MB)](https://github.com/bunnyxoii/darktonedaw-lite/releases/download/v2.3.5/DarkToneDAW-Lite-2.3.5.apk)**
 
 v2.3.4: **Add as many channels/rows as you want — no limit** (＋ Add Channel and ⧉ Duplicate Chosen Row on the Pattern screen, ✕ Remove on every row; save/load/WAV/MIDI/stems keep every row). v2.3.3: **MIDI keyboard/controller support** — plug in USB or pair Bluetooth, tap **🎹 MIDI Keyboard** on Keys or Project → Information, tap Connect, then play/record the chosen row. v2.3.2 fix: grid always full size (all 64 squares shown, scroll sideways); 16/32/64 chooses where the music starts over. v2.3.1 fix: big **■ Stop Vocals** button everywhere vocals play (music keeps playing, vocals stop right away), and your **pattern/song only changes when you change it by hand** — recording, naming, playing or stopping vocals, switching tabs and rotating no longer touch it, with stronger autosave so work is not lost.
 
@@ -170,7 +174,7 @@ v2.2.1 fix: **Record Vocals Alone (NO music)** is now a big obvious button right
 v2.2: **Record My Keys** — pick a row, tap Record, play the keys, tap Done and that row of the chart fills in as blocks (no need to press Play first; Add on top or Replace the row, optional count-in, Light timing help by default, Undo Last Take). **Separate music + vocal tracks** — Play Both / Just Music / Just Vocals, any number of named vocal tracks layered over the music (each with volume, pan, effects, Mute/Solo, Play/Stop, timing nudge and speed % with pitch kept), big **● Record Vocals Alone (NO music)** / **● Record Over Music** and **Make Music Over Vocal**, Sync, and Export Mix / Export Stems right where you work. Everything from v2.1 stays: Keys piano always shows, pop-up Close/Size first, dismissible status, per-sound volume everywhere, and the screen stays exactly where you are working.
 
 1. Tap the download link above.
-2. Open the downloaded `DarkToneDAW-Lite-2.3.4.apk` file and tap **Install** (Android may ask you to allow installing from your browser/files app — that is normal for APK downloads).
+2. Open the downloaded `DarkToneDAW-Lite-2.3.5.apk` file and tap **Install** (Android may ask you to allow installing from your browser/files app — that is normal for APK downloads).
 3. Open **DarkToneDAW Lite** and make something dark. 🦇
 
 Android 7.0 (API 24) or newer. It installs alongside other music apps, keeps your songs when you update, and asks only for microphone permission when you record vocals or beatbox; MIDI keyboard support is optional and needs no extra permission for a USB keyboard or an already-paired Bluetooth MIDI keyboard. Older versions are removed on purpose — always download the newest one above. All versions: [Releases](https://github.com/bunnyxoii/darktonedaw-lite/releases).
