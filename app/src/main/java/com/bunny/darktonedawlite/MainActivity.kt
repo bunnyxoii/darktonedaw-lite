@@ -63,6 +63,9 @@ import com.bunny.darktonedawlite.engine.Engine
 import com.bunny.darktonedawlite.engine.GridClipboard
 import com.bunny.darktonedawlite.engine.GridDrag
 import com.bunny.darktonedawlite.engine.GridLength
+import com.bunny.darktonedawlite.engine.HeldBendShape
+import com.bunny.darktonedawlite.engine.HeldTone
+import com.bunny.darktonedawlite.engine.HeldTonePresets
 import com.bunny.darktonedawlite.engine.GridSelection
 import com.bunny.darktonedawlite.engine.VocalGridRows
 import com.bunny.darktonedawlite.engine.DistortionType
@@ -335,7 +338,7 @@ class ExportFileProvider : ContentProvider() {
 class MainActivity : Activity() {
 
     companion object {
-        private const val VERSION = "2.3.6"
+        private const val VERSION = "2.3.7"
         private const val REQUEST_RECORD_AUDIO = 41
         private const val REQUEST_IMPORT_FILE = 42
         private const val SONG_BARS = 32
@@ -4254,6 +4257,407 @@ class MainActivity : Activity() {
 
     // ---- Per-block adjustments: this hit only ----
 
+    // =====================================================================
+    // Held Tone / Long Tone (v2.3.7): one constant tone through as
+    // many squares as chosen, pitch bending while it holds.
+    // =====================================================================
+
+    /** Grid button: open the Held Tone panel for the chosen row,
+     *  making a first held tone at square 1 if the row has none. */
+    private fun openHeldToneForRow(channelIndex: Int) {
+        val channel = pattern.channels.getOrNull(channelIndex) ?: return
+        selectedChannelIndex = channelIndex
+        var note = HeldTone.heldOnRow(channel).firstOrNull()
+        if (note == null) {
+            note = HeldTone.newFor(channel, 0.0)
+            channel.notes.add(note)
+            scheduleAutosave()
+            refreshStepColors(lastPlayheadColumn)
+            setStatus(
+                "Held Tone made on ${channelLabel(channelIndex)} at " +
+                    "square 1, 16 squares long. Pick a preset or move " +
+                    "the sliders — every change is heard live.")
+        }
+        showHeldTone(channelIndex, note)
+    }
+
+    private fun showHeldTone(channelIndex: Int, note: NoteEvent) {
+        selectedChannelIndex = channelIndex
+        val channel = pattern.channels[channelIndex]
+        HeldTone.makeHeld(note)
+        val dialog = Dialog(this)
+        val column = LinearLayout(this)
+        column.orientation = LinearLayout.VERTICAL
+        column.background = screenBackground()
+        column.setPadding(dp(14), dp(14), dp(14), dp(14))
+        column.addView(label(
+            "🎵 Held Tone — ${channelLabel(channelIndex)}, " +
+                "square ${note.startStep.roundToInt() + 1}", 21f, bold = true))
+        column.addView(hint(
+            "One tone that holds CONSTANTLY through every square of " +
+                "its length — it does not retrigger on each square. " +
+                "The pitch glides/bends up or down while it holds. " +
+                "Every slider is heard live while it plays. " +
+                HeldTone.describe(note)))
+        val controls = LinearLayout(this)
+        controls.orientation = LinearLayout.VERTICAL
+        fun reopen() {
+            dialog.dismiss()
+            scheduleAutosave()
+            refreshStepColors(lastPlayheadColumn)
+            showHeldTone(channelIndex, note)
+        }
+        fun hear() {
+            player.syncLivePattern(pattern)
+            player.previewHeldTone(channel, note)
+            setStatus("Hearing the Held Tone. Move any slider — " +
+                "you hear the change while it holds.")
+        }
+        controls.addView(weightedButtonRow(64,
+            btn("▶ Hear Held Tone", 18f) { hear() } to 1.4f,
+            btn("■ Stop Preview", 18f) {
+                player.stopHeldTonePreview()
+            } to 1f))
+        // Presets: one tap starting points, all values stay yours.
+        controls.addView(label("Presets — tap one, then tweak", 18f, bold = true))
+        for (preset in HeldTonePresets.ALL) {
+            controls.addView(btn(
+                "${preset.name} — ${preset.plainWords}", 16f) {
+                preset.applyTo(note)
+                scheduleAutosave()
+                refreshStepColors(lastPlayheadColumn)
+                setStatus("${preset.name}: ${preset.plainWords}. " +
+                    "Every slider below can still change it.")
+                reopen()
+            })
+        }
+        // Length in squares: slider + big steppers.
+        controls.addView(label("How long it holds", 18f, bold = true))
+        controls.addView(sliderRow(
+            "Length",
+            ((kotlin.math.ln(note.lengthSteps.coerceIn(1.0, 256.0)) /
+                kotlin.math.ln(256.0)) * 100).roundToInt(),
+            { percent ->
+                val squares = Math.pow(256.0, percent / 100.0)
+                    .roundToInt().coerceIn(1, 256)
+                "$squares sq"
+            }
+        ) { percent ->
+            note.lengthSteps = Math.pow(256.0, percent / 100.0)
+                .roundToInt().coerceIn(1, 256).toDouble()
+            refreshStepColors(lastPlayheadColumn)
+        })
+        controls.addView(weightedButtonRow(56,
+            btn("−16 squares", 16f) {
+                note.lengthSteps = (note.lengthSteps - 16)
+                    .coerceIn(1.0, 256.0); reopen()
+            } to 1f,
+            btn("−1", 16f) {
+                note.lengthSteps = (note.lengthSteps - 1)
+                    .coerceIn(1.0, 256.0); reopen()
+            } to 0.6f,
+            btn("+1", 16f) {
+                note.lengthSteps = (note.lengthSteps + 1)
+                    .coerceIn(1.0, 256.0); reopen()
+            } to 0.6f,
+            btn("+16 squares", 16f) {
+                note.lengthSteps = (note.lengthSteps + 16)
+                    .coerceIn(1.0, 256.0); reopen()
+            } to 1f))
+        controls.addView(hint(
+            "Length is in squares (16 squares = 1 bar). It can run " +
+                "past the end of the grid: in the song it holds into " +
+                "the next part; on the looping grid it fades at the " +
+                "loop point and starts fresh, never doubled."))
+        // Pitch: start, end, bend amount — all three, kept in sync
+        // on reopen; each writes the same bend live.
+        controls.addView(label("Pitch bend", 18f, bold = true))
+        controls.addView(sliderRow(
+            "Start pitch",
+            ((note.midi - 12) / 84.0 * 100).roundToInt(),
+            { percent ->
+                Names.noteName((12 + percent / 100.0 * 84)
+                    .roundToInt().coerceIn(12, 96))
+            }
+        ) { percent ->
+            note.midi = (12 + percent / 100.0 * 84)
+                .roundToInt().coerceIn(12, 96)
+        })
+        controls.addView(sliderRow(
+            "End pitch",
+            (((note.midi + note.heldBendSemitones) - 12) / 84.0 * 100)
+                .roundToInt(),
+            { percent ->
+                Names.noteName((12 + percent / 100.0 * 84)
+                    .roundToInt().coerceIn(12, 96))
+            }
+        ) { percent ->
+            val end = (12 + percent / 100.0 * 84).roundToInt()
+                .coerceIn(12, 96)
+            note.heldBendSemitones = (end - note.midi).toDouble()
+                .coerceIn(-36.0, 36.0)
+        })
+        controls.addView(sliderRow(
+            "Bend amount",
+            ((note.heldBendSemitones + 36.0) / 72.0 * 100).roundToInt(),
+            { percent ->
+                val semis = (percent / 100.0 * 72.0 - 36.0).roundToInt()
+                when {
+                    semis > 0 -> "up $semis notes"
+                    semis < 0 -> "down ${-semis} notes"
+                    else -> "no bend"
+                }
+            }
+        ) { percent ->
+            note.heldBendSemitones =
+                (percent / 100.0 * 72.0 - 36.0).roundToInt().toDouble()
+        })
+        val shapeButton = btn(
+            "Bend shape: ${note.heldBendShape.displayName} ▾", 17f
+        ) { button ->
+            showChoice(
+                "How the pitch travels",
+                HeldBendShape.values().map {
+                    "${it.displayName} — ${it.plainWords}"
+                }
+            ) { index ->
+                note.heldBendShape = HeldBendShape.values()[index]
+                (button as? Button)?.text =
+                    "Bend shape: ${note.heldBendShape.displayName} ▾"
+                scheduleAutosave()
+                setStatus("Bend shape: ${note.heldBendShape.displayName} — " +
+                    "${note.heldBendShape.plainWords}. Heard live.")
+            }
+        }
+        controls.addView(shapeButton)
+        // Sustain / attack / release.
+        controls.addView(label("How it holds", 18f, bold = true))
+        controls.addView(sliderRow(
+            "Sustain level",
+            (note.heldSustain * 100).roundToInt(),
+            { percent -> "$percent%" }
+        ) { percent -> note.heldSustain = percent / 100f })
+        controls.addView(sliderRow(
+            "Fade in",
+            ((kotlin.math.ln(note.heldAttackSec.coerceIn(0.001, 4.0) /
+                0.001) / kotlin.math.ln(4000.0)) * 100).roundToInt(),
+            { percent ->
+                val sec = 0.001 * Math.pow(4000.0, percent / 100.0)
+                if (sec < 0.1) "${(sec * 1000).roundToInt()} ms"
+                else "%.1f s".format(sec)
+            }
+        ) { percent ->
+            note.heldAttackSec = 0.001 * Math.pow(4000.0, percent / 100.0)
+        })
+        controls.addView(sliderRow(
+            "Fade out",
+            ((kotlin.math.ln(note.heldReleaseSec.coerceIn(0.01, 6.0) /
+                0.01) / kotlin.math.ln(600.0)) * 100).roundToInt(),
+            { percent ->
+                val sec = 0.01 * Math.pow(600.0, percent / 100.0)
+                if (sec < 0.1) "${(sec * 1000).roundToInt()} ms"
+                else "%.1f s".format(sec)
+            }
+        ) { percent ->
+            note.heldReleaseSec = 0.01 * Math.pow(600.0, percent / 100.0)
+        })
+        // Volume / pan / tone / distortion (this block only).
+        controls.addView(sliderRow(
+            "Volume",
+            (note.velocity / 1.5f * 100).roundToInt(),
+            { percent -> "${(percent * 1.5).roundToInt()}%" }
+        ) { percent ->
+            note.velocity = (percent / 100f * 1.5f).coerceIn(0.01f, 1.5f)
+        })
+        controls.addView(sliderRow(
+            "Pan",
+            ((note.blockPan + 1f) * 50f).roundToInt(),
+            { percent ->
+                when {
+                    percent < 45 -> "Left ${50 - percent}"
+                    percent > 55 -> "Right ${percent - 50}"
+                    else -> "Centre"
+                }
+            }
+        ) { percent -> note.blockPan = (percent / 50f - 1f).coerceIn(-1f, 1f) })
+        controls.addView(sliderRow(
+            "Tone",
+            ((note.blockTone + 1f) * 50f).roundToInt(),
+            { percent ->
+                when {
+                    percent < 45 -> "Darker ${50 - percent}"
+                    percent > 55 -> "Brighter ${percent - 50}"
+                    else -> "Normal"
+                }
+            }
+        ) { percent -> note.blockTone = (percent / 50f - 1f).coerceIn(-1f, 1f) })
+        controls.addView(sliderRow(
+            "Distortion",
+            if (note.blockDistortion < 0f) 0
+            else (note.blockDistortion * 100).roundToInt(),
+            { percent ->
+                if (percent == 0 && note.blockDistortion < 0f) "Row's"
+                else "$percent%"
+            }
+        ) { percent ->
+            note.blockDistortion = if (percent == 0) -1f else percent / 100f
+        })
+        val distKindButton = btn(
+            "Distortion kind: " +
+                (note.blockDistortionType?.displayName ?: "Row's") + " ▾", 17f
+        ) { button ->
+            showChoice(
+                "Distortion kind for this Held Tone",
+                listOf("Row's kind") +
+                    DistortionType.values().map { it.displayName }
+            ) { index ->
+                note.blockDistortionType =
+                    if (index == 0) null else DistortionType.values()[index - 1]
+                if (note.blockDistortionType != null &&
+                    note.blockDistortion < 0f) {
+                    note.blockDistortion = channel.shape.distortion
+                        .takeIf { it > 0f } ?: 0.55f
+                }
+                (button as? Button)?.text = "Distortion kind: " +
+                    (note.blockDistortionType?.displayName ?: "Row's") + " ▾"
+                scheduleAutosave()
+            }
+        }
+        controls.addView(distKindButton)
+        // Vibrato.
+        controls.addView(sliderRow(
+            "Vibrato",
+            (note.heldVibrato * 100).roundToInt(),
+            { percent -> if (percent == 0) "Off" else "$percent%" }
+        ) { percent -> note.heldVibrato = percent / 100f })
+        controls.addView(sliderRow(
+            "Vibrato speed",
+            ((note.heldVibratoRateHz - 0.1) / 11.9 * 100).roundToInt(),
+            { percent ->
+                "%.1f Hz".format(0.1 + percent / 100.0 * 11.9)
+            }
+        ) { percent ->
+            note.heldVibratoRateHz = 0.1 + percent / 100.0 * 11.9
+        })
+        // Loaded sample looping.
+        val loopButton = btn(
+            if (note.heldLoopSample) {
+                "Loaded sample loops to fill the length: ON"
+            } else {
+                "Loaded sample loops to fill the length: OFF"
+            }, 16f
+        ) { button ->
+            note.heldLoopSample = !note.heldLoopSample
+            (button as? Button)?.text = if (note.heldLoopSample) {
+                "Loaded sample loops to fill the length: ON"
+            } else {
+                "Loaded sample loops to fill the length: OFF"
+            }
+            scheduleAutosave()
+            setStatus(if (note.heldLoopSample) {
+                "A loaded sample on this row loops smoothly for the " +
+                    "whole Held Tone, bending with it."
+            } else {
+                "A loaded sample plays once and stops, even if the " +
+                    "Held Tone is longer."
+            })
+        }
+        controls.addView(loopButton)
+        controls.addView(hint(
+            "The row's own sound is what holds — change the sound " +
+                "with Sound ▾ / Shape Sound on the grid and the Held " +
+                "Tone uses it. Drums hold as a constant deep tone / " +
+                "noise wash at the pitch you pick."))
+        // Other held tones on this row + new / duplicate.
+        val others = HeldTone.heldOnRow(channel)
+        if (others.size > 1) {
+            controls.addView(label("Held Tones on this row", 18f, bold = true))
+            for (other in others) {
+                val marker = if (other === note) "▶ " else ""
+                controls.addView(btn(
+                    "$marker Square ${other.startStep.roundToInt() + 1}: " +
+                        "${other.lengthSteps.toInt()} squares, " +
+                        Names.noteName(other.midi) + " → " +
+                        Names.noteName(
+                            HeldTone.endPitch(other).roundToInt()
+                                .coerceIn(0, 127)), 16f) {
+                    if (other !== note) {
+                        dialog.dismiss()
+                        showHeldTone(channelIndex, other)
+                    }
+                })
+            }
+        }
+        controls.addView(weightedButtonRow(56,
+            btn("＋ Another Held Tone", 16f) {
+                val fresh = HeldTone.newFor(channel,
+                    (note.startStep + note.lengthSteps)
+                        .coerceAtMost(255.0))
+                fresh.midi = note.midi
+                channel.notes.add(fresh)
+                dialog.dismiss()
+                scheduleAutosave()
+                refreshStepColors(lastPlayheadColumn)
+                setStatus("Another Held Tone at square " +
+                    "${fresh.startStep.roundToInt() + 1}. " +
+                    "Drag it anywhere, or copy/paste it.")
+                showHeldTone(channelIndex, fresh)
+            } to 1f,
+            btn("⧉ Duplicate This One", 16f) {
+                val copy = note.copy()
+                copy.startStep = (note.startStep + note.lengthSteps)
+                    .coerceAtMost(255.0)
+                channel.notes.add(copy)
+                dialog.dismiss()
+                scheduleAutosave()
+                refreshStepColors(lastPlayheadColumn)
+                setStatus("Held Tone duplicated at square " +
+                    "${copy.startStep.roundToInt() + 1}, same length, " +
+                    "pitch and bend.")
+                showHeldTone(channelIndex, copy)
+            } to 1f))
+        controls.addView(btn("Turn Held Tone OFF (back to a normal block)", 16f) {
+            HeldTone.turnOff(note)
+            player.stopHeldTonePreview()
+            dialog.dismiss()
+            scheduleAutosave()
+            refreshContent()
+            setStatus("Held Tone off. The block is normal again — " +
+                "its held settings are kept if you turn it back on.")
+        })
+        val deleteButton = btn("Delete This Held Tone", 16f) {
+            channel.notes.remove(note)
+            player.stopHeldTonePreview()
+            dialog.dismiss()
+            scheduleAutosave()
+            refreshContent()
+            setStatus("Held Tone deleted.")
+        }
+        styleButton(deleteButton, DarkColors.RED_DARK, DarkColors.RED)
+        controls.addView(deleteButton)
+
+        val scroll = ScrollView(this)
+        preserveScroll(scroll, "dialog:held:$channelIndex:${note.startStep}")
+        scroll.addView(controls)
+        column.addView(scroll,
+            LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f))
+        column.addView(btn("Close", 18f) {
+            dialog.dismiss()
+            scheduleAutosave()
+            refreshContent()
+            setStatus(HeldTone.describe(note) +
+                " Tap it on the grid any time to change it.")
+        }, LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT, dp(60)).apply {
+            setMargins(0, dp(10), 0, 0)
+        })
+        dialog.setContentView(column)
+        dialog.window?.setLayout(
+            ViewGroup.LayoutParams.MATCH_PARENT,
+            ViewGroup.LayoutParams.MATCH_PARENT)
+        dialog.show()
+    }
+
     private fun showBlockAdjust(channelIndex: Int, note: NoteEvent) {
         selectedChannelIndex = channelIndex
         val target = pattern.channels[channelIndex]
@@ -4289,6 +4693,12 @@ class MainActivity : Activity() {
                 )
             }
         }
+        controls.addView(btn(
+            if (note.held) "🎵 Held Tone settings — length, bend, shape"
+            else "🎵 Make This a Held Tone (long constant tone)", 18f) {
+            dialog.dismiss()
+            showHeldTone(channelIndex, note)
+        })
         controls.addView(btn("▶ Hear This Block's Pitch", 18f) { hear() })
         // This block's own volume first — obvious, never buried.
         controls.addView(sliderRow(
@@ -4395,6 +4805,16 @@ class MainActivity : Activity() {
                 note.blockLength = clip.blockLength
                 note.blockPan = clip.blockPan
                 note.velocity = clip.velocity
+                note.held = clip.held
+                note.heldBendSemitones = clip.heldBendSemitones
+                note.heldBendShape = clip.heldBendShape
+                note.heldSustain = clip.heldSustain
+                note.heldAttackSec = clip.heldAttackSec
+                note.heldReleaseSec = clip.heldReleaseSec
+                note.heldVibrato = clip.heldVibrato
+                note.heldVibratoRateHz = clip.heldVibratoRateHz
+                note.heldLoopSample = clip.heldLoopSample
+                if (clip.held) note.lengthSteps = clip.lengthSteps
                 dialog.dismiss()
                 scheduleAutosave()
                 refreshContent()
@@ -4408,12 +4828,13 @@ class MainActivity : Activity() {
                 listOf(
                     "Whole block sound (everything)",
                     "Pitch only", "Tone only", "Distortion only",
-                    "Volume only", "Length only", "Pan only"
+                    "Volume only", "Length only", "Pan only",
+                    "Held Tone only (length + bend + shape)"
                 )
             ) { index ->
                 carrySetting = listOf(
                     "Whole block sound", "Pitch", "Tone", "Distortion",
-                    "Volume", "Length", "Pan"
+                    "Volume", "Length", "Pan", "Held Tone"
                 )[index]
                 carryBlock = note.copy()
                 blockClipboard = note.copy()
@@ -6895,21 +7316,26 @@ class MainActivity : Activity() {
         canvasGrid.onToggle = { row, step -> toggleStep(row, step) }
         canvasGrid.onLongPress = { row, step ->
             val channel = currentPattern.channels[row]
-            var note = channel.notes.firstOrNull {
-                it.startStep == step.toDouble()
+            val heldHere = HeldTone.covering(channel, step)
+            if (heldHere != null) {
+                showHeldTone(row, heldHere)
+            } else {
+                var note = channel.notes.firstOrNull {
+                    it.startStep == step.toDouble()
+                }
+                if (note == null) {
+                    note = NoteEvent(
+                        step.toDouble(),
+                        ProjectFactory.defaultLength(channel.instrument),
+                        ProjectFactory.defaultMidi(channel.instrument),
+                        0.9f
+                    )
+                    channel.notes.add(note)
+                    refreshStepColors(lastPlayheadColumn)
+                    scheduleAutosave()
+                }
+                showBlockAdjust(row, note)
             }
-            if (note == null) {
-                note = NoteEvent(
-                    step.toDouble(),
-                    ProjectFactory.defaultLength(channel.instrument),
-                    ProjectFactory.defaultMidi(channel.instrument),
-                    0.9f
-                )
-                channel.notes.add(note)
-                refreshStepColors(lastPlayheadColumn)
-                scheduleAutosave()
-            }
-            showBlockAdjust(row, note)
         }
         stepGridView = canvasGrid
         grid.addView(
@@ -7057,6 +7483,21 @@ class MainActivity : Activity() {
             ),
             hint(cpuHintText()),
             *loopRegionViews().toTypedArray(),
+            weightedButtonRow(
+                64,
+                btn("🎵 Held Tone / Long Tone — chosen row", 18f) {
+                    openHeldToneForRow(
+                        selectedChannelIndex.coerceIn(
+                            0, currentPattern.channels.size - 1))
+                } to 1f
+            ),
+            hint(
+                "Held Tone: one tone holds constantly through as many " +
+                    "squares as you choose, pitch bending up or down " +
+                    "while it holds — witch-house drones, industrial " +
+                    "siren glides. Tap a purple Held bar on the grid " +
+                    "to change it; drag it, copy/paste it like any block."
+            ),
             *gridSelectBarViews().toTypedArray(),
             gridScroll,
             *patternVocalTrackViews().toTypedArray()
@@ -7100,6 +7541,18 @@ class MainActivity : Activity() {
                 "Volume" -> note.velocity = carry.velocity
                 "Length" -> note.blockLength = carry.blockLength
                 "Pan" -> note.blockPan = carry.blockPan
+                "Held Tone" -> {
+                    note.held = carry.held
+                    note.heldBendSemitones = carry.heldBendSemitones
+                    note.heldBendShape = carry.heldBendShape
+                    note.heldSustain = carry.heldSustain
+                    note.heldAttackSec = carry.heldAttackSec
+                    note.heldReleaseSec = carry.heldReleaseSec
+                    note.heldVibrato = carry.heldVibrato
+                    note.heldVibratoRateHz = carry.heldVibratoRateHz
+                    note.heldLoopSample = carry.heldLoopSample
+                    if (carry.held) note.lengthSteps = carry.lengthSteps
+                }
                 else -> {
                     note.blockPitch = carry.blockPitch
                     note.blockTone = carry.blockTone
@@ -7108,6 +7561,16 @@ class MainActivity : Activity() {
                     note.blockLength = carry.blockLength
                     note.blockPan = carry.blockPan
                     note.velocity = carry.velocity
+                    note.held = carry.held
+                    note.heldBendSemitones = carry.heldBendSemitones
+                    note.heldBendShape = carry.heldBendShape
+                    note.heldSustain = carry.heldSustain
+                    note.heldAttackSec = carry.heldAttackSec
+                    note.heldReleaseSec = carry.heldReleaseSec
+                    note.heldVibrato = carry.heldVibrato
+                    note.heldVibratoRateHz = carry.heldVibratoRateHz
+                    note.heldLoopSample = carry.heldLoopSample
+                    if (carry.held) note.lengthSteps = carry.lengthSteps
                 }
             }
             refreshStepColors(lastPlayheadColumn)
@@ -7130,6 +7593,13 @@ class MainActivity : Activity() {
         // just wait until the loop is made longer.
         val targetChannel = targetPattern.channels[channelIndex]
         selectedChannelIndex = channelIndex
+        // Tapping anywhere on a Held Tone bar opens its panel —
+        // it never deletes the long tone by accident.
+        val heldHere = HeldTone.covering(targetChannel, stepIndex)
+        if (heldHere != null) {
+            showHeldTone(channelIndex, heldHere)
+            return
+        }
         val existing = targetChannel.notes.filter { it.startStep == stepIndex.toDouble() }
         if (existing.isNotEmpty()) {
             targetChannel.notes.removeAll(existing)

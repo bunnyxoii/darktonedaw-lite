@@ -374,6 +374,24 @@ class AudioPlayer(
         }
     }
 
+    /** Hear one Held Tone alone, full length + bend, sliders live. */
+    fun previewHeldTone(
+        channel: com.bunny.darktonedawlite.engine.Channel,
+        note: com.bunny.darktonedawlite.engine.NoteEvent
+    ) {
+        synchronized(lock) {
+            val target = if (playing) session else liveSession
+            target.previewHeld(channel, note)
+        }
+    }
+
+    fun stopHeldTonePreview() {
+        synchronized(lock) {
+            try { session.stopHeldPreviews() } catch (e: Exception) { }
+            try { liveSession.stopHeldPreviews() } catch (e: Exception) { }
+        }
+    }
+
     fun liveNoteOff(instrument: InstrumentId, midi: Int) {
         synchronized(lock) {
             try {

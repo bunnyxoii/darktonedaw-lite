@@ -382,7 +382,27 @@ data class NoteEvent(
     /** Pan offset for this block only, added to channel pan. */
     var blockPan: Float = 0f,
     /** Distortion kind for this block only; null = use the channel's kind. */
-    var blockDistortionType: DistortionType? = null
+    var blockDistortionType: DistortionType? = null,
+    // ---- Held Tone / Long Tone (v2.3.7; defaults = normal block) ----
+    /** True = one constant tone through [lengthSteps] squares, no
+     *  retrigger, pitch bending by [heldBendSemitones] over the
+     *  length. See HeldTone.kt. Volatile: the audio thread reads
+     *  these live while the panel sliders move. */
+    @Volatile var held: Boolean = false,
+    /** Bend amount: end pitch minus start pitch, in semitones. */
+    @Volatile var heldBendSemitones: Double = 0.0,
+    @Volatile var heldBendShape: HeldBendShape = HeldBendShape.STRAIGHT,
+    /** Held level after the attack, 0..1 (1 = full constant). */
+    @Volatile var heldSustain: Float = 0.92f,
+    /** Fade-in time at the start square, seconds. */
+    @Volatile var heldAttackSec: Double = 0.05,
+    /** Smooth fade-out after the last square, seconds. */
+    @Volatile var heldReleaseSec: Double = 0.45,
+    /** Vibrato depth 0..1 (1 = about a quarter-note wobble). */
+    @Volatile var heldVibrato: Float = 0f,
+    @Volatile var heldVibratoRateHz: Double = 5.0,
+    /** Loaded sample loops smoothly to fill the held length. */
+    @Volatile var heldLoopSample: Boolean = true
 ) {
     fun hasBlockAdjustments(): Boolean =
         blockPitch != 0.0 || blockTone != 0f || blockDistortion >= 0f ||
@@ -1028,6 +1048,20 @@ class Project(
         for (b in blocks) {
             val bars = if (b.patternIndex in patterns.indices) patterns[b.patternIndex].lengthBars else 1
             end = maxOf(end, b.startBar + bars)
+            // A Held Tone can run past its pattern's end; the song
+            // (and export) lasts until it finishes + release, so it
+            // is never cut off mid-tone. Normal blocks unchanged.
+            val pat = patterns.getOrNull(b.patternIndex)
+            if (pat != null) {
+                val spb = stepsPerBar.coerceIn(4, 32).toDouble()
+                for (ch in pat.channels) for (n in ch.notes) {
+                    if (n.held) {
+                        val endStep = b.startBar * spb + n.startStep +
+                            n.lengthSteps.coerceIn(1.0, 256.0)
+                        end = maxOf(end, kotlin.math.ceil(endStep / spb).toInt())
+                    }
+                }
+            }
         }
         for (v in vocalClips) {
             val spb = stepsPerBar.coerceIn(4, 32).toDouble()

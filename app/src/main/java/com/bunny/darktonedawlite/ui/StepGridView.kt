@@ -8,6 +8,7 @@ import android.view.GestureDetector
 import android.view.MotionEvent
 import android.view.View
 import com.bunny.darktonedawlite.engine.GridDrag
+import com.bunny.darktonedawlite.engine.HeldTone
 import com.bunny.darktonedawlite.engine.GridSelection
 import com.bunny.darktonedawlite.engine.NoteEvent
 import com.bunny.darktonedawlite.engine.Pattern
@@ -235,10 +236,11 @@ class StepGridView(context: Context) : View(context) {
         } else {
             val note = pat.channels[row].notes.firstOrNull {
                 floor(it.startStep).toInt() == step
-            } ?: return false
+            } ?: HeldTone.covering(pat.channels[row], step)
+                ?: return false
             dragNote = note
             dragNoteFromRow = row
-            dragGrabOffset = 0
+            dragGrabOffset = step - floor(note.startStep).toInt()
             dragGrabRowOffset = 0
         }
         dragFingerRow = row
@@ -273,7 +275,7 @@ class StepGridView(context: Context) : View(context) {
             }
             dragNote != null && pat != null && proj != null -> {
                 val target = GridDrag.noteTarget(
-                    proj, pat, dragFingerRow, dragFingerStep)
+                    proj, pat, dragFingerRow, dragFingerStep - dragGrabOffset)
                 if (target.valid) {
                     (if (dragCopyMode) "Copy note to " else "Move note to ") +
                         "row ${target.row + 1}, square ${target.step + 1}. " +
@@ -302,7 +304,8 @@ class StepGridView(context: Context) : View(context) {
                 dragNote != null -> onNoteDrop?.invoke(
                     dragNoteFromRow, dragNote!!,
                     GridDrag.noteTarget(
-                        proj, pat, dragFingerRow, dragFingerStep),
+                        proj, pat, dragFingerRow,
+                        dragFingerStep - dragGrabOffset),
                     dragCopyMode)
                 dragSel != null -> onSelectionDrop?.invoke(
                     dragSel!!,
@@ -537,6 +540,38 @@ class StepGridView(context: Context) : View(context) {
                     )
                 }
             }
+            // Held Tones: one long bar across every square they
+            // cover, with the bend direction written on it.
+            for (note in channel.notes) {
+                if (!note.held) continue
+                val covered = HeldTone.coveredSteps(note)
+                if (covered.last < firstStep || covered.first > lastStep) continue
+                val left = maxOf(covered.first, firstStep) * cellPx + dp(2)
+                val right = (minOf(covered.last, lastStep) + 1) * cellPx - dp(2)
+                fill.color = 0xCC7B1FA2.toInt()
+                rect.set(left, top + dp(14), right, top + dp(46))
+                canvas.drawRoundRect(rect, dp(10), dp(10), fill)
+                stroke.color = 0xFFFFD54F.toInt()
+                stroke.strokeWidth = dp(3)
+                canvas.drawRoundRect(rect, dp(10), dp(10), stroke)
+                stroke.strokeWidth = dp(2)
+                val arrow = when {
+                    note.heldBendSemitones > 0.05 -> "↗"
+                    note.heldBendSemitones < -0.05 -> "↘"
+                    else -> "→"
+                }
+                val label = "🎵 Held $arrow ${note.lengthSteps.toInt()}"
+                text.textSize = dp(15)
+                text.color = DarkColors.TEXT
+                text.textAlign = Paint.Align.LEFT
+                val maxChars = ((right - left - dp(12)) / dp(8)).toInt()
+                if (maxChars >= 4) {
+                    canvas.drawText(
+                        if (label.length > maxChars) label.take(maxChars) else label,
+                        left + dp(8), top + dp(36), text)
+                }
+                text.textAlign = Paint.Align.CENTER
+            }
         }
     }
 
@@ -683,10 +718,16 @@ class StepGridView(context: Context) : View(context) {
             }
             dragNote != null -> {
                 val target = GridDrag.noteTarget(
-                    proj, pat, dragFingerRow, dragFingerStep)
+                    proj, pat, dragFingerRow, dragFingerStep - dragGrabOffset)
                 ghostStep = target.step
+                ghostSteps = dragNote!!.lengthSteps.coerceIn(1.0, 256.0)
                 if (!target.valid) color = DarkColors.RED
-                label = if (dragCopyMode) "⧉ note" else "● note"
+                label = when {
+                    dragNote!!.held && dragCopyMode -> "⧉ Held Tone"
+                    dragNote!!.held -> "🎵 Held Tone"
+                    dragCopyMode -> "⧉ note"
+                    else -> "● note"
+                }
             }
             dragSel != null -> {
                 val sel = dragSel!!

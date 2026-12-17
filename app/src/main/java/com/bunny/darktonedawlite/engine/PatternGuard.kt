@@ -71,7 +71,16 @@ object MusicFingerprint {
                         .append(note.blockDistortion).append(',')
                         .append(note.blockLength).append(',')
                         .append(note.blockPan).append(',')
-                        .append(note.blockDistortionType?.name).append('\n')
+                        .append(note.blockDistortionType?.name).append(',')
+                        .append(note.held).append(',')
+                        .append(note.heldBendSemitones).append(',')
+                        .append(note.heldBendShape.name).append(',')
+                        .append(note.heldSustain).append(',')
+                        .append(note.heldAttackSec).append(',')
+                        .append(note.heldReleaseSec).append(',')
+                        .append(note.heldVibrato).append(',')
+                        .append(note.heldVibratoRateHz).append(',')
+                        .append(note.heldLoopSample).append('\n')
                 }
             }
         }

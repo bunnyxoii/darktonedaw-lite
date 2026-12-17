@@ -32,6 +32,10 @@ Tiny (about 1.4 MB), fast, offline, no account, no subscription, no ads. If your
 
 Nobody made a music maker for our music. So we did — and the lite edition is free for everybody.
 
+## New in v2.3.7 — Held Tone / Long Tone
+
+**🎵 Held Tone / Long Tone:** tap the big **Held Tone / Long Tone** button on the grid (or hold any block and tap **Make This a Held Tone**) and one tone **holds constantly through as many squares as you choose** — it does not retrigger on each square — while the **pitch glides/bends up or down** through the whole length. Witch-house drones, industrial siren glides, deep sub holds. You control everything: length in squares (1–256, slider + −16/−1/+1/+16 steppers), start pitch, end pitch, bend amount (−36 to +36 notes), bend shape (straight glide, curve slow-start, curve fast-start, S-curve, dip down and back, rise then fall, fall then rise), sustain level, fade in, fade out, volume, pan, tone, distortion + kind, vibrato amount + speed, and whether a loaded sample loops to fill the length. One-tap presets: **Witch House Drone, Industrial Siren Glide, Deep Sub Hold, Rising Dread, Falling Doom, Constant Hold, Alarm Wail** — every value stays changeable after. **Every slider is heard live** while the tone holds or plays. The purple Held bar on the grid shows its length and bend direction; tap it to change it, drag it, copy/paste it, duplicate it — length, pitch and bend travel with it. It works with Section Loop (crossing the loop end fades and starts fresh, never doubled; starting before the loop joins at the right bend point), saves with your song, and is in WAV/stems/MIDI export (MIDI carries the bend as pitch bend). It uses the row's own existing sound — no new sounds added; drums hold as a constant deep tone/noise wash at the pitch you pick, and a loaded sample loops smoothly. Old songs load exactly as before.
+
 ## New in v2.3.6 — full voice panel on the grid + drag blocks + Section Loop
 
 **🔁 Section Loop:** tap the big **Section Loop** button at the top of the grid, put in a start number and an end number (type them or use −1/+1), tap **Start** — just the part in-between them replays over and over, music and vocals together, instead of waiting for the whole song. The numbers stay visible at the top and the green band on the grid shows the part. **■ Stop Loop** plays the whole song again (numbers kept); one tap on **✕ Remove / Whole Song** clears both numbers and plays everything again, right where it is — no restart. It saves with your song, and export still makes the whole song.
@@ -169,7 +173,7 @@ Playable WAV/M4A, and editable MIDI / stems ZIP / project file for other music m
 
 ## Download — newest version only
 
-**[⬇ Download DarkToneDAW Lite v2.3.6 (APK, about 1.4 MB)](https://github.com/bunnyxoii/darktonedaw-lite/releases/download/v2.3.6/DarkToneDAW-Lite-2.3.6.apk)**
+**[⬇ Download DarkToneDAW Lite v2.3.7 (APK, about 1.4 MB)](https://github.com/bunnyxoii/darktonedaw-lite/releases/download/v2.3.7/DarkToneDAW-Lite-2.3.7.apk)**
 
 v2.3.4: **Add as many channels/rows as you want — no limit** (＋ Add Channel and ⧉ Duplicate Chosen Row on the Pattern screen, ✕ Remove on every row; save/load/WAV/MIDI/stems keep every row). v2.3.3: **MIDI keyboard/controller support** — plug in USB or pair Bluetooth, tap **🎹 MIDI Keyboard** on Keys or Project → Information, tap Connect, then play/record the chosen row. v2.3.2 fix: grid always full size (all 64 squares shown, scroll sideways); 16/32/64 chooses where the music starts over. v2.3.1 fix: big **■ Stop Vocals** button everywhere vocals play (music keeps playing, vocals stop right away), and your **pattern/song only changes when you change it by hand** — recording, naming, playing or stopping vocals, switching tabs and rotating no longer touch it, with stronger autosave so work is not lost.
 
@@ -180,7 +184,7 @@ v2.2.1 fix: **Record Vocals Alone (NO music)** is now a big obvious button right
 v2.2: **Record My Keys** — pick a row, tap Record, play the keys, tap Done and that row of the chart fills in as blocks (no need to press Play first; Add on top or Replace the row, optional count-in, Light timing help by default, Undo Last Take). **Separate music + vocal tracks** — Play Both / Just Music / Just Vocals, any number of named vocal tracks layered over the music (each with volume, pan, effects, Mute/Solo, Play/Stop, timing nudge and speed % with pitch kept), big **● Record Vocals Alone (NO music)** / **● Record Over Music** and **Make Music Over Vocal**, Sync, and Export Mix / Export Stems right where you work. Everything from v2.1 stays: Keys piano always shows, pop-up Close/Size first, dismissible status, per-sound volume everywhere, and the screen stays exactly where you are working.
 
 1. Tap the download link above.
-2. Open the downloaded `DarkToneDAW-Lite-2.3.6.apk` file and tap **Install** (Android may ask you to allow installing from your browser/files app — that is normal for APK downloads).
+2. Open the downloaded `DarkToneDAW-Lite-2.3.7.apk` file and tap **Install** (Android may ask you to allow installing from your browser/files app — that is normal for APK downloads).
 3. Open **DarkToneDAW Lite** and make something dark. 🦇
 
 Android 7.0 (API 24) or newer. It installs alongside other music apps, keeps your songs when you update, and asks only for microphone permission when you record vocals or beatbox; MIDI keyboard support is optional and needs no extra permission for a USB keyboard or an already-paired Bluetooth MIDI keyboard. Older versions are removed on purpose — always download the newest one above. All versions: [Releases](https://github.com/bunnyxoii/darktonedaw-lite/releases).

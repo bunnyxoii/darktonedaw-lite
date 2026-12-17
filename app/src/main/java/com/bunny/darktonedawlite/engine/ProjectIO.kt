@@ -102,7 +102,19 @@ object ProjectIO {
                         .append(", \"blockLength\": ").append(n.blockLength)
                         .append(", \"blockPan\": ").append(n.blockPan)
                         .append(", \"blockDistortionType\": \"")
-                        .append(n.blockDistortionType?.name ?: "").append("\"}")
+                        .append(n.blockDistortionType?.name ?: "").append("\"")
+                        .append(", \"held\": ").append(n.held)
+                        .append(", \"heldBend\": ").append(n.heldBendSemitones)
+                        .append(", \"heldShape\": \"")
+                        .append(n.heldBendShape.name).append("\"")
+                        .append(", \"heldSustain\": ").append(n.heldSustain)
+                        .append(", \"heldAttack\": ").append(n.heldAttackSec)
+                        .append(", \"heldRelease\": ").append(n.heldReleaseSec)
+                        .append(", \"heldVibrato\": ").append(n.heldVibrato)
+                        .append(", \"heldVibratoRate\": ")
+                        .append(n.heldVibratoRateHz)
+                        .append(", \"heldLoopSample\": ")
+                        .append(n.heldLoopSample).append("}")
                 }
                 sb.append("]}")
                 if (ci < pattern.channels.size - 1) sb.append(",")
@@ -441,7 +453,29 @@ object ProjectIO {
                             blockDistortionType = try {
                                 val t = n["blockDistortionType"] as? String
                                 if (t.isNullOrEmpty()) null else DistortionType.valueOf(t)
-                            } catch (e: Exception) { null }
+                            } catch (e: Exception) { null },
+                            // Held Tone (v2.3.7). Old songs have none
+                            // of these and load as normal blocks.
+                            held = n.bool("held", false),
+                            heldBendSemitones = n.dbl("heldBend", 0.0)
+                                .coerceIn(-36.0, 36.0),
+                            heldBendShape = try {
+                                HeldBendShape.valueOf(
+                                    n.str("heldShape", "STRAIGHT"))
+                            } catch (e: Exception) {
+                                HeldBendShape.STRAIGHT
+                            },
+                            heldSustain = n.dbl("heldSustain", 0.92)
+                                .toFloat().coerceIn(0f, 1f),
+                            heldAttackSec = n.dbl("heldAttack", 0.05)
+                                .coerceIn(0.001, 4.0),
+                            heldReleaseSec = n.dbl("heldRelease", 0.45)
+                                .coerceIn(0.01, 6.0),
+                            heldVibrato = n.dbl("heldVibrato", 0.0)
+                                .toFloat().coerceIn(0f, 1f),
+                            heldVibratoRateHz = n.dbl("heldVibratoRate", 5.0)
+                                .coerceIn(0.1, 12.0),
+                            heldLoopSample = n.bool("heldLoopSample", true)
                         )
                     )
                 }

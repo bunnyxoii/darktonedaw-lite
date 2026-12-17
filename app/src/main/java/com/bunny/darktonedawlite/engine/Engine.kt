@@ -25,7 +25,9 @@ private class ScheduledNote(
     val channelIndex: Int,
     val note: NoteEvent,
     /** Kick onsets scheduled only to drive bass sidechain ducking in a bass stem. */
-    val duckOnly: Boolean = false
+    val duckOnly: Boolean = false,
+    /** Held Tone joining part-way (loop-region start inside it). */
+    val startAgeSamples: Long = 0
 )
 
 /**
@@ -152,6 +154,35 @@ class RenderSession(
         val end = project.loopRegionEndStep
         if (end <= start) return null
         return start to end
+    }
+
+    private val heldPreviews = ArrayList<Voice>()
+
+    /**
+     * Hear one Held Tone on its own (panel preview): the row's real
+     * sound, full chosen length and bend, sliders live while it
+     * sounds. Does not touch the pattern or playback position.
+     */
+    fun previewHeld(channel: Channel, note: NoteEvent) {
+        stopHeldPreviews()
+        val gate = (note.lengthSteps.coerceIn(1.0, 256.0) *
+            samplesPerStep()).roundToLong().coerceAtLeast(1)
+        val voice = Voice.fromChannel(
+            channel, note.midi, note.velocity, gate,
+            sampleData = sampleFor(channel),
+            sampleOffsetSec = note.sampleOffsetSec,
+            note = note,
+            sampleRootOverride = sampleRootFor(channel),
+            heldSamplesPerStep = samplesPerStep()
+        )
+        voice.isPreviewHeld = true
+        addVoice(voice)
+        heldPreviews.add(voice)
+    }
+
+    fun stopHeldPreviews() {
+        for (v in heldPreviews) v.noteOff()
+        heldPreviews.clear()
     }
 
     /** Silence sounding vocal takes right now (Stop Vocals). */
@@ -371,6 +402,67 @@ class RenderSession(
                 }
             }
         }
+        // Seeking into the middle of a Held Tone: it joins at the
+        // right bend point, already sustaining (no attack, no
+        // retrigger). At a loop-region start the scheduler does
+        // this instead, so it is not doubled.
+        val regionAtSeek = loopRegion()
+        if (musicAudible() && !muteInstruments &&
+            !(regionAtSeek != null && step == regionAtSeek.first.toDouble())) {
+            val spsSeek = samplesPerStep()
+            fun joinHeld(channel: Channel, channelIndex: Int,
+                         note: NoteEvent, noteStep: Double) {
+                val len = note.lengthSteps.coerceIn(1.0, 256.0)
+                if (step > noteStep && step < noteStep + len) {
+                    val voice = Voice.fromChannel(
+                        automatedChannel(channel, channelIndex, step),
+                        note.midi, note.velocity,
+                        (len * note.blockLength.coerceIn(0.05, 8.0) * spsSeek)
+                            .roundToLong().coerceAtLeast(1),
+                        sampleData = sampleFor(channel),
+                        sampleOffsetSec = note.sampleOffsetSec,
+                        note = note,
+                        sampleRootOverride = sampleRootFor(channel),
+                        heldSamplesPerStep = spsSeek,
+                        startAgeSamples = ((step - noteStep) * spsSeek)
+                            .roundToLong(),
+                        heldChannelOverride = channel
+                    )
+                    addVoice(voice)
+                }
+            }
+            if (mode == PlayMode.PATTERN) {
+                currentPattern()?.let { pat ->
+                    val anySolo = pat.channels.any { it.solo }
+                    for ((ci, ch) in pat.channels.withIndex()) {
+                        if (ch.mute || (anySolo && !ch.solo)) continue
+                        if (soloChannelIndex != null && ci != soloChannelIndex) continue
+                        if (soloChannel != null && ch.instrument != soloChannel) continue
+                        for (n in ch.notes) if (n.held) {
+                            joinHeld(ch, ci, n, n.startStep +
+                                TrackMix.offsetSteps(project.musicOffsetMs, project.bpm))
+                        }
+                    }
+                }
+            } else {
+                val spb = project.stepsPerBar.coerceIn(4, 32)
+                for (block in project.blocks) {
+                    val pat = project.patterns.getOrNull(block.patternIndex)
+                        ?: continue
+                    val anySolo = pat.channels.any { it.solo }
+                    for ((ci, ch) in pat.channels.withIndex()) {
+                        if (ch.mute || (anySolo && !ch.solo)) continue
+                        if (soloChannelIndex != null && ci != soloChannelIndex) continue
+                        if (soloChannel != null && ch.instrument != soloChannel) continue
+                        for (n in ch.notes) if (n.held) {
+                            joinHeld(ch, ci, n, block.startBar * spb +
+                                n.startStep + TrackMix.offsetSteps(
+                                    project.musicOffsetMs, project.bpm))
+                        }
+                    }
+                }
+            }
+        }
         if (mode == PlayMode.SONG && includeVocalClips && vocalsAudible()) {
             for (clip in project.vocalClips) {
                 if (!clipAudible(clip)) continue
@@ -536,7 +628,8 @@ class RenderSession(
             while (consumed < total - 1e-9) {
                 val segLen = minOf(total - consumed, region.second - mapped)
                 if (segLen <= 0.0) break
-                scheduleInternal(mapped, mapped + segLen, sps, consumed)
+                scheduleInternal(mapped, mapped + segLen, sps, consumed,
+                    regionStartSegment = mapped == region.first.toDouble())
                 consumed += segLen
                 mapped = region.first.toDouble()
             }
@@ -546,7 +639,8 @@ class RenderSession(
 
     private fun scheduleInternal(
         startStep: Double, endStep: Double, sps: Double,
-        offsetSteps: Double
+        offsetSteps: Double,
+        regionStartSegment: Boolean = false
     ) {
         if (mode == PlayMode.PATTERN) {
             val pattern = currentPattern() ?: return
@@ -557,7 +651,7 @@ class RenderSession(
             if (GridLength.isFull(pattern.lengthSteps)) {
                 // Full: whole-song grid, plays through ONCE, no loop.
                 if (startStep < len) {
-                    collectPatternNotes(pattern, 0.0, startStep, endStep, sps, offsetSteps)
+                    collectPatternNotes(pattern, 0.0, startStep, endStep, sps, offsetSteps, regionStartSegment)
                     if (patternVocals && includeVocalClips && vocalsAudible()) {
                         val fromBar = patternVocalFromBar()
                         if (fromBar != null) for (clip in project.vocalClips) {
@@ -584,7 +678,7 @@ class RenderSession(
                     while (gridStart < cycleStart + loop) {
                         collectPatternNotes(
                             pattern, gridStart, startStep, endStep, sps,
-                            offsetSteps
+                            offsetSteps, regionStartSegment
                         )
                         gridStart += len
                     }
@@ -606,7 +700,7 @@ class RenderSession(
             } else {
                 var cycleStart = Math.floor(startStep / len) * len
                 while (cycleStart < endStep) {
-                    collectPatternNotes(pattern, cycleStart, startStep, endStep, sps, offsetSteps)
+                    collectPatternNotes(pattern, cycleStart, startStep, endStep, sps, offsetSteps, regionStartSegment)
                     cycleStart += len
                 }
             }
@@ -618,7 +712,7 @@ class RenderSession(
                 for (block in project.blocks) {
                     val pattern = project.patterns.getOrNull(block.patternIndex) ?: continue
                     val blockStart = cycleStart + block.startBar * project.stepsPerBar.coerceIn(4, 32)
-                    collectPatternNotes(pattern, blockStart, startStep, endStep, sps, offsetSteps)
+                    collectPatternNotes(pattern, blockStart, startStep, endStep, sps, offsetSteps, regionStartSegment)
                 }
                 // Imported audio clip starts.
                 if (includeAudioClips && musicAudible()) for (clip in project.audioClips) {
@@ -653,7 +747,8 @@ class RenderSession(
     private fun collectPatternNotes(
         pattern: Pattern, patternStartStep: Double,
         startStep: Double, endStep: Double, sps: Double,
-        offsetSteps: Double = 0.0
+        offsetSteps: Double = 0.0,
+        regionStartSegment: Boolean = false
     ) {
         if (muteInstruments) return
         if (!musicAudible()) return
@@ -699,6 +794,19 @@ class RenderSession(
                 if (noteStep >= startStep && noteStep < endStep) {
                     val offset = ((noteStep - startStep + offsetSteps) * sps).roundToInt()
                     scheduled.add(ScheduledNote(offset, channel, channelIndex, note, duckOnly = duckSource))
+                } else if (regionStartSegment && note.held && !duckSource &&
+                    noteStep < startStep &&
+                    noteStep + note.lengthSteps.coerceIn(1.0, 256.0) > startStep
+                ) {
+                    // Held Tone started before the Section Loop's
+                    // first number and runs into it: join at the
+                    // loop start, at the right bend point, already
+                    // sustaining — never silent, never doubled.
+                    val offset = (offsetSteps * sps).roundToInt()
+                    scheduled.add(ScheduledNote(
+                        offset, channel, channelIndex, note,
+                        startAgeSamples = ((startStep - noteStep) * sps)
+                            .roundToLong()))
                 }
             }
         }
@@ -764,11 +872,47 @@ class RenderSession(
             duckEnv *= duckDecay
         }
 
+        // Loop boundary inside this block (Section Loop end, grid
+        // loop point, or song loop point): a Held Tone crossing it
+        // fades smoothly at the boundary and retriggers fresh from
+        // its start square on the next cycle (the scheduler adds
+        // that retrigger) — one constant tone, never two stacked.
+        // Normal notes' tails cross exactly as before. Offline
+        // export (loopSong off, no region) has no boundary.
+        val boundaryStep: Double? = when {
+            regionNow != null -> regionNow.second.toDouble()
+            !loopSong -> null
+            mode == PlayMode.PATTERN -> {
+                val pat = currentPattern()
+                if (pat == null || GridLength.isFull(pat.lengthSteps)) null
+                else GridLength.normalize(pat.lengthSteps).toDouble()
+            }
+            else -> {
+                val ss = project.songLengthBars() *
+                    project.stepsPerBar.coerceIn(4, 32).toDouble()
+                if (ss > 0) ss else null
+            }
+        }
+        val boundaryOffset: Int = if (boundaryStep != null &&
+            startStep < boundaryStep && boundaryStep < endStep) {
+            ((boundaryStep - startStep) * sps).roundToInt()
+                .coerceIn(1, numSamples - 1)
+        } else -1
+
         // Existing voices render the whole block.
         val iter = voices.iterator()
         while (iter.hasNext()) {
             val voice = iter.next()
-            voice.render(mixBuf, delayBus, reverbBus, chorusBus, 0, numSamples, duckBuf)
+            if (boundaryOffset > 0 && voice.isHeldTone &&
+                !voice.isPreviewHeld) {
+                voice.render(mixBuf, delayBus, reverbBus, chorusBus,
+                    0, boundaryOffset, duckBuf)
+                voice.releaseQuick()
+                voice.render(mixBuf, delayBus, reverbBus, chorusBus,
+                    boundaryOffset, numSamples - boundaryOffset, duckBuf)
+            } else {
+                voice.render(mixBuf, delayBus, reverbBus, chorusBus, 0, numSamples, duckBuf)
+            }
             if (voice.finished) iter.remove()
         }
 
@@ -785,11 +929,22 @@ class RenderSession(
                 sampleOffsetSec = s.note.sampleOffsetSec,
                 note = s.note,
                 glideFromMidi = lastPitch[glideKey],
-                sampleRootOverride = sampleRootFor(s.channel)
+                sampleRootOverride = sampleRootFor(s.channel),
+                heldSamplesPerStep = sps,
+                startAgeSamples = s.startAgeSamples,
+                heldChannelOverride = s.channel
             )
             lastPitch[glideKey] = s.note.midi.toDouble()
             val offset = s.offsetSamples.coerceIn(0, numSamples - 1)
-            voice.render(mixBuf, delayBus, reverbBus, chorusBus, offset, numSamples - offset, duckBuf)
+            if (boundaryOffset > offset && voice.isHeldTone) {
+                voice.render(mixBuf, delayBus, reverbBus, chorusBus,
+                    offset, boundaryOffset - offset, duckBuf)
+                voice.releaseQuick()
+                voice.render(mixBuf, delayBus, reverbBus, chorusBus,
+                    boundaryOffset, numSamples - boundaryOffset, duckBuf)
+            } else {
+                voice.render(mixBuf, delayBus, reverbBus, chorusBus, offset, numSamples - offset, duckBuf)
+            }
             if (!voice.finished) addVoice(voice)
         }
         for (live in pendingLive) {

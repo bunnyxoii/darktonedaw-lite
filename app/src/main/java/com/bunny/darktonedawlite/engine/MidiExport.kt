@@ -177,7 +177,8 @@ object MidiExport {
                         .coerceIn(0, 127)
                 var dur = (note.lengthSteps * note.blockLength.coerceIn(0.05, 8.0) *
                     TICKS_PER_STEP).roundToLong().coerceAtLeast(30)
-                if (inst.isDrum) dur = minOf(dur, TICKS_PER_STEP.toLong())
+                // Held Tone exports at its full chosen length, drums too.
+                if (inst.isDrum && !note.held) dur = minOf(dur, TICKS_PER_STEP.toLong())
                 val next = nextOnSamePitch[pitch]
                 if (next != null && tick + dur > next) dur = maxOf(1, next - tick)
                 nextOnSamePitch[pitch] = tick
@@ -195,6 +196,37 @@ object MidiExport {
                 }
                 val vel = (note.velocity.coerceIn(0.01f, 1f) * 127)
                     .roundToInt().coerceIn(1, 127)
+                if (note.held && note.heldBendSemitones != 0.0) {
+                    // Held Tone bend as MIDI pitch bend: range set
+                    // to 36 semitones (RPN 0), bend points every
+                    // square following the chosen shape, reset after.
+                    // (Pitch bend is per-channel in MIDI, so other
+                    // notes sounding on this row at the same time
+                    // bend with it in other programs — in DarkTone
+                    // only the held tone bends.)
+                    events.add(Event(tick, 6, byteArrayOf(
+                        (0xB0 or ch).toByte(), 101, 0)))
+                    events.add(Event(tick, 6, byteArrayOf(
+                        (0xB0 or ch).toByte(), 100, 0)))
+                    events.add(Event(tick, 6, byteArrayOf(
+                        (0xB0 or ch).toByte(), 6, 36)))
+                    events.add(Event(tick, 6, byteArrayOf(
+                        (0xB0 or ch).toByte(), 38, 0)))
+                    val steps = maxOf(1, note.lengthSteps.toInt())
+                    for (k in 0..steps) {
+                        val bend = HeldTone.bendSemitonesAt(
+                            note, k.toDouble() / steps)
+                        val value = (8192 + bend / 36.0 * 8191)
+                            .roundToInt().coerceIn(0, 16383)
+                        events.add(Event(
+                            tick + dur * k / steps, 7, byteArrayOf(
+                                (0xE0 or ch).toByte(),
+                                (value and 0x7F).toByte(),
+                                ((value shr 7) and 0x7F).toByte())))
+                    }
+                    events.add(Event(tick + dur, 6, byteArrayOf(
+                        (0xE0 or ch).toByte(), 0, 64)))
+                }
                 events.add(Event(tick, 10, byteArrayOf(
                     (0x90 or ch).toByte(), pitch.toByte(), vel.toByte())))
                 events.add(Event(tick + dur, 5, byteArrayOf(
