@@ -1009,7 +1009,19 @@ class Project(
     @Volatile var vocalSolo: Boolean = false,
     /** Music timing nudge in milliseconds (positive = music later).
      *  Music speed is the tempo (BPM) itself. */
-    @Volatile var musicOffsetMs: Double = 0.0
+    @Volatile var musicOffsetMs: Double = 0.0,
+    /**
+     * Loop Region (v2.3.6, Bunny: "select 2 numbers at the top and
+     * it just replay the part in-between them over and over"):
+     * when on, playback loops only steps [loopRegionStartStep,
+     * loopRegionEndStep) — the numbers at the top of the grid —
+     * music and vocals together. Off = whole song/grid as before.
+     * Saved with the song; old songs load with it off. Export
+     * always renders the whole song.
+     */
+    @Volatile var loopRegionOn: Boolean = false,
+    @Volatile var loopRegionStartStep: Int = 0,
+    @Volatile var loopRegionEndStep: Int = 16
 ) {
     fun songLengthBars(): Int {
         var end = 0

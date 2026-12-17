@@ -7,7 +7,9 @@ import android.graphics.RectF
 import android.view.GestureDetector
 import android.view.MotionEvent
 import android.view.View
+import com.bunny.darktonedawlite.engine.GridDrag
 import com.bunny.darktonedawlite.engine.GridSelection
+import com.bunny.darktonedawlite.engine.NoteEvent
 import com.bunny.darktonedawlite.engine.Pattern
 import com.bunny.darktonedawlite.engine.Project
 import com.bunny.darktonedawlite.engine.StepInputMode
@@ -60,6 +62,9 @@ class StepGridView(context: Context) : View(context) {
     var selectedVocalRow: Int = -1
     /** The tapped vocal block, drawn with a bright outline. */
     var selectedBlock: VocalClip? = null
+    /** Loop Region (v2.3.6): steps [start, end) replay; -1 = off. */
+    var loopRegionStart: Int = -1
+    var loopRegionEnd: Int = -1
     var onVocalBlockTap: ((clip: VocalClip, row: Int, step: Int) -> Unit)? = null
     var onVocalEmptyTap: ((row: Int, step: Int) -> Unit)? = null
 
@@ -74,6 +79,30 @@ class StepGridView(context: Context) : View(context) {
 
     private var dragStartRow = -1
     private var dragStartStep = -1
+
+    // ---- Drag-and-drop blocks (v2.3.6) ----
+    /** Drag mode: touching a block/note/selection grabs it. */
+    var dragMode: Boolean = false
+    /** Drop a duplicate instead of moving the original. */
+    var dragCopyMode: Boolean = false
+    var onDragStatus: ((String) -> Unit)? = null
+    var onVocalDrop: ((clip: VocalClip, target: GridDrag.VocalTarget,
+        copy: Boolean) -> Unit)? = null
+    var onNoteDrop: ((fromRow: Int, note: NoteEvent,
+        target: GridDrag.NoteTarget, copy: Boolean) -> Unit)? = null
+    var onSelectionDrop: ((selection: GridSelection, destRow: Int,
+        destStep: Int, copy: Boolean) -> Unit)? = null
+
+    private var dragClip: VocalClip? = null
+    private var dragNote: NoteEvent? = null
+    private var dragNoteFromRow = -1
+    private var dragSel: GridSelection? = null
+    private var dragGrabOffset = 0
+    private var dragGrabRowOffset = 0
+    private var dragFingerRow = -1
+    private var dragFingerStep = -1
+    private val dragging: Boolean
+        get() = dragClip != null || dragNote != null || dragSel != null
 
     /** Music rows + vocal rows. */
     fun totalRows(): Int =
@@ -130,7 +159,7 @@ class StepGridView(context: Context) : View(context) {
                 val musicRows = pattern?.channels?.size ?: 0
                 if (cell.first < musicRows) {
                     onLongPress?.invoke(cell.first, cell.second)
-                } else {
+                } else if (!startDragAt(cell.first, cell.second)) {
                     tapCell(cell.first, cell.second)
                 }
             }
@@ -166,7 +195,162 @@ class StepGridView(context: Context) : View(context) {
         else onVocalEmptyTap?.invoke(row, step)
     }
 
+
+    /** Vocal block under a unified cell, or null. */
+    private fun vocalBlockAt(row: Int, step: Int): VocalClip? {
+        val proj = project ?: return null
+        val musicRows = pattern?.channels?.size ?: 0
+        val track = proj.vocalTracks.getOrNull(row - musicRows)
+            ?: return null
+        return VocalGridRows.blocksOnRow(proj, track.id).firstOrNull {
+            val start = VocalGridRows.blockStartStep(proj, it)
+            val dur = VocalGridRows.blockDurationSteps(
+                proj, it, vocalAudioSeconds[it.fileName] ?: 0.0)
+            step.toDouble() >= floor(start) && step.toDouble() < start + dur
+        }
+    }
+
+    /**
+     * Grab whatever is under the finger for dragging: a
+     * highlighted selection first, then a vocal block, then a
+     * music note. Returns false when there is nothing to grab.
+     * While dragging, parents must not scroll the grid away.
+     */
+    private fun startDragAt(row: Int, step: Int): Boolean {
+        val pat = pattern ?: return false
+        val proj = project
+        val sel = selection
+        if (sel != null && row in sel.firstRow..sel.lastRow &&
+            step in sel.firstStep..sel.lastStep) {
+            dragSel = sel
+            dragGrabOffset = step - sel.firstStep
+            dragGrabRowOffset = row - sel.firstRow
+        } else if (row >= pat.channels.size) {
+            val clip = vocalBlockAt(row, step) ?: return false
+            dragClip = clip
+            selectedBlock = clip
+            dragGrabOffset = step - floor(
+                VocalGridRows.blockStartStep(proj!!, clip)).toInt()
+            dragGrabRowOffset = 0
+        } else {
+            val note = pat.channels[row].notes.firstOrNull {
+                floor(it.startStep).toInt() == step
+            } ?: return false
+            dragNote = note
+            dragNoteFromRow = row
+            dragGrabOffset = 0
+            dragGrabRowOffset = 0
+        }
+        dragFingerRow = row
+        dragFingerStep = step
+        parent?.requestDisallowInterceptTouchEvent(true)
+        performHapticFeedback(
+            android.view.HapticFeedbackConstants.LONG_PRESS)
+        updateDragStatus()
+        invalidate()
+        return true
+    }
+
+    private fun vocalTargetNow(): GridDrag.VocalTarget? {
+        val proj = project ?: return null
+        val pat = pattern ?: return null
+        val clip = dragClip ?: return null
+        return GridDrag.vocalTarget(
+            proj, pat, clip, dragGrabOffset,
+            dragFingerRow, dragFingerStep,
+            vocalAudioSeconds[clip.fileName] ?: 0.0, dragCopyMode)
+    }
+
+    private fun updateDragStatus() {
+        val proj = project
+        val pat = pattern
+        val text = when {
+            dragClip != null && proj != null -> {
+                val target = vocalTargetNow()
+                if (target == null) "" else
+                    GridDrag.vocalTargetText(proj, target, dragCopyMode) +
+                        " Let go to drop."
+            }
+            dragNote != null && pat != null && proj != null -> {
+                val target = GridDrag.noteTarget(
+                    proj, pat, dragFingerRow, dragFingerStep)
+                if (target.valid) {
+                    (if (dragCopyMode) "Copy note to " else "Move note to ") +
+                        "row ${target.row + 1}, square ${target.step + 1}. " +
+                        "Let go to drop."
+                } else target.problem ?: ""
+            }
+            dragSel != null ->
+                (if (dragCopyMode) "Copy highlighted squares to "
+                 else "Move highlighted squares to ") +
+                    "row ${dragFingerRow - dragGrabRowOffset + 1}, " +
+                    "square ${maxOf(0, dragFingerStep - dragGrabOffset) + 1}. " +
+                    "Let go to drop."
+            else -> ""
+        }
+        if (text.isNotEmpty()) onDragStatus?.invoke(text)
+    }
+
+    private fun finishDrag(drop: Boolean) {
+        val proj = project
+        val pat = pattern
+        if (drop && proj != null && pat != null) {
+            when {
+                dragClip != null -> vocalTargetNow()?.let {
+                    onVocalDrop?.invoke(dragClip!!, it, dragCopyMode)
+                }
+                dragNote != null -> onNoteDrop?.invoke(
+                    dragNoteFromRow, dragNote!!,
+                    GridDrag.noteTarget(
+                        proj, pat, dragFingerRow, dragFingerStep),
+                    dragCopyMode)
+                dragSel != null -> onSelectionDrop?.invoke(
+                    dragSel!!,
+                    dragFingerRow - dragGrabRowOffset,
+                    maxOf(0, dragFingerStep - dragGrabOffset),
+                    dragCopyMode)
+            }
+        } else if (!drop) {
+            onDragStatus?.invoke("Drag cancelled. Nothing moved.")
+        }
+        dragClip = null
+        dragNote = null
+        dragNoteFromRow = -1
+        dragSel = null
+        parent?.requestDisallowInterceptTouchEvent(false)
+        invalidate()
+    }
+
     override fun onTouchEvent(event: MotionEvent): Boolean {
+        if (dragging) {
+            when (event.actionMasked) {
+                MotionEvent.ACTION_MOVE -> {
+                    // Snap to whole squares/rows; row may go off
+                    // the grid so the ghost can show invalid.
+                    dragFingerStep = floor(
+                        (event.x / cellPx).toDouble()).toInt()
+                    dragFingerRow = floor(
+                        ((event.y - headerPx) / cellPx).toDouble()).toInt()
+                    updateDragStatus()
+                    invalidate()
+                }
+                MotionEvent.ACTION_UP -> finishDrag(drop = true)
+                MotionEvent.ACTION_CANCEL -> finishDrag(drop = false)
+            }
+            return true
+        }
+        if (dragMode && !selectMode && !pasteTapMode &&
+            event.actionMasked == MotionEvent.ACTION_DOWN) {
+            val cell = cellAt(event.x, event.y)
+            if (cell != null && startDragAt(cell.first, cell.second)) {
+                return true
+            }
+            onDragStatus?.invoke(
+                "Drag is ON: touch a vocal block, a music note, or " +
+                    "highlighted squares and slide. Turn Drag off " +
+                    "to tap and scroll as normal.")
+            // Fall through so scrolling still works on empty squares.
+        }
         if (selectMode) {
             // Highlight mode: the drag is ours, parents must not
             // scroll the grid out from under the finger.
@@ -221,10 +405,38 @@ class StepGridView(context: Context) : View(context) {
         )
         val loop = pat.lengthSteps
         // Numbers the whole way across.
+        // Loop Region highlight: green band over the numbers and
+        // a tint down the columns between the two numbers.
+        if (loopRegionStart >= 0 && loopRegionEnd > loopRegionStart) {
+            fill.color = 0x5535D465
+            canvas.drawRect(
+                loopRegionStart * cellPx, 0f,
+                loopRegionEnd * cellPx, headerPx, fill
+            )
+            fill.color = 0x2235D465
+            canvas.drawRect(
+                loopRegionStart * cellPx, headerPx,
+                loopRegionEnd * cellPx,
+                headerPx + totalRows() * cellPx, fill
+            )
+            stroke.color = 0xFF35D465.toInt()
+            canvas.drawLine(
+                loopRegionStart * cellPx, 0f,
+                loopRegionStart * cellPx,
+                headerPx + totalRows() * cellPx, stroke
+            )
+            canvas.drawLine(
+                loopRegionEnd * cellPx, 0f,
+                loopRegionEnd * cellPx,
+                headerPx + totalRows() * cellPx, stroke
+            )
+        }
         text.textSize = dp(13)
         for (step in firstStep..lastStep) {
             val number = step + 1
             text.color = when {
+                loopRegionStart >= 0 && step in loopRegionStart until loopRegionEnd ->
+                    0xFF35D465.toInt()
                 number == loop + 1 -> DarkColors.RED
                 number > loop -> 0xFF6E5A8A.toInt()
                 step % 4 == 0 -> DarkColors.PURPLE_BRIGHT
@@ -248,6 +460,7 @@ class StepGridView(context: Context) : View(context) {
             canvas, pat, firstStep, lastStep, firstRow, lastRow)
         drawVocalRows(canvas, pat, firstStep, lastStep, clip)
         drawSelection(canvas)
+        drawDragGhost(canvas)
     }
 
     private fun drawMusicRows(
@@ -432,5 +645,84 @@ class StepGridView(context: Context) : View(context) {
         rect.set(left + dp(2), top + dp(2), right - dp(2), bottom - dp(2))
         canvas.drawRoundRect(rect, dp(8), dp(8), stroke)
         stroke.strokeWidth = dp(2)
+    }
+
+    /**
+     * The drag ghost: where the block/note/selection would land,
+     * snapped to squares. Green = lands clean, amber = layers
+     * over another vocal block (both play), red = cannot land
+     * there. The plain-words reason is in the status line.
+     */
+    private fun drawDragGhost(canvas: Canvas) {
+        if (!dragging) return
+        val proj = project ?: return
+        val pat = pattern ?: return
+        var ghostRow = dragFingerRow
+        var ghostStep = dragFingerStep
+        var ghostSteps = 1.0
+        var ghostRows = 1
+        var color = 0xFF35D465.toInt()
+        var label = if (dragCopyMode) "⧉ copy" else "✋ move"
+        when {
+            dragClip != null -> {
+                val clip = dragClip!!
+                val target = vocalTargetNow() ?: return
+                ghostStep = target.startStep
+                ghostSteps = VocalGridRows.blockDurationSteps(
+                    proj, clip, vocalAudioSeconds[clip.fileName] ?: 0.0)
+                color = when {
+                    !target.valid -> DarkColors.RED
+                    target.overlaps.isNotEmpty() -> 0xFFFFB300.toInt()
+                    else -> 0xFF35D465.toInt()
+                }
+                label = (if (dragCopyMode) "⧉ " else "🎤 ") +
+                    clip.fileName.removeSuffix(".wav") +
+                    if (target.overlaps.isNotEmpty() && target.valid) {
+                        " (layers over)"
+                    } else ""
+            }
+            dragNote != null -> {
+                val target = GridDrag.noteTarget(
+                    proj, pat, dragFingerRow, dragFingerStep)
+                ghostStep = target.step
+                if (!target.valid) color = DarkColors.RED
+                label = if (dragCopyMode) "⧉ note" else "● note"
+            }
+            dragSel != null -> {
+                val sel = dragSel!!
+                ghostRow = dragFingerRow - dragGrabRowOffset
+                ghostStep = maxOf(0, dragFingerStep - dragGrabOffset)
+                ghostSteps = sel.stepCount.toDouble()
+                ghostRows = sel.rowCount
+                val clipboard = com.bunny.darktonedawlite.engine
+                    .GridClipboard.copy(proj, pat, sel)
+                val problem = com.bunny.darktonedawlite.engine
+                    .GridClipboard.pasteProblem(proj, pat, clipboard, ghostRow)
+                if (problem != null) color = DarkColors.RED
+                label = if (dragCopyMode) "⧉ highlighted" else "✋ highlighted"
+            }
+        }
+        val left = ghostStep * cellPx + dp(2)
+        val top = headerPx + ghostRow * cellPx + dp(4)
+        val right = ((ghostStep + ghostSteps) * cellPx).toFloat() - dp(2)
+        val bottom = headerPx + (ghostRow + ghostRows) * cellPx - dp(4)
+        fill.color = (color and 0x00FFFFFF) or 0x66000000
+        rect.set(left, top, maxOf(right, left + dp(24)), bottom)
+        canvas.drawRoundRect(rect, dp(10), dp(10), fill)
+        stroke.color = color
+        stroke.strokeWidth = dp(4)
+        canvas.drawRoundRect(rect, dp(10), dp(10), stroke)
+        stroke.strokeWidth = dp(2)
+        text.textSize = dp(14)
+        text.color = DarkColors.TEXT
+        text.textAlign = Paint.Align.LEFT
+        val maxChars = ((rect.width() - dp(12)) / dp(8)).toInt()
+        if (maxChars >= 3) {
+            val shown = if (label.length > maxChars) {
+                label.take(maxChars - 1) + "…"
+            } else label
+            canvas.drawText(shown, left + dp(8), top + dp(22), text)
+        }
+        text.textAlign = Paint.Align.CENTER
     }
 }

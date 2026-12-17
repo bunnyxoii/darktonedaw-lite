@@ -195,6 +195,46 @@ object VocalGridRows {
         clip.startStepOffset = at - clip.startBar * spb
     }
 
+    /**
+     * The full vocal panel on the grid (v2.3.6) shapes ONE vocal
+     * row: the row's preset + every voice box. Applying panel
+     * settings writes them to the row AND to every block on that
+     * row, so what is heard live (the engine reads the row every
+     * audio block), what is saved, and what exports/stems render
+     * are always the same sound. Other rows are never touched.
+     * Returns how many blocks were synced.
+     */
+    fun applyPanelSettings(
+        project: Project, track: VocalTrack,
+        preset: VocalPreset, params: VocalParams
+    ): Int {
+        track.preset = preset
+        track.params = params.copy()
+        var synced = 0
+        for (clip in project.vocalClips) {
+            if (clip.trackId == track.id) {
+                clip.preset = preset
+                clip.params = params.copy()
+                synced++
+            }
+        }
+        return synced
+    }
+
+    /**
+     * Make one block carry its row's panel settings exactly. Used
+     * when a block lands on a row (move / copy / paste): the row
+     * it lands on is the voice it gets, plainly — never a hidden
+     * leftover sound from the row it came from.
+     */
+    fun syncBlockToRow(project: Project, clip: VocalClip): Boolean {
+        val track = project.vocalTracks.firstOrNull { it.id == clip.trackId }
+            ?: return false
+        clip.preset = track.preset
+        clip.params = track.params.copy()
+        return true
+    }
+
     /** Move a block to another vocal row and/or another square. */
     fun moveBlock(
         project: Project, clip: VocalClip,
@@ -203,6 +243,7 @@ object VocalGridRows {
         if (project.vocalTracks.none { it.id == newTrackId }) return false
         clip.trackId = newTrackId
         setBlockStartStep(project, clip, newStartStep)
+        syncBlockToRow(project, clip)
         return true
     }
 
@@ -216,6 +257,7 @@ object VocalGridRows {
         val copy = clip.copy()
         copy.trackId = newTrackId
         setBlockStartStep(project, copy, newStartStep)
+        syncBlockToRow(project, copy)
         project.vocalClips.add(copy)
         return copy
     }
@@ -518,6 +560,8 @@ object GridClipboard {
             VocalGridRows.setBlockStartStep(
                 project, copy, block.startStepOffset + atStep
             )
+            // The row it lands on is the voice it gets (v2.3.6).
+            VocalGridRows.syncBlockToRow(project, copy)
             project.vocalClips.add(copy)
             blocksPasted++
         }
@@ -634,4 +678,320 @@ object GridClipboard {
         project.musicOffsetMs = before.musicOffsetMs
         return true
     }
+}
+
+/**
+ * Drag-and-drop on the grid (v2.3.6): hold a vocal block (or turn
+ * on Drag mode) and slide it to another square / vocal row. The
+ * ghost snaps to whole squares and whole rows. Landing on a
+ * music row is refused in plain words; landing over another
+ * vocal block is allowed and plainly said — vocals layer, both
+ * blocks play. Copy mode drops a duplicate and keeps the
+ * original. Music notes and a highlighted selection drag the
+ * same way. All of this is pure grid maths; the app adds undo
+ * snapshots and autosave around a drop.
+ */
+object GridDrag {
+
+    /** Where a dragged vocal block would land, and if it can. */
+    data class VocalTarget(
+        val trackId: Int,
+        val startStep: Int,
+        val valid: Boolean,
+        val problem: String?,
+        /** Blocks it would layer over (allowed, said plainly). */
+        val overlaps: List<VocalClip>
+    )
+
+    /**
+     * Snap a vocal drag: [grabOffsetSteps] is how far into the
+     * block the finger grabbed it, so the block does not jump.
+     * [fingerRow] is a unified grid row, [fingerStep] a square.
+     */
+    fun vocalTarget(
+        project: Project, pattern: Pattern, clip: VocalClip,
+        grabOffsetSteps: Int, fingerRow: Int, fingerStep: Int,
+        audioSeconds: Double = 0.0, copy: Boolean = false
+    ): VocalTarget {
+        val start = max(0, fingerStep - grabOffsetSteps.coerceAtLeast(0))
+        val track = GridClipboard.vocalTrackAt(project, pattern, fingerRow)
+        if (track == null) {
+            val musicRows = pattern.channels.size
+            return VocalTarget(
+                clip.trackId, start, valid = false,
+                problem = if (fingerRow in 0 until musicRows) {
+                    "Vocal blocks can only land on vocal rows, not " +
+                        "music rows. Slide down to a vocal row."
+                } else {
+                    "That is off the grid. Slide back onto a vocal row."
+                },
+                overlaps = emptyList()
+            )
+        }
+        val duration = VocalGridRows.blockDurationSteps(
+            project, clip, audioSeconds)
+        val overlaps = VocalGridRows.blocksOnRow(project, track.id)
+            .filter { other ->
+                (copy || other !== clip) &&
+                    start.toDouble() <
+                        VocalGridRows.blockStartStep(project, other) +
+                        VocalGridRows.blockDurationSteps(project, other) &&
+                    VocalGridRows.blockStartStep(project, other) <
+                        start + duration
+            }
+        return VocalTarget(track.id, start, valid = true,
+            problem = null, overlaps = overlaps)
+    }
+
+    /** Plain-words ghost label while dragging a vocal block. */
+    fun vocalTargetText(
+        project: Project, target: VocalTarget, copy: Boolean
+    ): String {
+        if (!target.valid) return target.problem ?: "Cannot land there."
+        val track = project.vocalTracks
+            .firstOrNull { it.id == target.trackId }
+        val bar = target.startStep /
+            project.stepsPerBar.coerceIn(4, 32) + 1
+        val base = (if (copy) "Copy to " else "Move to ") +
+            "\"${track?.name ?: "Vocals"}\", bar $bar, " +
+            "square ${target.startStep + 1}."
+        return if (target.overlaps.isEmpty()) base
+        else base + " It will layer over " +
+            target.overlaps.joinToString(", ") {
+                "\"${it.fileName.removeSuffix(".wav")}\""
+            } + " — both will play."
+    }
+
+    /**
+     * Drop a dragged vocal block: move it, or copy it when
+     * [copy]. The row it lands on is the voice it gets. Returns
+     * the landed block, or null when the target was invalid
+     * (nothing changed).
+     */
+    fun dropVocal(
+        project: Project, clip: VocalClip,
+        target: VocalTarget, copy: Boolean
+    ): VocalClip? {
+        if (!target.valid) return null
+        return if (copy) {
+            VocalGridRows.copyBlock(
+                project, clip, target.trackId, target.startStep.toDouble())
+        } else {
+            if (VocalGridRows.moveBlock(
+                    project, clip, target.trackId,
+                    target.startStep.toDouble())) clip else null
+        }
+    }
+
+    /** Where a dragged music note would land, and if it can. */
+    data class NoteTarget(
+        val row: Int, val step: Int,
+        val valid: Boolean, val problem: String?
+    )
+
+    fun noteTarget(
+        project: Project, pattern: Pattern,
+        fingerRow: Int, fingerStep: Int
+    ): NoteTarget {
+        val step = max(0, fingerStep)
+        return if (fingerRow in pattern.channels.indices) {
+            NoteTarget(fingerRow, step, valid = true, problem = null)
+        } else {
+            NoteTarget(fingerRow, step, valid = false,
+                problem = "Music notes can only land on music rows, " +
+                    "not vocal rows. Slide up to a music row.")
+        }
+    }
+
+    /**
+     * Drop a dragged music note on a row/square. Copy keeps the
+     * original. A note already on that square with the same
+     * pitch is not doubled. Returns the landed note or null.
+     */
+    fun dropNote(
+        pattern: Pattern, fromRow: Int, note: NoteEvent,
+        target: NoteTarget, copy: Boolean
+    ): NoteEvent? {
+        if (!target.valid) return null
+        val dest = pattern.channels.getOrNull(target.row) ?: return null
+        val already = dest.notes.any {
+            it !== note && floor(it.startStep).toInt() == target.step &&
+                it.midi == note.midi
+        }
+        if (already) return null
+        val landed = if (copy) note.copy() else note
+        if (!copy) {
+            pattern.channels.getOrNull(fromRow)?.notes?.remove(note)
+        }
+        landed.startStep = target.step.toDouble()
+        if (landed !in dest.notes) dest.notes.add(landed)
+        return landed
+    }
+
+    /**
+     * Drag a whole highlighted selection by whole rows/squares:
+     * copy it, check the landing rows match (music to music,
+     * vocals to vocals) BEFORE anything moves, then delete the
+     * original squares and paste at the landing spot. With
+     * [copy] the original stays. Returns the paste result; on a
+     * problem nothing changed at all.
+     */
+    fun dropSelection(
+        project: Project, pattern: Pattern,
+        selection: GridSelection,
+        destRow: Int, destStep: Int, copy: Boolean
+    ): GridClipboard.PasteResult {
+        val clipboard = GridClipboard.copy(project, pattern, selection)
+        if (clipboard.isEmpty) {
+            return GridClipboard.PasteResult(
+                "Those squares are empty, so there is nothing to drag.",
+                0, 0)
+        }
+        val problem = GridClipboard.pasteProblem(
+            project, pattern, clipboard, destRow)
+        if (problem != null) {
+            return GridClipboard.PasteResult(problem, 0, 0)
+        }
+        if (!copy) GridClipboard.delete(project, pattern, selection)
+        return GridClipboard.paste(
+            project, pattern, clipboard, destRow, max(0, destStep))
+    }
+}
+
+/**
+ * Every control the full vocal panel on the grid carries (v2.3.6).
+ * Bunny Dec 17 2026: everything non-assistant that the paid studio
+ * panel has goes in all of them — so this inventory matches that
+ * panel control for control. The assistant itself stays in that
+ * app only and is NOT here. The panel builder in MainActivity
+ * (showVocalRowAdjust) adds exactly these, using the same shared
+ * builders as the Vocals page; tests pin the inventory complete
+ * against [VocalParams].
+ */
+object GridVocalPanel {
+    val CONTROL_IDS: List<String> = listOf(
+        // Record / play deck (grouped, same as Vocals page)
+        "record-alone", "record-over-music",
+        "alone-count-in", "alone-metronome", "over-music-count-in",
+        "music-mute-toggle", "vocals-mute-toggle",
+        "track-chooser", "new-vocal-row", "sync-align-all",
+        "play-both", "just-vocals", "just-music",
+        "play-vocals-pattern",
+        "play-this-row", "play-vocal-with-effect",
+        "stop-vocals", "stop-vocals-and-music",
+        "record-whole-mix", "loop-preview", "hear-original",
+        // Preset + shape (voice-changing)
+        "vocal-preset", "delete-saved-preset", "preset-description",
+        "pitch", "tone", "cluster", "monster", "grit", "metal",
+        "space", "words", "distortion", "distortion-kind",
+        "reset-to-preset", "undo-voice-changes",
+        // Vocal Rack: pitch correction
+        "correction-strength", "correction-speed", "correction-key",
+        "correction-preset",
+        // Vocal Rack: cleanup filters
+        "noise-gate", "de-esser", "breath-reducer", "hum-remover",
+        "mouth-click-reducer", "cleanup-eq-preset", "normalize",
+        // Vocal Rack: shape more + effects
+        "formant", "harmonizer", "vocoder", "flanger", "phaser",
+        "telephone", "megaphone", "whisper-enhancer",
+        "growl-enhancer", "stutter", "reverse",
+        // Row itself
+        "row-volume", "row-pan", "row-mute", "row-solo",
+        "timing-offset", "track-speed", "sync-align-row",
+        "rename-row", "duplicate-row", "remove-row",
+        // Takes/blocks on this row (comping)
+        "take-play", "use-this-take", "take-mute", "take-solo",
+        "rename-take", "move-take", "delete-take", "take-volume",
+        "hear-all-takes",
+        // Save / library / safety / timing
+        "save-vocals-this-way", "save-my-version", "my-vocals",
+        "load-voice-file", "vocal-starts-at-bar", "add-vocal-to-song",
+        "latency-calibration", "voice-safety", "close-panel"
+    )
+
+    /** VocalParams fields the panel adjusts live, by control id. */
+    val PARAM_CONTROL_FIELDS: Map<String, String> = mapOf(
+        "pitch" to "pitchShift",
+        "tone" to "toneEq",
+        "cluster" to "cluster",
+        "monster" to "monster",
+        "grit" to "grit",
+        "metal" to "metal",
+        "space" to "space",
+        "words" to "words",
+        "distortion" to "distortionAmount",
+        "distortion-kind" to "distortionType",
+        "correction-strength" to "correctionStrength",
+        "correction-speed" to "correctionSpeed",
+        "correction-key" to "correctionKey",
+        "noise-gate" to "gateAmount",
+        "de-esser" to "deEss",
+        "breath-reducer" to "breathReduce",
+        "hum-remover" to "humRemove",
+        "mouth-click-reducer" to "clickReduce",
+        "normalize" to "normalize",
+        "formant" to "formantShift",
+        "harmonizer" to "harmonizer",
+        "vocoder" to "vocoderAmount",
+        "flanger" to "flanger",
+        "phaser" to "phaser",
+        "telephone" to "telephone",
+        "megaphone" to "megaphone",
+        "whisper-enhancer" to "whisperEnhance",
+        "growl-enhancer" to "growlEnhance",
+        "stutter" to "stutter",
+        "reverse" to "reverse"
+    )
+}
+
+/**
+ * Every sound-shaping control in Shape Sound (per music row),
+ * shown open — no hidden fold (Bunny Dec 17 2026: the user gets
+ * as much ability to change things as possible to get just the
+ * right sounds). Tests pin this inventory complete against
+ * [SoundShape] + the shaping fields on [Channel], so a new
+ * engine parameter cannot ship without its own easy control.
+ * Save This Sound / My Sounds keep the whole set.
+ */
+object ShapeSoundPanel {
+    /** Control id -> SoundShape field it adjusts live. */
+    val SHAPE_CONTROL_FIELDS: Map<String, String> = mapOf(
+        "distortion" to "distortion",
+        "distortion-kind" to "distortionType",
+        "pitch" to "pitchSemitones",
+        "fine-pitch" to "fineCents",
+        "octave" to "octave",
+        "tone" to "tone",
+        "resonance" to "resonance",
+        "attack" to "attackScale",
+        "length" to "lengthScale",
+        "warmth" to "warmth",
+        "glide" to "glide",
+        "detune-width" to "detuneWidth",
+        "sidechain" to "sidechain",
+        "sustain" to "sustain",
+        "lfo-wobble" to "lfoAmount",
+        "lfo-speed" to "lfoRate",
+        "trance-gate" to "gateAmount",
+        "stutter" to "stutterAmount"
+    )
+
+    /** Control id -> Channel shaping field it adjusts live. */
+    val CHANNEL_CONTROL_FIELDS: Map<String, String> = mapOf(
+        "volume" to "volume",
+        "pan" to "pan",
+        "mute" to "mute",
+        "solo" to "solo",
+        "drive" to "drive",
+        "filter-cutoff" to "cutoff",
+        "delay-echo" to "delaySend",
+        "reverb" to "reverbSend",
+        "chorus" to "chorusSend",
+        "eq-low" to "eqLow",
+        "eq-mid" to "eqMid",
+        "eq-high" to "eqHigh",
+        "compressor" to "compAmount",
+        "mixer-bus" to "bus",
+        "sample-root-note" to "sampleRootMidi"
+    )
 }

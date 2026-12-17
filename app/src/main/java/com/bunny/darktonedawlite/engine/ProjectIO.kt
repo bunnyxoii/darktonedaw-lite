@@ -29,6 +29,11 @@ object ProjectIO {
             .append(", \"vocalMute\": ").append(project.vocalMute)
             .append(", \"vocalSolo\": ").append(project.vocalSolo)
             .append(", \"musicOffsetMs\": ").append(project.musicOffsetMs)
+            .append(", \"loopRegionOn\": ").append(project.loopRegionOn)
+            .append(", \"loopRegionStartStep\": ")
+            .append(project.loopRegionStartStep)
+            .append(", \"loopRegionEndStep\": ")
+            .append(project.loopRegionEndStep)
             .append(",\n")
         sb.append("  \"sections\": [")
         for ((si, sec) in project.sections.withIndex()) {
@@ -333,7 +338,12 @@ object ProjectIO {
             musicSolo = root.bool("musicSolo", false),
             vocalMute = root.bool("vocalMute", false),
             vocalSolo = root.bool("vocalSolo", false),
-            musicOffsetMs = root.dbl("musicOffsetMs", 0.0).coerceIn(-4000.0, 4000.0)
+            musicOffsetMs = root.dbl("musicOffsetMs", 0.0).coerceIn(-4000.0, 4000.0),
+            loopRegionOn = root.bool("loopRegionOn", false),
+            loopRegionStartStep = root.dbl("loopRegionStartStep", 0.0)
+                .toInt().coerceAtLeast(0),
+            loopRegionEndStep = root.dbl("loopRegionEndStep", 16.0)
+                .toInt().coerceAtLeast(1)
         )
         for (sAny in root.list("sections")) {
             val sec = sAny as? Map<*, *> ?: continue

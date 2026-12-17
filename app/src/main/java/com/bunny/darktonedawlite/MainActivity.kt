@@ -61,6 +61,7 @@ import com.bunny.darktonedawlite.engine.Channel
 import com.bunny.darktonedawlite.engine.DemoProject
 import com.bunny.darktonedawlite.engine.Engine
 import com.bunny.darktonedawlite.engine.GridClipboard
+import com.bunny.darktonedawlite.engine.GridDrag
 import com.bunny.darktonedawlite.engine.GridLength
 import com.bunny.darktonedawlite.engine.GridSelection
 import com.bunny.darktonedawlite.engine.VocalGridRows
@@ -334,7 +335,7 @@ class ExportFileProvider : ContentProvider() {
 class MainActivity : Activity() {
 
     companion object {
-        private const val VERSION = "2.3.5"
+        private const val VERSION = "2.3.6"
         private const val REQUEST_RECORD_AUDIO = 41
         private const val REQUEST_IMPORT_FILE = 42
         private const val SONG_BARS = 32
@@ -455,6 +456,8 @@ class MainActivity : Activity() {
     private var pendingVocalStartStepOffset: Double = 0.0
     // Highlight / copy / paste on the grid (v2.3.5).
     private var gridSelectMode = false
+    private var gridDragMode = false
+    private var gridDragCopy = false
     private var gridPasteTapMode = false
     private var gridSelection: GridSelection? = null
     private var gridClipboard: GridClipboard.Clipboard? = null
@@ -1743,6 +1746,238 @@ class MainActivity : Activity() {
             "(${clipboard.describe()}). Tap Copy, Cut, Duplicate or Delete."
     }
 
+    /**
+     * Section Loop (v2.3.6, Bunny: big plain "Section Loop"
+     * button at the top of the grid; tap it, put in a start
+     * number and an end number, then Start / Stop / Remove).
+     * While it is on, the numbers stay visible at the top, the
+     * part between them is highlighted green on the grid, and
+     * playback replays just that part over and over — music and
+     * vocals together. Stop = whole song again, numbers kept.
+     * Remove = one tap, numbers cleared, whole song, playback
+     * carries on with no restart. Saved with the song; export
+     * always renders the whole song.
+     */
+    private fun loopRegionViews(): List<View> {
+        val views = mutableListOf<View>()
+        views.add(weightedButtonRow(
+            72,
+            btn(
+                if (project.loopRegionOn) {
+                    "🔁 Section Loop: numbers " +
+                        "${project.loopRegionStartStep + 1} to " +
+                        "${project.loopRegionEndStep} — tap to change"
+                } else {
+                    "🔁 Section Loop"
+                }, 19f
+            ) { showSectionLoopDialog() } to 1f
+        ))
+        if (project.loopRegionOn) {
+            views.add(label(
+                "Replaying numbers " +
+                    "${project.loopRegionStartStep + 1} to " +
+                    "${project.loopRegionEndStep} over and over " +
+                    "(music + vocals). The green part on the grid " +
+                    "is the part that replays.",
+                16f, bold = true
+            ))
+            views.add(weightedButtonRow(
+                60,
+                btn("■ Stop Loop", 17f) {
+                    project.loopRegionOn = false
+                    scheduleAutosave()
+                    refreshContent()
+                    setStatus(
+                        "Section Loop stopped. The whole song " +
+                            "plays again, right where it is. Your " +
+                            "numbers are kept — tap Section Loop " +
+                            "and Start to loop that part again."
+                    )
+                } to 1f,
+                btn("✕ Remove / Whole Song", 17f) {
+                    project.loopRegionOn = false
+                    project.loopRegionStartStep = 0
+                    project.loopRegionEndStep = 16
+                    scheduleAutosave()
+                    refreshContent()
+                    setStatus(
+                        "Section Loop removed. Both numbers are " +
+                            "gone and the whole song plays again, " +
+                            "right where it is — no restart."
+                    )
+                } to 1.2f
+            ))
+            views.add(weightedButtonRow(
+                52,
+                btn("Start −1", 16f) {
+                    setLoopRegion(
+                        project.loopRegionStartStep - 1,
+                        project.loopRegionEndStep
+                    )
+                } to 1f,
+                btn("Start +1", 16f) {
+                    if (project.loopRegionStartStep + 1 <
+                        project.loopRegionEndStep
+                    ) setLoopRegion(
+                        project.loopRegionStartStep + 1,
+                        project.loopRegionEndStep
+                    ) else setStatus(
+                        "Start must stay before the end number."
+                    )
+                } to 1f,
+                btn("End −1", 16f) {
+                    if (project.loopRegionEndStep - 1 >
+                        project.loopRegionStartStep
+                    ) setLoopRegion(
+                        project.loopRegionStartStep,
+                        project.loopRegionEndStep - 1
+                    ) else setStatus(
+                        "End must stay after the start number."
+                    )
+                } to 1f,
+                btn("End +1", 16f) {
+                    setLoopRegion(
+                        project.loopRegionStartStep,
+                        project.loopRegionEndStep + 1
+                    )
+                } to 1f
+            ))
+        } else {
+            views.add(hint(
+                "Tap Section Loop, put in a start number and an " +
+                    "end number (the numbers at the top of the " +
+                    "grid), tap Start — just that part replays " +
+                    "over and over instead of waiting for the " +
+                    "whole song."
+            ))
+        }
+        return views
+    }
+
+    private fun setLoopRegion(start: Int, end: Int) {
+        val maxStep = gridShownSteps()
+        val lo = start.coerceIn(0, maxStep - 1)
+        val hi = end.coerceIn(lo + 1, maxStep)
+        project.loopRegionStartStep = lo
+        project.loopRegionEndStep = hi
+        project.loopRegionOn = true
+        scheduleAutosave()
+        refreshContent()
+        setStatus(
+            "Section Loop: replaying numbers ${lo + 1} to $hi " +
+                "over and over, music and vocals together. " +
+                "Tap ■ Stop Loop for the whole song, or " +
+                "✕ Remove to clear both numbers."
+        )
+    }
+
+    /** Section Loop box: start/end numbers, Start / Stop / Remove. */
+    private fun showSectionLoopDialog() {
+        val maxStep = gridShownSteps()
+        var start = project.loopRegionStartStep + 1
+        var end = project.loopRegionEndStep
+        val dialog = Dialog(this)
+        val column = LinearLayout(this)
+        column.orientation = LinearLayout.VERTICAL
+        column.background = screenBackground()
+        column.setPadding(dp(16), dp(16), dp(16), dp(16))
+        column.addView(label("🔁 Section Loop", 22f, bold = true))
+        column.addView(hint(
+            "Put in a start number and an end number — the " +
+                "numbers at the top of the grid. Tap Start and " +
+                "just the part in-between them replays over and " +
+                "over, music and vocals together."
+        ))
+        val startLabel = label("Start number: $start", 20f, bold = true)
+        val endLabel = label("End number: $end", 20f, bold = true)
+        fun refreshLabels() {
+            startLabel.text = "Start number: $start"
+            endLabel.text = "End number: $end"
+        }
+        column.addView(startLabel)
+        column.addView(weightedButtonRow(
+            64,
+            btn("−1", 20f) {
+                start = (start - 1).coerceAtLeast(1); refreshLabels()
+            } to 1f,
+            btn("+1", 20f) {
+                start = (start + 1).coerceAtMost(maxStep); refreshLabels()
+            } to 1f,
+            btn("Type start number", 17f) {
+                showTextInput("Start number", "$start", true) { text ->
+                    text.toIntOrNull()?.let {
+                        start = it.coerceIn(1, maxStep); refreshLabels()
+                    }
+                }
+            } to 1.4f
+        ))
+        column.addView(endLabel)
+        column.addView(weightedButtonRow(
+            64,
+            btn("−1", 20f) {
+                end = (end - 1).coerceAtLeast(1); refreshLabels()
+            } to 1f,
+            btn("+1", 20f) {
+                end = (end + 1).coerceAtMost(maxStep); refreshLabels()
+            } to 1f,
+            btn("Type end number", 17f) {
+                showTextInput("End number", "$end", true) { text ->
+                    text.toIntOrNull()?.let {
+                        end = it.coerceIn(1, maxStep); refreshLabels()
+                    }
+                }
+            } to 1.4f
+        ))
+        column.addView(weightedButtonRow(
+            72,
+            btn("▶ Start", 20f) {
+                if (start >= end) {
+                    setStatus(
+                        "The start number must be before the end " +
+                            "number. Start is $start, end is $end — " +
+                            "make the end number bigger."
+                    )
+                } else {
+                    dialog.dismiss()
+                    setLoopRegion(start - 1, end)
+                }
+            } to 1f,
+            btn("■ Stop", 20f) {
+                project.loopRegionOn = false
+                project.loopRegionStartStep = (start - 1)
+                    .coerceAtLeast(0)
+                project.loopRegionEndStep = end
+                scheduleAutosave()
+                dialog.dismiss()
+                refreshContent()
+                setStatus(
+                    "Section Loop stopped. The whole song plays " +
+                        "again. Your numbers are kept."
+                )
+            } to 1f,
+            btn("✕ Remove", 20f) {
+                project.loopRegionOn = false
+                project.loopRegionStartStep = 0
+                project.loopRegionEndStep = 16
+                scheduleAutosave()
+                dialog.dismiss()
+                refreshContent()
+                setStatus(
+                    "Section Loop removed. Both numbers are gone " +
+                        "and the whole song plays again, right " +
+                        "where it is — no restart."
+                )
+            } to 1f
+        ))
+        column.addView(btn("Close", 18f) { dialog.dismiss() })
+        dialog.setContentView(column)
+        dialog.window?.setLayout(
+            ViewGroup.LayoutParams.MATCH_PARENT,
+            ViewGroup.LayoutParams.WRAP_CONTENT
+        )
+        dialog.show()
+    }
+
     /** Big Select / Copy / Paste / Cut / Duplicate / Done buttons. */
     private fun gridSelectBarViews(): List<View> {
         val selectButton = btn(
@@ -1779,6 +2014,7 @@ class MainActivity : Activity() {
         val doneButton = btn("✓ Done", 17f) {
             gridSelectMode = false
             gridPasteTapMode = false
+            gridDragMode = false
             gridSelection = null
             refreshContent()
             setStatus("Done highlighting. Your copy is kept — Paste still works.")
@@ -1788,7 +2024,53 @@ class MainActivity : Activity() {
             hint(
                 "Select, drag over squares (one row, many rows, a whole " +
                     "chorus with vocals), Copy, then Paste somewhere else. " +
-                    "Music notes paste on music rows, vocal blocks on vocal rows."
+                    "Music notes paste on music rows, vocal blocks on vocal rows. " +
+                    "Or hold a vocal block and slide it to move it — " +
+                    "the ghost snaps to squares: green lands clean, " +
+                    "amber layers over another vocal (both play), " +
+                    "red cannot land there."
+            ),
+            weightedButtonRow(
+                64,
+                btn(
+                    if (gridDragMode) "✋ Drag blocks: ON — slide blocks"
+                    else "✋ Drag blocks", 17f
+                ) {
+                    gridDragMode = !gridDragMode
+                    if (gridDragMode) {
+                        gridSelectMode = false
+                        gridPasteTapMode = false
+                    }
+                    refreshContent()
+                    setStatus(
+                        if (gridDragMode) {
+                            "Drag is ON. Touch a vocal block, a music " +
+                                "note, or highlighted squares and slide " +
+                                "it to a new square or row. Let go to " +
+                                "drop. Undo puts it back."
+                        } else {
+                            "Drag is off. Tapping and scrolling work " +
+                                "as normal. Holding a vocal block " +
+                                "still drags it."
+                        }
+                    )
+                }.also { setButtonActive(it, gridDragMode) } to 1.4f,
+                btn(
+                    if (gridDragCopy) "⧉ Copy while dragging: ON"
+                    else "⧉ Copy while dragging: Off", 17f
+                ) {
+                    gridDragCopy = !gridDragCopy
+                    refreshContent()
+                    setStatus(
+                        if (gridDragCopy) {
+                            "Copy while dragging is ON: dropping " +
+                                "leaves a duplicate and keeps the original."
+                        } else {
+                            "Copy while dragging is off: dropping " +
+                                "moves the block."
+                        }
+                    )
+                }.also { setButtonActive(it, gridDragCopy) } to 1.4f
             ),
             weightedButtonRow(
                 64, selectButton to 1.6f, copyButton to 1f, pasteButton to 1.4f
@@ -1975,43 +2257,323 @@ class MainActivity : Activity() {
     }
 
     /**
-     * Per-row vocal adjustment boxes: this row's own volume, pan,
-     * mute/solo, preset and voice sliders. Heard live while the
-     * row plays (adjust-while-listening), like every other sound.
+     * THE full vocal panel, on the Grid (v2.3.6, Bunny Dec 17):
+     * selecting a vocal row (its name or Adjust button) or a vocal
+     * block opens the SAME vocal adjustments as the Vocals page —
+     * all 36 presets + My presets, pitch/tone, every macro,
+     * distortion, reverb/delay/EQ, the whole Vocal Rack inline,
+     * volume/pan/mute/solo, timing/speed, Save Vocals This Way,
+     * Save My Version and My Vocals — for THIS vocal row. The
+     * boxes shape the whole row (every block on it), plainly;
+     * other vocal rows keep their own sound. The Vocals page
+     * shows the same row and the same boxes, synced both ways.
+     *
+     * Every adjustment applies IMMEDIATELY and is heard live with
+     * the music while it plays: the engine reads the row's
+     * settings every audio block. No apply button, no restarting
+     * playback. (Timing/speed/latency land on the next vocal
+     * block that starts, still with no restart.) The grouped
+     * record/play deck and ■ Stop Vocals stay fixed at the top,
+     * reachable while adjusting. Closing returns to the grid
+     * exactly where she was: scroll and selection stay put, the
+     * pattern only ever changes by hand, and everything autosaves.
      */
-    private fun showVocalRowAdjust(track: VocalTrack) {
+    private fun showVocalRowAdjust(
+        track: VocalTrack, clip: VocalClip? = null
+    ) {
         selectVocalTrack(track, announce = false)
+        if (clip != null) selectedVocalBlock = clip
+        // Save Vocals This Way / My Vocals / preview act on this
+        // row's recording: the tapped block, else its first block.
+        val rowBlock = clip ?: VocalGridRows.blocksOnRow(project, track.id)
+            .firstOrNull()
+        if (rowBlock != null) lastVocalFile = rowBlock.fileName
         captureVoiceUndo()
         val dialog = Dialog(this)
         val column = LinearLayout(this)
         column.orientation = LinearLayout.VERTICAL
         column.background = screenBackground()
         column.setPadding(dp(14), dp(14), dp(14), dp(14))
-        column.addView(label("Adjust vocal row: ${track.name}", 20f, bold = true))
+        column.addView(label(
+            "🎤 Voice adjustments — \"${track.name}\"", 20f, bold = true))
         column.addView(hint(
-            "These boxes shape only \"${track.name}\". Play the row and " +
-                "move sliders while it plays — every change is heard " +
-                "right away. Other vocal rows keep their own sound."
+            "The full Vocals-page panel, right here on the grid, for " +
+                "this vocal row. Every change applies immediately and " +
+                "is heard live with the music while it plays — no " +
+                "apply button, no restarting playback. These boxes " +
+                "shape every block on \"${track.name}\"; other vocal " +
+                "rows keep their own sound. The Vocals page shows " +
+                "this same row, synced both ways."
         ))
+        // Grouped record/play deck, fixed at the top so it is
+        // reachable while adjusting, plus ■ Stop Vocals.
+        val deck = LinearLayout(this)
+        deck.orientation = LinearLayout.VERTICAL
+        deck.addView(weightedButtonRow(
+            60,
+            btn("▶ Play This Row + Grid Music", 16f) {
+                togglePlayVocalsOnGrid(track)
+            } to 1.3f,
+            registerVocalButton(
+                "both",
+                btn("▶ Play Both", 16f) {
+                    playMusicVocals(true, true, vocalStartBar)
+                }
+            ) to 1f
+        ))
+        val recordOverButton = btn(
+            when {
+                recording -> "■ Stop — Keep This Take"
+                vocalCountInPending -> "Count-in… tap to cancel"
+                else -> "● Record Over Music"
+            }, 16f
+        ) {
+            dialog.dismiss()
+            showRecordVocalOverMusic()
+        }
+        styleButton(recordOverButton, DarkColors.RED_DARK, DarkColors.RED)
+        val recordAloneButton = btn(
+            when {
+                recording -> "■ Stop — Keep This Take"
+                vocalCountInPending -> "Count-in… tap to cancel"
+                else -> "● Record Vocals Alone"
+            }, 16f
+        ) {
+            dialog.dismiss()
+            showRecordVocalsAlone()
+        }
+        styleButton(recordAloneButton, DarkColors.RED_DARK, DarkColors.RED)
+        deck.addView(weightedButtonRow(
+            60, recordOverButton to 1f, recordAloneButton to 1f))
+        deck.addView(weightedButtonRow(64, stopVocalsButton() to 1f))
+        // Parity with the paid studio panel (Bunny Dec 17: everything
+        // non-assistant goes in all of them): Just Vocals / Just
+        // Music, Play Vocals + Pattern (all rows), the labelled
+        // both-stop, music/vocals mute+solo, count-in/metronome
+        // toggles, row chooser / new row / Sync, Record Whole Mix.
+        deck.addView(weightedButtonRow(
+            56,
+            registerVocalButton(
+                "justVocals",
+                btn("▶ Just Vocals", 16f) {
+                    playMusicVocals(false, true, vocalStartBar)
+                }
+            ) to 1f,
+            registerVocalButton(
+                "justMusic",
+                btn("▶ Just Music", 16f) {
+                    playMusicVocals(true, false, vocalStartBar)
+                }
+            ) to 1f,
+            btn("▶ Play Vocals + Pattern", 16f) {
+                togglePlayVocalsOnGrid(null)
+            } to 1.3f
+        ))
+        deck.addView(weightedButtonRow(
+            56,
+            btn("■ Stop Vocals + Music", 16f) {
+                if (recording || vocalCountInPending) {
+                    setStatus(
+                        "Recording — I will not stop the music under " +
+                            "your take. Tap Stop first to keep it."
+                    )
+                } else {
+                    stopPreview()
+                    player.stopTransport()
+                    auditionKey = null
+                    updateTransport()
+                    setStatus("Vocals and music stopped. Your pattern " +
+                        "and song did not change.")
+                }
+            } to 1f,
+            mixRecordButtonView() to 1.2f
+        ))
+        val (panelMusicMute, panelMusicSolo) = muteSoloButtons(
+            { project.musicMute }, { project.musicMute = it },
+            { project.musicSolo }, { project.musicSolo = it },
+            "Music track"
+        )
+        val (panelVocalMute, panelVocalSolo) = muteSoloButtons(
+            { project.vocalMute }, { project.vocalMute = it },
+            { project.vocalSolo }, { project.vocalSolo = it },
+            "Vocals"
+        )
+        deck.addView(weightedButtonRow(
+            52,
+            label("🎵 Music", 16f, bold = true) to 0.8f,
+            panelMusicMute to 1f, panelMusicSolo to 1f,
+            label("🎤 Vocals", 16f, bold = true) to 0.8f,
+            panelVocalMute to 1f, panelVocalSolo to 1f
+        ))
+        deck.addView(weightedButtonRow(
+            52,
+            vocalAloneCountInButton() to 1.2f,
+            vocalAloneMetronomeButton() to 1.2f,
+            countInButton() to 0.9f
+        ))
+        deck.addView(weightedButtonRow(
+            52,
+            btn("Vocal row: \"${track.name}\" ▾", 16f) {
+                val rows = VocalGridRows.ensureDefaultRows(project)
+                showChoice(
+                    "Adjust which vocal row?",
+                    rows.map {
+                        (if (it.id == track.id) "▶ " else "") + it.name
+                    }
+                ) { index ->
+                    dialog.dismiss()
+                    showVocalRowAdjust(rows[index])
+                }
+            } to 1.4f,
+            btn("＋ New Vocal Row", 16f) {
+                pushGridUndoSnapshot()
+                val newRow = VocalGridRows.addVocalRow(project)
+                dialog.dismiss()
+                finishGridOp(
+                    "\"${newRow.name}\" added under the other vocal " +
+                        "rows. Undo puts it back."
+                )
+                showVocalRowAdjust(newRow)
+            } to 1f,
+            btn("Sync / Align All", 16f) {
+                val count = TrackMix.alignAll(project)
+                scheduleAutosave()
+                setStatus(
+                    "Synced: music and $count vocal " +
+                        "${if (count == 1) "row" else "rows"} aligned " +
+                        "exactly to the bar (timing nudges back to 0)."
+                )
+            } to 1f
+        ))
+        column.addView(deck)
+
         val sliders = LinearLayout(this)
         sliders.orientation = LinearLayout.VERTICAL
-        val presetButton = btn(
-            "Voice preset: ${Names.vocalPreset(track.preset)} ▾", 18f
+
+        if (clip != null) {
+            sliders.addView(label(
+                "Block: ${clip.fileName.removeSuffix(".wav")}", 18f,
+                bold = true))
+            sliders.addView(hint(
+                "You tapped this block. The voice boxes below shape " +
+                    "its whole row (\"${track.name}\"), so every block " +
+                    "on the row sounds the same way. Move, copy, " +
+                    "split, trim and remove for this one block are " +
+                    "in Block tools."
+            ))
+            sliders.addView(btn(
+                "Block tools: move / copy / split / trim / remove ▾", 17f
+            ) {
+                dialog.dismiss()
+                showVocalBlockMenu(clip)
+            })
+        }
+
+        // ---- Presets: all 36 + My presets, same as Vocals page ----
+        sliders.addView(label("Voice preset", 18f, bold = true))
+        val presetDisplayName = currentUserPresetName
+            ?: Names.vocalPreset(track.preset)
+        sliders.addView(btn(
+            "\"${track.name}\" effects: $presetDisplayName ▾", 18f
         ) {
+            captureVoiceUndo()
             showVocalPresetChoice { preset, params, userName ->
                 vocalPreset = preset
-                vocalParams = params
+                vocalParams = params.copy()
                 currentUserPresetName = userName
                 applyVocalTweaksToClip()
+                savePreferences()
                 dialog.dismiss()
-                showVocalRowAdjust(track)
+                showVocalRowAdjust(track, clip)
                 setStatus(
                     "\"${track.name}\" now sounds like " +
-                        "${Names.vocalPreset(preset)}."
+                        "${userName ?: Names.vocalPreset(preset)} — " +
+                        "heard right away if it is playing."
                 )
             }
+        })
+        sliders.addView(hint(Names.vocalPresetDescription(track.preset)))
+        sliders.addView(row(
+            btn("Save My Version", 17f) { saveMyVocalVersion() },
+            btn("Reset Voice To Preset", 17f) {
+                resetVoiceToPreset()
+                dialog.dismiss()
+                showVocalRowAdjust(track, clip)
+            }
+        ))
+        sliders.addView(btn("Undo Voice Changes", 17f) {
+            undoVoiceChanges()
+            dialog.dismiss()
+            showVocalRowAdjust(track, clip)
+        })
+        val userPresetsNow = try {
+            EngineBridge.userPresets(project)
+        } catch (e: Exception) {
+            emptyList()
         }
-        sliders.addView(presetButton)
+        if (userPresetsNow.isNotEmpty()) {
+            sliders.addView(btn("Delete a Saved Voice Preset ▾", 17f) {
+                showChoice(
+                    "Delete which of your voice presets?",
+                    userPresetsNow.map { it.name }
+                ) { index ->
+                    val name = userPresetsNow[index].name
+                    EngineBridge.deleteUserPreset(project, name)
+                    if (currentUserPresetName == name) {
+                        currentUserPresetName = null
+                    }
+                    scheduleAutosave()
+                    dialog.dismiss()
+                    showVocalRowAdjust(track, clip)
+                    setStatus("Your voice preset \"$name\" deleted. Saved ✓")
+                }
+            })
+        }
+        sliders.addView(row(
+            btn("Loop Preview: ${if (vocalLoopPreview) "On" else "Off"}", 16f) { button ->
+                vocalLoopPreview = !vocalLoopPreview
+                (button as? Button)?.text =
+                    "Loop Preview: ${if (vocalLoopPreview) "On" else "Off"}"
+            },
+            btn("Hear Original: ${if (vocalBypass) "On" else "Off"}", 16f) { button ->
+                vocalBypass = !vocalBypass
+                (button as? Button)?.text =
+                    "Hear Original: ${if (vocalBypass) "On" else "Off"}"
+                setStatus(
+                    if (vocalBypass) {
+                        "Hearing your original recording, no effect."
+                    } else {
+                        "Hearing the effect again."
+                    }
+                )
+            }
+        ))
+        sliders.addView(registerVocalButton(
+            "preview",
+            btn("▶ Play Vocal With Effect (loops)", 17f) {
+                if (previewPlaying) {
+                    stopAllVocalPlayback()
+                } else {
+                    val fileName = lastVocalFile
+                    if (fileName == null) {
+                        setStatus(
+                            "Record your voice first (● Record buttons " +
+                                "at the top), then you can hear it with " +
+                                "the effect."
+                        )
+                    } else {
+                        playVocalWithChain(
+                            fileName, { vocalPreset }, { vocalParams }
+                        )
+                    }
+                }
+            }
+        ))
+
+        // ---- This row: mute/solo, volume, pan, timing, speed ----
+        sliders.addView(label(
+            "\"${track.name}\" — its own volume, pan, timing, speed",
+            18f, bold = true))
         val (muteButton, soloButton) = muteSoloButtons(
             { track.mute }, { track.mute = it },
             { track.solo }, { track.solo = it },
@@ -2037,43 +2599,292 @@ class MainActivity : Activity() {
             track.pan = (percent / 50f - 1f).coerceIn(-1f, 1f)
             scheduleAutosave()
         })
-        for (view in pitchToneSliderViews()) sliders.addView(view)
-        fun macro(name: String, get: () -> Float, set: (Float) -> Unit,
-                  help: String) {
-            sliders.addView(sliderRow(
-                name, (get() * 100).roundToInt(), { "$it%" }
-            ) {
-                set(it / 100f)
-                applyVocalTweaksToClip()
-            })
-            sliders.addView(hint(help))
+        val timingLabel = label(
+            "Timing offset: ${track.offsetMs.roundToInt()} ms " +
+                "(+ later, − earlier) · Speed: " +
+                "${(track.speed * 100).roundToInt()}% (pitch kept)",
+            16f, bold = true
+        )
+        sliders.addView(timingLabel)
+        fun refreshTimingLabel() {
+            timingLabel.text =
+                "Timing offset: ${track.offsetMs.roundToInt()} ms " +
+                    "(+ later, − earlier) · Speed: " +
+                    "${(track.speed * 100).roundToInt()}% (pitch kept)"
         }
-        macro("Cluster", { vocalParams.cluster },
-            { vocalParams.cluster = it },
-            "Cluster: pitched copies above and below your voice.")
-        macro("Monster", { vocalParams.monster },
-            { vocalParams.monster = it },
-            "Monster: a deep copy an octave below. Bigger, darker.")
-        macro("Grit", { vocalParams.grit }, { vocalParams.grit = it },
-            "Grit: distortion and bite.")
-        macro("Metal", { vocalParams.metal }, { vocalParams.metal = it },
-            "Metal: robotic ring-mod and crushed, crunchy edges.")
-        macro("Distortion", { vocalParams.distortionAmount },
-            { vocalParams.distortionAmount = it },
-            "Distortion: extra crunch on top of the preset.")
-        macro("Space (reverb)", { vocalParams.space },
-            { vocalParams.space = it },
-            "Space: echo and dark reverb around the voice.")
-        macro("Words", { EngineBridge.getWords(vocalParams) },
-            { EngineBridge.setWords(vocalParams, it) },
-            "Words: how clear and understandable your words stay.")
-        sliders.addView(btn("More voice boxes — full Vocal Rack", 17f) {
-            showVocalRackDialog()
+        sliders.addView(weightedButtonRow(
+            52,
+            btn("−1 beat", 16f) {
+                track.offsetMs -= TrackMix.beatMs(project.bpm)
+                scheduleAutosave(); refreshTimingLabel()
+            } to 1f,
+            btn("−10 ms", 16f) {
+                track.offsetMs -= 10.0
+                scheduleAutosave(); refreshTimingLabel()
+            } to 1f,
+            btn("+10 ms", 16f) {
+                track.offsetMs += 10.0
+                scheduleAutosave(); refreshTimingLabel()
+            } to 1f,
+            btn("+1 beat", 16f) {
+                track.offsetMs += TrackMix.beatMs(project.bpm)
+                scheduleAutosave(); refreshTimingLabel()
+            } to 1f,
+            btn("Align", 16f) {
+                track.offsetMs = 0.0
+                scheduleAutosave(); refreshTimingLabel()
+                setStatus("\"${track.name}\" aligned to the bar.")
+            } to 0.9f
+        ))
+        sliders.addView(sliderRow(
+            "Speed % (50 slow — 100 normal — 150 fast)",
+            ((track.speed * 100) - 50).roundToInt().coerceIn(0, 100),
+            { percent -> "${percent + 50}%" }
+        ) { percent ->
+            track.speed = ((percent + 50) / 100.0).coerceIn(0.5, 1.5)
+            scheduleAutosave()
+            refreshTimingLabel()
         })
-        sliders.addView(btn("✏ Rename This Vocal Row", 17f) {
+        sliders.addView(hint(
+            "Volume, pan, mute/solo and every voice box are heard " +
+                "immediately while it plays. Timing, speed and " +
+                "latency land on the next vocal block that starts " +
+                "(the next loop round) — playback never has to " +
+                "restart. Speed keeps the pitch the same; far from " +
+                "100% can sound grainy — that is honest, not a bug."
+        ))
+        sliders.addView(row(
+            btn("✏ Rename This Vocal Row", 16f) {
+                dialog.dismiss()
+                renameVocalTrack(track)
+            },
+            btn("⧉ Duplicate Row", 16f) {
+                pushGridUndoSnapshot()
+                val copy = VocalGridRows.duplicateVocalRow(
+                    project, track.id, copyBlocks = true)
+                if (copy != null) {
+                    selectVocalTrack(copy, announce = false)
+                    dialog.dismiss()
+                    finishGridOp(
+                        "\"${track.name}\" duplicated as \"${copy.name}\" " +
+                            "with its blocks and voice boxes. Undo " +
+                            "puts it back."
+                    )
+                }
+            }
+        ))
+        sliders.addView(btn("✕ Remove This Vocal Row", 16f) {
             dialog.dismiss()
-            renameVocalTrack(track)
+            confirmRemoveVocalRow(track)
         })
+
+        // ---- Shape the voice: pitch/tone + every macro ----
+        sliders.addView(label("Shape the voice", 18f, bold = true))
+        for (view in pitchToneSliderViews()) sliders.addView(view)
+        for (view in vocalMacroViews(includeDistortion = true)) {
+            sliders.addView(view)
+        }
+
+        // ---- The whole Vocal Rack, inline (same boxes) ----
+        sliders.addView(label(
+            "Vocal Rack — pitch correction, cleanup, EQ, all effects",
+            18f, bold = true))
+        sliders.addView(hint(
+            "Every box from the Vocals page, right here. Move any " +
+                "of them while the music and vocals play — each " +
+                "change is heard right away."
+        ))
+        for (view in vocalRackControlViews()) sliders.addView(view)
+
+        // ---- Takes on this row: comp and layer (parity) ----
+        sliders.addView(label(
+            "Takes on \"${track.name}\" — comp and layer",
+            18f, bold = true))
+        val rowTakes = TrackMix.takesOn(project, track.id)
+        if (rowTakes.isEmpty()) {
+            sliders.addView(hint(
+                "No takes on this row yet. Record one with the " +
+                    "● Record buttons at the top, or load one below."
+            ))
+        }
+        for (take in rowTakes) {
+            sliders.addView(label(
+                "${take.fileName.removeSuffix(".wav")} · bar " +
+                    "${take.startBar + 1}" + when {
+                        take.mute -> " · MUTED (comped out)"
+                        take.solo -> " · SOLO"
+                        else -> ""
+                    }, 16f))
+            val (takeMute, takeSolo) = muteSoloButtons(
+                { take.mute }, { take.mute = it },
+                { take.solo }, { take.solo = it },
+                "This take"
+            )
+            sliders.addView(weightedButtonRow(
+                52,
+                registerVocalButton(
+                    "clip:${take.fileName}",
+                    btn("▶ Play", 16f) {
+                        if (previewPlaying &&
+                            previewFileName == take.fileName
+                        ) {
+                            stopAllVocalPlayback()
+                        } else {
+                            captureVoiceUndo()
+                            lastVocalFile = take.fileName
+                            selectVocalTrack(track, announce = false)
+                            playVocalWithChain(
+                                take.fileName,
+                                { vocalPreset }, { vocalParams }
+                            )
+                        }
+                    }
+                ) to 1f,
+                btn("Use This Take", 16f) {
+                    val muted = TrackMix.useThisTake(project, take)
+                    scheduleAutosave()
+                    dialog.dismiss()
+                    showVocalRowAdjust(track, clip)
+                    setStatus(
+                        "Using this take on \"${track.name}\". $muted " +
+                            "other ${if (muted == 1) "take" else "takes"} " +
+                            "muted, kept safe. Hear All Takes brings " +
+                            "them back."
+                    )
+                } to 1.2f,
+                takeMute to 0.9f, takeSolo to 0.9f
+            ))
+            sliders.addView(weightedButtonRow(
+                52,
+                btn("✏ Rename", 16f) {
+                    dialog.dismiss()
+                    renameLibraryVocal(take.fileName)
+                } to 1f,
+                btn("Move ▾", 16f) {
+                    showChoice(
+                        "Move this take to which bar?",
+                        (1..SONG_BARS).map { "Bar $it" }
+                    ) { index ->
+                        take.startBar = index
+                        scheduleAutosave()
+                        dialog.dismiss()
+                        showVocalRowAdjust(track, clip)
+                        setStatus("Take moved to bar ${index + 1}.")
+                    }
+                } to 1f,
+                btn("Row ▾", 16f) {
+                    val rows = VocalGridRows.ensureDefaultRows(project)
+                    showChoice(
+                        "Move this take to which vocal row?",
+                        rows.map {
+                            (if (it.id == take.trackId) "▶ " else "") +
+                                it.name
+                        }
+                    ) { index ->
+                        VocalGridRows.moveBlock(
+                            project, take, rows[index].id,
+                            VocalGridRows.blockStartStep(project, take)
+                        )
+                        scheduleAutosave()
+                        dialog.dismiss()
+                        showVocalRowAdjust(rows[index])
+                        setStatus(
+                            "Take moved to \"${rows[index].name}\" " +
+                                "and sounds like that row now."
+                        )
+                    }
+                } to 1f,
+                btn("Delete", 16f) {
+                    showConfirm(
+                        "Delete take from song?",
+                        "Take \"${take.fileName}\" out of the song? " +
+                            "The recording stays in My Vocals.",
+                        "Yes, take it out"
+                    ) {
+                        project.vocalClips.remove(take)
+                        player.refreshVocals(vocalAudio)
+                        scheduleAutosave()
+                        dialog.dismiss()
+                        showVocalRowAdjust(track)
+                        setStatus("Take taken out of the song.")
+                    }
+                } to 1f
+            ))
+            sliders.addView(sliderRow(
+                "Take volume", (take.volume * 100).roundToInt(),
+                { "$it%" }
+            ) {
+                take.volume = it / 100f
+                scheduleAutosave()
+            })
+        }
+        if (rowTakes.size > 1) {
+            sliders.addView(btn(
+                "Hear All Takes On \"${track.name}\" Again", 16f
+            ) {
+                val count = TrackMix.layerAllTakes(project, track.id)
+                scheduleAutosave()
+                dialog.dismiss()
+                showVocalRowAdjust(track, clip)
+                setStatus(
+                    "All $count takes on \"${track.name}\" layered " +
+                        "together again — every take sounds."
+                )
+            })
+        }
+
+        // ---- Load / place a vocal (parity) ----
+        sliders.addView(label("Load and place a vocal", 18f, bold = true))
+        sliders.addView(weightedButtonRow(
+            56,
+            btn("Load a Voice / Audio File ▾", 16f) {
+                dialog.dismiss()
+                pickImportFile(ImportPurpose.VOCAL_AUDIO)
+            } to 1.3f,
+            btn("Starts at bar ${vocalStartBar + 1} ▾", 16f) { button ->
+                showChoice(
+                    "At which bar does the vocal start in the song?",
+                    (1..SONG_BARS).map { "Bar $it" }
+                ) { index ->
+                    vocalStartBar = index
+                    savePreferences()
+                    (button as? Button)?.text =
+                        "Starts at bar ${index + 1} ▾"
+                    setStatus(
+                        "Vocals start at bar ${index + 1} on " +
+                            "\"${track.name}\"."
+                    )
+                }
+            } to 1f,
+            btn("Add Vocal to Song", 16f) {
+                addVocalToSong()
+            } to 1f
+        ))
+        sliders.addView(hint(
+            "Load a Voice File lands on \"${track.name}\" at the " +
+                "starts-at bar with its saved adjustments. Add Vocal " +
+                "to Song puts the last recording there. New takes " +
+                "land on this row by themselves."
+        ))
+
+        // ---- Keep it: Save Vocals This Way + My Vocals ----
+        sliders.addView(label("Keep this sound", 18f, bold = true))
+        sliders.addView(btn("Save Vocals This Way ▾", 18f) {
+            showSaveVocalsThisWay()
+        })
+        sliders.addView(btn("My Vocals ▾", 18f) {
+            dialog.dismiss()
+            showMyVocals()
+        })
+        sliders.addView(hint(
+            "Save Vocals This Way: bake the adjusted vocal as a new " +
+                "clip (original kept), save a named preset, or " +
+                "export the adjusted vocal WAV — for this row's " +
+                "recording. My Vocals loads a saved vocal onto " +
+                "\"${track.name}\" with its adjustments, right here " +
+                "on the grid."
+        ))
+
         val slidersScroll = ScrollView(this)
         preserveScroll(slidersScroll, "dialog:vocalRowAdjust:${track.id}")
         slidersScroll.addView(sliders)
@@ -2082,24 +2893,7 @@ class MainActivity : Activity() {
             LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f)
         )
-        val playButton = btn("▶ Play This Vocal Row (with grid)", 18f) {
-            togglePlayVocalsOnGrid(track)
-        }
-        column.addView(
-            playButton,
-            LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, dp(64)).apply {
-                setMargins(0, dp(8), 0, dp(6))
-            }
-        )
-        column.addView(
-            stopVocalsButton(),
-            LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, dp(72)).apply {
-                setMargins(0, dp(4), 0, dp(6))
-            }
-        )
-        val closeButton = btn("Close", 18f) {
+        val closeButton = btn("Close — back to the grid", 18f) {
             dialog.dismiss()
             savePreferences()
             scheduleAutosave()
@@ -2140,7 +2934,7 @@ class MainActivity : Activity() {
             "Trim: start half a second later",
             "Trim: end half a second sooner",
             "Trim: whole recording again",
-            "Adjust this row's voice boxes",
+            "🎤 Voice adjustments — full panel (all effects)",
             "✕ Remove block (recording stays in My Vocals)"
         )
         showChoice(
@@ -2246,7 +3040,7 @@ class MainActivity : Activity() {
                         setStatus("That trim would leave nothing to play.")
                     }
                 }
-                11 -> if (track != null) showVocalRowAdjust(track)
+                11 -> if (track != null) showVocalRowAdjust(track, clip)
                 12 -> showConfirm(
                     "Remove vocal block?",
                     "Take this block off the grid? The recording stays " +
@@ -2279,6 +3073,20 @@ class MainActivity : Activity() {
                 "or ■ Stop Vocals to stop just the vocals."
         ))
         views.add(weightedButtonRow(72, stopVocalsButton() to 1f))
+        views.add(weightedButtonRow(
+            64,
+            btn(
+                "🎤 Voice Adjustments — \"${selectedVocalTrack().name}\" " +
+                    "(all effects, live with the music)", 17f
+            ) { showVocalRowAdjust(selectedVocalTrack()) } to 1f
+        ))
+        views.add(hint(
+            "Tap a vocal row name, its 🎤 Voice button, or a vocal " +
+                "block on the grid for the full Vocals-page panel: " +
+                "36 presets, pitch/tone, every effect, Save Vocals " +
+                "This Way and My Vocals. Every change is heard " +
+                "immediately while the music plays."
+        ))
         val buttons = mutableListOf<Pair<Int, Button>>()
         for ((index, track) in VocalGridRows.ensureDefaultRows(project).withIndex()) {
             val takes = TrackMix.takesOn(project, track.id).size
@@ -3000,6 +3808,12 @@ class MainActivity : Activity() {
             "Volume", (target.volume * 100).roundToInt(), { "$it%" },
             onDone = { hear() }
         ) { target.volume = it / 100f })
+        val (shapeMute, shapeSolo) = muteSoloButtons(
+            { target.mute }, { target.mute = it },
+            { target.solo }, { target.solo = it },
+            channelLabel(channelIndex)
+        )
+        controls.addView(row(shapeMute, shapeSolo))
         val distTypeButton = btn(
             "Distortion kind: ${shape.distortionType.displayName} ▾", 17f
         ) { button ->
@@ -3064,14 +3878,19 @@ class MainActivity : Activity() {
             }
         ) { percent -> target.pan = (percent / 50f - 1f).coerceIn(-1f, 1f) })
 
-        // More controls, expandable so the main six stay uncluttered.
+        // Every shaping control, shown open (Bunny Dec 17: as much
+        // ability to change things as possible to get just the
+        // right sounds — nothing hidden behind a fold). The button
+        // can still fold it away if she wants the short list.
         val moreBox = LinearLayout(this)
         moreBox.orientation = LinearLayout.VERTICAL
-        moreBox.visibility = View.GONE
-        val moreButton = btn("More shaping ▾", 17f) { button ->
+        moreBox.visibility = View.VISIBLE
+        val moreButton = btn("More shaping ▲ (all controls shown)", 17f) { button ->
             val show = moreBox.visibility != View.VISIBLE
             moreBox.visibility = if (show) View.VISIBLE else View.GONE
-            (button as? Button)?.text = if (show) "More shaping ▲" else "More shaping ▾"
+            (button as? Button)?.text =
+                if (show) "More shaping ▲ (all controls shown)"
+                else "More shaping ▾ (show all controls)"
         }
         controls.addView(moreButton)
         moreBox.addView(sliderRow(
@@ -3159,6 +3978,57 @@ class MainActivity : Activity() {
         moreBox.addView(sliderRow(
             "Reverb", (target.reverbSend * 100).roundToInt(), { "$it%" }
         ) { target.reverbSend = it / 100f })
+        // EQ + compressor + bus live here too (not only in the
+        // mixer): every sound-shaping parameter, its own control,
+        // heard live. Same fields the mixer edits, synced.
+        fun shapeEqRow(name: String, get: () -> Float, set: (Float) -> Unit) {
+            moreBox.addView(sliderRow(
+                name, ((get() + 1f) * 50).roundToInt(),
+                { percent ->
+                    when {
+                        percent < 45 -> "Cut ${50 - percent}"
+                        percent > 55 -> "Boost ${percent - 50}"
+                        else -> "Flat"
+                    }
+                }
+            ) { percent -> set((percent / 50f - 1f).coerceIn(-1f, 1f)) })
+        }
+        shapeEqRow("EQ Low (weight)", { target.eqLow }) { target.eqLow = it }
+        shapeEqRow("EQ Mid (body)", { target.eqMid }) { target.eqMid = it }
+        shapeEqRow("EQ High (air)", { target.eqHigh }) { target.eqHigh = it }
+        moreBox.addView(sliderRow(
+            "Compressor", (target.compAmount * 100).roundToInt(),
+            { "$it%" }
+        ) { target.compAmount = it / 100f })
+        moreBox.addView(hint(
+            "Compressor: evens out loud and quiet hits on this sound."))
+        moreBox.addView(btn(
+            "Mixer bus: ${target.bus.ifEmpty { "None" }} ▾", 17f
+        ) { button ->
+            showChoice(
+                "Put this sound on a bus (group fader)",
+                listOf("None", "Drums", "Bass", "Music", "Vocals")
+            ) { index ->
+                target.bus =
+                    listOf("", "Drums", "Bass", "Music", "Vocals")[index]
+                (button as? Button)?.text =
+                    "Mixer bus: ${target.bus.ifEmpty { "None" }} ▾"
+                scheduleAutosave()
+            }
+        })
+        if (target.sampleFileName != null) {
+            moreBox.addView(sliderRow(
+                "Sample root note",
+                ((target.sampleRootMidi.coerceIn(24, 96) - 24) * 100 / 72),
+                { percent -> "MIDI ${24 + percent * 72 / 100}" }
+            ) { percent ->
+                target.sampleRootMidi = (24 + percent * 72 / 100)
+                    .coerceIn(0, 127)
+            })
+            moreBox.addView(hint(
+                "Sample root note: other notes pitch your loaded " +
+                    "sound up and down from this note."))
+        }
         controls.addView(moreBox)
 
         // Presets: built-in starting points + My Sounds.
@@ -4786,29 +5656,78 @@ class MainActivity : Activity() {
 
 
     /** Full vocal rack: every knob adjustable, plain words. */
-    private fun showVocalRackDialog() {
-        captureVoiceUndo()
+
+    /**
+     * The voice-shaping macro sliders, built ONCE here and used by
+     * the Vocals page, the Adjust Voice panel and the full vocal
+     * panel on the Grid (v2.3.6) — the same boxes everywhere, so
+     * the Grid can never be missing a Vocals-page adjustment.
+     * Every move is applied immediately: the engine reads the
+     * row's settings every audio block, so the change is heard
+     * right there with the music, no apply button, no restart.
+     */
+    private fun vocalMacroViews(includeDistortion: Boolean): List<View> {
+        val views = mutableListOf<View>()
+        fun macro(name: String, get: () -> Float, set: (Float) -> Unit,
+                  help: String) {
+            views.add(sliderRow(
+                name, (get() * 100).roundToInt(), { "$it%" }
+            ) {
+                set(it / 100f)
+                applyVocalTweaksToClip()
+            })
+            views.add(hint(help))
+        }
+        macro("Cluster", { vocalParams.cluster },
+            { vocalParams.cluster = it },
+            "Cluster: how strong the pitched copies above and below your voice are.")
+        macro("Monster", { vocalParams.monster },
+            { vocalParams.monster = it },
+            "Monster: adds a deep copy an octave below, for a bigger, darker voice.")
+        macro("Grit", { vocalParams.grit }, { vocalParams.grit = it },
+            "Grit: distortion and bite.")
+        macro("Metal", { vocalParams.metal }, { vocalParams.metal = it },
+            "Metal: robotic ring-mod and crushed, crunchy edges.")
+        if (includeDistortion) {
+            macro("Distortion", { vocalParams.distortionAmount },
+                { vocalParams.distortionAmount = it },
+                "Distortion: extra crunch on top of the preset.")
+        }
+        macro("Space (reverb / delay)", { vocalParams.space },
+            { vocalParams.space = it },
+            "Space: echo and dark reverb around the voice.")
+        macro("Words", { EngineBridge.getWords(vocalParams) },
+            { EngineBridge.setWords(vocalParams, it) },
+            "Words: how clear and understandable your words stay. " +
+                "Higher keeps the words clear; lower lets the effect swallow them more.")
+        return views
+    }
+
+    /**
+     * Every Vocal Rack box, built ONCE here and used by the Vocal
+     * Rack pop-up AND inline in the full vocal panel on the Grid
+     * (v2.3.6) — pitch correction, cleanup, EQ, formant,
+     * distortion kind, harmonizer, vocoder, flanger, phaser,
+     * telephone, megaphone, whisper, growl, stutter, reverse.
+     * Every knob applies immediately and is heard live with the
+     * music while it plays — no apply button, no restart.
+     */
+    private fun vocalRackControlViews(): List<View> {
         val params = vocalParams
-        simpleDialog(
-            "Vocal Rack — every voice effect",
-            "Preset: ${Names.vocalPreset(vocalPreset)}. Pitch, Tone and the " +
-                "Cluster / Monster / Grit / Metal / Space / Words sliders are " +
-                "at the top of the Vocals tab adjustments; everything else " +
-                "lives here. Every knob is heard live while the vocal plays."
-        ) { controls, _ ->
+        val views = mutableListOf<View>()
             fun pct(name: String, get: () -> Float, set: (Float) -> Unit) {
-                controls.addView(sliderRow(
+                views.add(sliderRow(
                     name, (get() * 100).roundToInt(), { "$it%" }
                 ) { set(it / 100f); applyVocalTweaksToClip() })
             }
-            controls.addView(label("Pitch Correction (generic, scale-aware)", 18f, bold = true))
+            views.add(label("Pitch Correction (generic, scale-aware)", 18f, bold = true))
             pct("Correction strength", { params.correctionStrength }) {
                 params.correctionStrength = it
             }
             pct("Correction speed (natural → hard robot)", { params.correctionSpeed }) {
                 params.correctionSpeed = it
             }
-            controls.addView(btn(
+            views.add(btn(
                 "Key: ${Names.ROOT_NAMES[params.correctionKey]} " +
                     "${if (params.correctionMinor) "Minor" else "Major"} ▾", 17f
             ) { button ->
@@ -4823,7 +5742,7 @@ class MainActivity : Activity() {
                     applyVocalTweaksToClip()
                 }
             })
-            controls.addView(btn("Correction preset ▾", 17f) {
+            views.add(btn("Correction preset ▾", 17f) {
                 showChoice("Pitch Correction presets", listOf(
                     "Clean & Natural", "Pop Polish", "Hard Tune Robot", "Emo Clean"
                 )) { index ->
@@ -4837,13 +5756,13 @@ class MainActivity : Activity() {
                     setStatus("Pitch Correction preset set. Close and reopen to see sliders.")
                 }
             })
-            controls.addView(label("Cleanup", 18f, bold = true))
+            views.add(label("Cleanup", 18f, bold = true))
             pct("Noise gate", { params.gateAmount }) { params.gateAmount = it }
             pct("De-esser (tame harsh S sounds)", { params.deEss }) { params.deEss = it }
             pct("Breath reducer", { params.breathReduce }) { params.breathReduce = it }
             pct("Hum remover (50/60 Hz)", { params.humRemove }) { params.humRemove = it }
             pct("Mouth-click reducer", { params.clickReduce }) { params.clickReduce = it }
-            controls.addView(btn("Cleanup EQ preset ▾", 17f) {
+            views.add(btn("Cleanup EQ preset ▾", 17f) {
                 showChoice("Vocal EQ preset", listOf(
                     "Clean Vocal", "Bright Pop", "Warm", "Podcast-ish"
                 )) { index ->
@@ -4852,7 +5771,7 @@ class MainActivity : Activity() {
                     setStatus("EQ preset applied as tone shaping.")
                 }
             })
-            controls.addView(btn(
+            views.add(btn(
                 "Loudness normalize: ${if (params.normalize) "Yes" else "No"} ▾", 17f
             ) { button ->
                 showChoice("Normalize vocal loudness?", listOf("Yes", "No")) { index ->
@@ -4862,8 +5781,8 @@ class MainActivity : Activity() {
                     applyVocalTweaksToClip()
                 }
             })
-            controls.addView(label("Shape the voice more", 18f, bold = true))
-            controls.addView(sliderRow(
+            views.add(label("Shape the voice more", 18f, bold = true))
+            views.add(sliderRow(
                 "Pitch (higher / lower)",
                 ((params.pitchShift + 12) / 24 * 100).roundToInt(),
                 { percent ->
@@ -4878,7 +5797,7 @@ class MainActivity : Activity() {
                 params.pitchShift = (percent / 100.0 * 24 - 12).roundToInt().toDouble()
                 applyVocalTweaksToClip()
             })
-            controls.addView(sliderRow(
+            views.add(sliderRow(
                 "Formant (voice size)",
                 ((params.formantShift + 6) / 10 * 100).roundToInt(),
                 { percent ->
@@ -4889,8 +5808,8 @@ class MainActivity : Activity() {
                 params.formantShift = (percent / 100.0 * 10 - 6).roundToInt().toDouble()
                 applyVocalTweaksToClip()
             })
-            controls.addView(hint("Formant is approximated with tone shaping in this version."))
-            controls.addView(sliderRow(
+            views.add(hint("Formant is approximated with tone shaping in this version."))
+            views.add(sliderRow(
                 "Tone (darker / brighter)",
                 ((params.toneEq + 1) * 50).roundToInt(),
                 { percent ->
@@ -4907,7 +5826,7 @@ class MainActivity : Activity() {
             pct("Extra distortion", { params.distortionAmount }) {
                 params.distortionAmount = it
             }
-            controls.addView(btn(
+            views.add(btn(
                 "Distortion kind: ${params.distortionType.displayName} ▾", 17f
             ) { button ->
                 showChoice("Vocal distortion kind",
@@ -4918,7 +5837,7 @@ class MainActivity : Activity() {
                     applyVocalTweaksToClip()
                 }
             })
-            controls.addView(label("Effects", 18f, bold = true))
+            views.add(label("Effects", 18f, bold = true))
             pct("Harmonizer (third/fifth/octave copies)", { params.harmonizer }) {
                 params.harmonizer = it
             }
@@ -4936,7 +5855,7 @@ class MainActivity : Activity() {
                 params.growlEnhance = it
             }
             pct("Stutter", { params.stutter }) { params.stutter = it }
-            controls.addView(btn(
+            views.add(btn(
                 "Reverse vocal: ${if (params.reverse) "Yes" else "No"} ▾", 17f
             ) { button ->
                 showChoice("Play the vocal backwards?", listOf("Yes", "No")) { index ->
@@ -4946,14 +5865,44 @@ class MainActivity : Activity() {
                     applyVocalTweaksToClip()
                 }
             })
-            controls.addView(btn("Voice safety — read before screaming", 17f) {
+            views.add(btn("Voice safety — read before screaming", 17f) {
                 showVoiceSafety()
             })
-            controls.addView(hint(
-                "Takes: record again to keep another take; punch-in by recording " +
-                    "over one section from the Playlist vocal row. Input meter and " +
-                    "latency calibration are on the Vocals tab."
+            views.add(hint(
+                "Takes: record again to keep another take; punch-in by " +
+                    "recording over one section. Latency calibration is " +
+                    "right above; the input meter shows while recording."
             ))
+            views.add(btn(
+                "Latency calibration: ${project.vocalLatencyMs.roundToInt()} ms ▾", 17f
+            ) { button ->
+                showChoice(
+                    "If vocals land late, nudge them earlier. How much?",
+                    listOf("0 ms (off)", "50 ms", "100 ms", "150 ms", "200 ms", "300 ms")
+                ) { index ->
+                    project.vocalLatencyMs =
+                        listOf(0.0, 50.0, 100.0, 150.0, 200.0, 300.0)[index]
+                    (button as? Button)?.text =
+                        "Latency calibration: ${project.vocalLatencyMs.roundToInt()} ms ▾"
+                    scheduleAutosave()
+                    setStatus("Vocal timing nudge set to ${project.vocalLatencyMs.roundToInt()} ms. It applies from the next vocal block that starts — playback keeps going, no restart.")
+                }
+            })
+        return views
+    }
+
+    private fun showVocalRackDialog() {
+        captureVoiceUndo()
+        simpleDialog(
+            "Vocal Rack — every voice effect",
+            "Preset: ${Names.vocalPreset(vocalPreset)}. Pitch, Tone and the " +
+                "Cluster / Monster / Grit / Metal / Space / Words sliders are " +
+                "with the other voice boxes; everything else lives here. " +
+                "Every knob applies immediately and is heard live while " +
+                "the vocal plays with the music — no apply button, " +
+                "no restarting playback."
+        ) { controls, _ ->
+            for (view in vocalRackControlViews()) controls.addView(view)
         }
     }
 
@@ -5721,10 +6670,12 @@ class MainActivity : Activity() {
                     "${if (takes == 1) "block" else "blocks"})",
                 16f
             ) {
-                selectVocalTrack(track)
-                refreshContent()
+                // Selecting a vocal row opens its full voice panel.
+                showVocalRowAdjust(track)
             }
             nameButton.gravity = Gravity.CENTER_VERTICAL or Gravity.START
+            nameButton.contentDescription =
+                "Vocal row ${track.name} — tap for voice adjustments"
             nameButton.setOnLongClickListener {
                 renameVocalTrack(track)
                 true
@@ -5735,9 +6686,11 @@ class MainActivity : Activity() {
                     setMargins(dp(2), dp(2), dp(2), dp(2))
                 }
             )
-            val adjustButton = btn("Adjust", 15f) {
+            val adjustButton = btn("🎤 Voice", 15f) {
                 showVocalRowAdjust(track)
             }
+            adjustButton.contentDescription =
+                "Voice adjustments for vocal row ${track.name}"
             styleButton(adjustButton, DarkColors.PANEL, DarkColors.MAGENTA)
             gridRow.addView(
                 adjustButton,
@@ -5822,7 +6775,84 @@ class MainActivity : Activity() {
         }
         canvasGrid.selectMode = gridSelectMode
         canvasGrid.pasteTapMode = gridPasteTapMode
+        canvasGrid.loopRegionStart =
+            if (project.loopRegionOn) project.loopRegionStartStep else -1
+        canvasGrid.loopRegionEnd =
+            if (project.loopRegionOn) project.loopRegionEndStep else -1
+        canvasGrid.dragMode = gridDragMode
+        canvasGrid.dragCopyMode = gridDragCopy
         canvasGrid.selection = gridSelection
+        canvasGrid.onDragStatus = { setStatus(it) }
+        canvasGrid.onVocalDrop = { clip, target, copy ->
+            if (!target.valid) {
+                setStatus(
+                    (target.problem ?: "That block cannot land there.") +
+                        " Nothing moved.")
+                refreshStepColors(lastPlayheadColumn)
+            } else {
+                pushGridUndoSnapshot()
+                val landed = GridDrag.dropVocal(project, clip, target, copy)
+                if (landed != null) {
+                    selectedVocalBlock = landed
+                    val track = project.vocalTracks.firstOrNull {
+                        it.id == landed.trackId
+                    }
+                    if (track != null) {
+                        selectVocalTrack(track, announce = false)
+                    }
+                    finishGridOp(
+                        GridDrag.vocalTargetText(project, target, copy) +
+                            " Undo puts it back.")
+                } else {
+                    setStatus("That block could not move there. Nothing moved.")
+                }
+            }
+        }
+        canvasGrid.onNoteDrop = { fromRow, note, target, copy ->
+            if (!target.valid) {
+                setStatus(
+                    (target.problem ?: "That note cannot land there.") +
+                        " Nothing moved.")
+                refreshStepColors(lastPlayheadColumn)
+            } else {
+                pushGridUndoSnapshot()
+                val landed = GridDrag.dropNote(
+                    currentPattern, fromRow, note, target, copy)
+                if (landed != null) {
+                    selectedChannelIndex = target.row
+                    finishGridOp(
+                        (if (copy) "Note copied to " else "Note moved to ") +
+                            "row ${target.row + 1}, square " +
+                            "${target.step + 1}. Undo puts it back.")
+                } else {
+                    setStatus(
+                        "A note like that is already on that square, " +
+                            "so nothing was doubled or moved.")
+                    refreshStepColors(lastPlayheadColumn)
+                }
+            }
+        }
+        canvasGrid.onSelectionDrop = { selection, destRow, destStep, copy ->
+            pushGridUndoSnapshot()
+            val result = GridDrag.dropSelection(
+                project, currentPattern, selection, destRow, destStep, copy)
+            if (result.problem != null) {
+                setStatus(result.problem + " Nothing moved.")
+                refreshStepColors(lastPlayheadColumn)
+            } else {
+                gridSelection = GridSelection(
+                    destRow, destRow + selection.rowCount - 1,
+                    destStep, destStep + selection.stepCount - 1)
+                finishGridOp(
+                    (if (copy) "Copied " else "Moved ") +
+                        "${result.notes} " +
+                        "${if (result.notes == 1) "note" else "notes"} and " +
+                        "${result.blocks} vocal " +
+                        "${if (result.blocks == 1) "block" else "blocks"} " +
+                        "to row ${destRow + 1}, square ${destStep + 1}. " +
+                        "Undo puts it back.")
+            }
+        }
         canvasGrid.onSelectionChanged = { selection ->
             gridSelection = selection
             setStatus(gridSelectionStatus(selection))
@@ -5831,13 +6861,18 @@ class MainActivity : Activity() {
             pasteGridClipboardAt(row, step)
         }
         canvasGrid.onVocalBlockTap = { clip, _, _ ->
+            // Selecting a vocal block opens the full voice panel
+            // for its row (Block tools inside for move/copy/...).
             selectedVocalBlock = clip
             val track = project.vocalTracks.firstOrNull {
                 it.id == clip.trackId
             }
-            if (track != null) selectVocalTrack(track, announce = false)
             refreshStepColors(lastPlayheadColumn)
-            showVocalBlockMenu(clip)
+            if (track != null) {
+                showVocalRowAdjust(track, clip)
+            } else {
+                showVocalBlockMenu(clip)
+            }
         }
         canvasGrid.onVocalEmptyTap = { row, step ->
             val track = GridClipboard.vocalTrackAt(
@@ -5849,7 +6884,9 @@ class MainActivity : Activity() {
                 setStatus(
                     "\"${track.name}\" chosen. New vocal takes record " +
                         "onto this row at bar ${vocalStartBar + 1}. " +
-                        "Tap Adjust on the row for its voice boxes."
+                        "Tap the row name or 🎤 Voice for the full " +
+                        "voice panel — every Vocals-page adjustment, " +
+                        "heard live with the music."
                 )
             }
         }
@@ -6019,6 +7056,7 @@ class MainActivity : Activity() {
                     "Scroll sideways for every step of the grid, down for more rows."
             ),
             hint(cpuHintText()),
+            *loopRegionViews().toTypedArray(),
             *gridSelectBarViews().toTypedArray(),
             gridScroll,
             *patternVocalTrackViews().toTypedArray()
@@ -6151,6 +7189,12 @@ class MainActivity : Activity() {
         }
         view.selectMode = gridSelectMode
         view.pasteTapMode = gridPasteTapMode
+        view.loopRegionStart =
+            if (project.loopRegionOn) project.loopRegionStartStep else -1
+        view.loopRegionEnd =
+            if (project.loopRegionOn) project.loopRegionEndStep else -1
+        view.dragMode = gridDragMode
+        view.dragCopyMode = gridDragCopy
         view.selection = gridSelection
         view.playheadColumn = playheadColumn
         view.stepInputOn = stepInputOn
@@ -8817,57 +9861,7 @@ class MainActivity : Activity() {
 
         views.add(label("Shape the voice", 18f, bold = true))
         views.addAll(pitchToneSliderViews())
-        views.add(
-            sliderRow("Cluster", (vocalParams.cluster * 100).roundToInt(), { "$it%" }) {
-                vocalParams.cluster = it / 100f
-                applyVocalTweaksToClip()
-            }
-        )
-        views.add(hint("Cluster: how strong the pitched copies above and below your voice are."))
-        views.add(
-            sliderRow("Monster", (vocalParams.monster * 100).roundToInt(), { "$it%" }) {
-                vocalParams.monster = it / 100f
-                applyVocalTweaksToClip()
-            }
-        )
-        views.add(hint("Monster: adds a deep copy an octave below, for a bigger, darker voice."))
-        views.add(
-            sliderRow("Grit", (vocalParams.grit * 100).roundToInt(), { "$it%" }) {
-                vocalParams.grit = it / 100f
-                applyVocalTweaksToClip()
-            }
-        )
-        views.add(hint("Grit: distortion and bite."))
-        views.add(
-            sliderRow("Metal", (vocalParams.metal * 100).roundToInt(), { "$it%" }) {
-                vocalParams.metal = it / 100f
-                applyVocalTweaksToClip()
-            }
-        )
-        views.add(hint("Metal: robotic ring-mod and crushed, crunchy edges."))
-        views.add(
-            sliderRow("Space", (vocalParams.space * 100).roundToInt(), { "$it%" }) {
-                vocalParams.space = it / 100f
-                applyVocalTweaksToClip()
-            }
-        )
-        views.add(hint("Space: echo and dark reverb around the voice."))
-        views.add(
-            sliderRow(
-                "Words",
-                (EngineBridge.getWords(vocalParams) * 100).roundToInt(),
-                { "$it%" }
-            ) {
-                EngineBridge.setWords(vocalParams, it / 100f)
-                applyVocalTweaksToClip()
-            }
-        )
-        views.add(
-            hint(
-                "Words: how clear and understandable your words stay. " +
-                    "Higher keeps the words clear; lower lets the effect swallow them more."
-            )
-        )
+        views.addAll(vocalMacroViews(includeDistortion = true))
 
         val recordButton = btn(
             when {
@@ -9176,20 +10170,17 @@ class MainActivity : Activity() {
      * the song as well as in preview. Original recording untouched.
      */
     private fun applyVocalTweaksToClip() {
-        // Sliders shape the chosen vocal track's own effects; a take
-        // on that track stays in sync so preview and song agree.
+        // Sliders shape the chosen vocal row's own effects and
+        // apply IMMEDIATELY (v2.3.6): the engine reads the row's
+        // preset + boxes every audio block, so every change is
+        // heard right there with the music while it plays — no
+        // apply button, no restarting playback. Every block on
+        // the row is synced too, so preview, song, save/load and
+        // export/stems all carry the same sound. Other vocal
+        // rows keep their own sound, untouched.
         val track = selectedVocalTrack()
-        track.preset = vocalPreset
-        track.params = vocalParams.copy()
-        val clip = currentVocalClip()
-        if (clip != null && clip.trackId == track.id) {
-            clip.preset = vocalPreset
-            try {
-                EngineBridge.setClipParams(clip, vocalParams.copy())
-            } catch (e: Exception) {
-                // ignore
-            }
-        }
+        VocalGridRows.applyPanelSettings(
+            project, track, vocalPreset, vocalParams)
         scheduleAutosave()
     }
 
@@ -9530,15 +10521,18 @@ class MainActivity : Activity() {
                 )
             )
         }
-        track.preset = vocalPreset
-        track.params = vocalParams.copy()
+        VocalGridRows.applyPanelSettings(
+            project, track, vocalPreset, vocalParams)
         refreshPlayerMedia()
         scheduleAutosave()
-        showTab(Tab.VOCAL)
+        // Stay exactly where she is (grid or Vocals page): scroll
+        // and selection stay put, the row is synced both ways.
+        refreshContent()
         setStatus(
-            "\"${fileName.removeSuffix(".wav")}\" is in the song at bar " +
-                "${vocalStartBar + 1} with its saved adjustments. " +
-                "Tweak the sliders while it plays to change it live."
+            "\"${fileName.removeSuffix(".wav")}\" is in the song on " +
+                "\"${track.name}\" at bar ${vocalStartBar + 1} with " +
+                "its saved adjustments. Tweak the voice boxes while " +
+                "it plays to change it live."
         )
     }
 
@@ -9580,7 +10574,7 @@ class MainActivity : Activity() {
         }
         refreshPlayerMedia()
         scheduleAutosave()
-        showTab(Tab.VOCAL)
+        refreshContent()
         playMusicVocals(true, true, vocalStartBar)
         setStatus(
             "$added vocals loaded, each on its own track at bar " +
@@ -9755,52 +10749,9 @@ class MainActivity : Activity() {
         val sliders = LinearLayout(this)
         sliders.orientation = LinearLayout.VERTICAL
         for (view in pitchToneSliderViews()) sliders.addView(view)
-        sliders.addView(
-            sliderRow("Cluster", (vocalParams.cluster * 100).roundToInt(), { "$it%" }) {
-                vocalParams.cluster = it / 100f
-                applyVocalTweaksToClip()
-            }
-        )
-        sliders.addView(hint("Cluster: pitched copies above and below your voice."))
-        sliders.addView(
-            sliderRow("Monster", (vocalParams.monster * 100).roundToInt(), { "$it%" }) {
-                vocalParams.monster = it / 100f
-                applyVocalTweaksToClip()
-            }
-        )
-        sliders.addView(hint("Monster: a deep copy an octave below. Bigger, darker."))
-        sliders.addView(
-            sliderRow("Grit", (vocalParams.grit * 100).roundToInt(), { "$it%" }) {
-                vocalParams.grit = it / 100f
-                applyVocalTweaksToClip()
-            }
-        )
-        sliders.addView(hint("Grit: distortion and bite."))
-        sliders.addView(
-            sliderRow("Metal", (vocalParams.metal * 100).roundToInt(), { "$it%" }) {
-                vocalParams.metal = it / 100f
-                applyVocalTweaksToClip()
-            }
-        )
-        sliders.addView(hint("Metal: robotic ring-mod and crushed, crunchy edges."))
-        sliders.addView(
-            sliderRow("Space", (vocalParams.space * 100).roundToInt(), { "$it%" }) {
-                vocalParams.space = it / 100f
-                applyVocalTweaksToClip()
-            }
-        )
-        sliders.addView(hint("Space: echo and dark reverb around the voice."))
-        sliders.addView(
-            sliderRow(
-                "Words",
-                (EngineBridge.getWords(vocalParams) * 100).roundToInt(),
-                { "$it%" }
-            ) {
-                EngineBridge.setWords(vocalParams, it / 100f)
-                applyVocalTweaksToClip()
-            }
-        )
-        sliders.addView(hint("Words: how clear and understandable your words stay."))
+        for (view in vocalMacroViews(includeDistortion = true)) {
+            sliders.addView(view)
+        }
         val slidersScroll = ScrollView(this)
         preserveScroll(slidersScroll, "dialog:showVocalAdjustPanel:slidersScroll")
         slidersScroll.addView(sliders)
@@ -10928,14 +11879,23 @@ class MainActivity : Activity() {
             )
         )
         views.add(label(
-            "Information — vocal rows + highlight/copy/paste", 19f, bold = true))
+            "Information — vocal rows, voice panel + copy/paste", 19f, bold = true))
         views.add(
             hint(
-                "Vocals live on the grid now: 3 vocal rows under the " +
-                    "music rows, adjusted like other sounds (name, " +
-                    "Adjust voice boxes, Vol, ✕ Remove on every row). " +
-                    "Tap a vocal block to move, copy, remove, split or " +
-                    "trim it. Add or duplicate vocal rows under the " +
+                "Vocals live on the grid: 3 vocal rows under the " +
+                    "music rows. Tap a vocal row name, its 🎤 Voice " +
+                    "button, or a vocal block and the FULL Vocals-page " +
+                    "panel opens right on the grid — all 36 presets, " +
+                    "pitch/tone, Cluster/Monster/Grit/Metal/" +
+                    "distortion/reverb/EQ, the whole Vocal Rack, " +
+                    "volume/pan, Save Vocals This Way and My Vocals, " +
+                    "for that row. Every change applies immediately " +
+                    "and is heard live with the music while it plays: " +
+                    "no apply button, no restarting playback. The " +
+                    "record/play buttons and ■ Stop Vocals stay at " +
+                    "the top of the panel. Block tools (move, copy, " +
+                    "remove, split, trim) are inside the panel. " +
+                    "Add or duplicate vocal rows under the " +
                     "grid. To copy grid stuff: tap Select above the " +
                     "grid, drag over the squares (one row or many rows, " +
                     "a whole chorus with vocals), tap Copy, then Paste " +
@@ -11630,9 +12590,13 @@ class MainActivity : Activity() {
         }
         refreshPlayerMedia()
         scheduleAutosave()
-        showTab(Tab.VOCAL)
+        // Stay exactly where she is (grid panel or Vocals page):
+        // scroll and place stay put, the vocal lands on the
+        // chosen row at the starts-at bar.
+        refreshContent()
         setStatus(
-            "\"$displayName\" loaded as a vocal at bar ${vocalStartBar + 1} with the " +
+            "\"$displayName\" loaded as a vocal on " +
+                "\"${selectedVocalTrack().name}\" at bar ${vocalStartBar + 1} with the " +
                 "${Names.vocalPreset(vocalPreset)} preset. Adjust it with the sliders."
         )
     }

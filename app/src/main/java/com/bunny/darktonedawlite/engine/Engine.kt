@@ -138,6 +138,22 @@ class RenderSession(
         auditionTrackId = null
     }
 
+    /**
+     * Loop Region (v2.3.6): the two numbers at the top of the grid.
+     * When on (and this is live playback, not offline export),
+     * only steps [start, end) replay, over and over, music and
+     * vocals together. Read fresh every block, so changing the
+     * numbers while it plays takes effect right away. Returns
+     * start to end (end exclusive), or null when off/invalid.
+     */
+    fun loopRegion(): Pair<Int, Int>? {
+        if (!loopSong || !project.loopRegionOn) return null
+        val start = project.loopRegionStartStep.coerceAtLeast(0)
+        val end = project.loopRegionEndStep
+        if (end <= start) return null
+        return start to end
+    }
+
     /** Silence sounding vocal takes right now (Stop Vocals). */
     fun stopVocalPlaybacks() {
         vocalPlaybacks.clear()
@@ -506,6 +522,32 @@ class RenderSession(
      */
     private fun schedule(startStep: Double, endStep: Double, sps: Double) {
         scheduled.clear()
+        val region = loopRegion()
+        if (region == null) {
+            scheduleInternal(startStep, endStep, sps, 0.0)
+        } else {
+            // Map this block onto the region, wrapping inside the
+            // block when it crosses the end number: notes/vocals
+            // after the end come from the start number again, at
+            // exactly the right sample.
+            var mapped = startStep
+            var consumed = 0.0
+            val total = endStep - startStep
+            while (consumed < total - 1e-9) {
+                val segLen = minOf(total - consumed, region.second - mapped)
+                if (segLen <= 0.0) break
+                scheduleInternal(mapped, mapped + segLen, sps, consumed)
+                consumed += segLen
+                mapped = region.first.toDouble()
+            }
+        }
+        scheduled.sortBy { it.offsetSamples }
+    }
+
+    private fun scheduleInternal(
+        startStep: Double, endStep: Double, sps: Double,
+        offsetSteps: Double
+    ) {
         if (mode == PlayMode.PATTERN) {
             val pattern = currentPattern() ?: return
             // Even loop length: choices exact, odd lengths round up
@@ -515,7 +557,7 @@ class RenderSession(
             if (GridLength.isFull(pattern.lengthSteps)) {
                 // Full: whole-song grid, plays through ONCE, no loop.
                 if (startStep < len) {
-                    collectPatternNotes(pattern, 0.0, startStep, endStep, sps)
+                    collectPatternNotes(pattern, 0.0, startStep, endStep, sps, offsetSteps)
                     if (patternVocals && includeVocalClips && vocalsAudible()) {
                         val fromBar = patternVocalFromBar()
                         if (fromBar != null) for (clip in project.vocalClips) {
@@ -524,7 +566,7 @@ class RenderSession(
                             val clipStep = patternVocalOffsetSteps(clip, track, fromBar)
                             if (clipStep >= startStep && clipStep < endStep) {
                                 val raw = vocalAudioFor(clip, track) ?: continue
-                                val offset = ((clipStep - startStep) * sps).roundToInt()
+                                val offset = ((clipStep - startStep + offsetSteps) * sps).roundToInt()
                                 vocalPlaybacks.add(VocalPlayback(clip, raw, -offset, track))
                             }
                         }
@@ -541,7 +583,8 @@ class RenderSession(
                     var gridStart = cycleStart
                     while (gridStart < cycleStart + loop) {
                         collectPatternNotes(
-                            pattern, gridStart, startStep, endStep, sps
+                            pattern, gridStart, startStep, endStep, sps,
+                            offsetSteps
                         )
                         gridStart += len
                     }
@@ -552,7 +595,7 @@ class RenderSession(
                             patternVocalOffsetSteps(clip, track, fromBar)
                         if (clipStep >= startStep && clipStep < endStep) {
                             val raw = vocalAudioFor(clip, track) ?: continue
-                            val offset = ((clipStep - startStep) * sps).roundToInt()
+                            val offset = ((clipStep - startStep + offsetSteps) * sps).roundToInt()
                             vocalPlaybacks.add(
                                 VocalPlayback(clip, raw, -offset, track)
                             )
@@ -563,7 +606,7 @@ class RenderSession(
             } else {
                 var cycleStart = Math.floor(startStep / len) * len
                 while (cycleStart < endStep) {
-                    collectPatternNotes(pattern, cycleStart, startStep, endStep, sps)
+                    collectPatternNotes(pattern, cycleStart, startStep, endStep, sps, offsetSteps)
                     cycleStart += len
                 }
             }
@@ -575,7 +618,7 @@ class RenderSession(
                 for (block in project.blocks) {
                     val pattern = project.patterns.getOrNull(block.patternIndex) ?: continue
                     val blockStart = cycleStart + block.startBar * project.stepsPerBar.coerceIn(4, 32)
-                    collectPatternNotes(pattern, blockStart, startStep, endStep, sps)
+                    collectPatternNotes(pattern, blockStart, startStep, endStep, sps, offsetSteps)
                 }
                 // Imported audio clip starts.
                 if (includeAudioClips && musicAudible()) for (clip in project.audioClips) {
@@ -584,7 +627,7 @@ class RenderSession(
                         TrackMix.offsetSteps(project.musicOffsetMs, project.bpm)
                     if (clipStep >= startStep && clipStep < endStep) {
                         val audio = processedClip(clip) ?: continue
-                        val offset = ((clipStep - startStep) * sps).roundToInt()
+                        val offset = ((clipStep - startStep + offsetSteps) * sps).roundToInt()
                         clipPlaybacks.add(ClipPlayback(audio, -offset, clip))
                     }
                 }
@@ -595,7 +638,7 @@ class RenderSession(
                     val clipStep = cycleStart + clipStartStep(clip, track)
                     if (clipStep >= startStep && clipStep < endStep) {
                         val raw = vocalAudioFor(clip, track) ?: continue
-                        val offset = ((clipStep - startStep) * sps).roundToInt()
+                        val offset = ((clipStep - startStep + offsetSteps) * sps).roundToInt()
                         vocalPlaybacks.add(
                             VocalPlayback(clip, raw, -offset, track)
                         )
@@ -605,12 +648,12 @@ class RenderSession(
                 cycleStart += songSteps
             }
         }
-        scheduled.sortBy { it.offsetSamples }
     }
 
     private fun collectPatternNotes(
         pattern: Pattern, patternStartStep: Double,
-        startStep: Double, endStep: Double, sps: Double
+        startStep: Double, endStep: Double, sps: Double,
+        offsetSteps: Double = 0.0
     ) {
         if (muteInstruments) return
         if (!musicAudible()) return
@@ -654,7 +697,7 @@ class RenderSession(
                 }
                 val noteStep = patternStartStep + effectiveStart
                 if (noteStep >= startStep && noteStep < endStep) {
-                    val offset = ((noteStep - startStep) * sps).roundToInt()
+                    val offset = ((noteStep - startStep + offsetSteps) * sps).roundToInt()
                     scheduled.add(ScheduledNote(offset, channel, channelIndex, note, duckOnly = duckSource))
                 }
             }
@@ -694,6 +737,16 @@ class RenderSession(
         chorusBus.fill(0f, 0, numSamples * 2)
 
         val sps = samplesPerStep()
+        // Loop Region: if the playhead is outside the two numbers
+        // (just turned on, numbers changed live, or play pressed),
+        // jump to the start number so music+vocals replay the part
+        // in-between. seekStep starts vocals mid-clip, in sync.
+        val regionNow = loopRegion()
+        if (regionNow != null &&
+            (playheadStep < regionNow.first || playheadStep >= regionNow.second)
+        ) {
+            seekStep(regionNow.first.toDouble())
+        }
         val startStep = playheadStep
         val endStep = startStep + numSamples / sps
         schedule(startStep, endStep, sps)
@@ -858,9 +911,20 @@ class RenderSession(
         limiter.process(mixBuf, 0, numSamples)
 
         playheadStep = endStep
+        val regionWrap = loopRegion()
+        if (regionWrap != null && playheadStep >= regionWrap.second) {
+            val len = (regionWrap.second - regionWrap.first).toDouble()
+            playheadStep = regionWrap.first +
+                (playheadStep - regionWrap.second) % len
+        }
         // Wrap the playhead for display/looping (scheduling uses absolute steps
         // within a block; wrapping here keeps numbers small over long sessions).
-        if (mode == PlayMode.PATTERN) {
+        // With a Loop Region on, the region wrap above is the only
+        // wrap — the pattern/song wrap must not pull the playhead
+        // out of the region.
+        if (regionWrap != null) {
+            // already wrapped into the region
+        } else if (mode == PlayMode.PATTERN) {
             val len = if (patternVocals) {
                 patternVocalLoopSteps().toDouble()
             } else {
