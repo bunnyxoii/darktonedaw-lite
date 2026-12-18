@@ -67,6 +67,7 @@ import com.bunny.darktonedawlite.engine.HeldBendShape
 import com.bunny.darktonedawlite.engine.HeldTone
 import com.bunny.darktonedawlite.engine.HeldTonePresets
 import com.bunny.darktonedawlite.engine.GridSelection
+import com.bunny.darktonedawlite.engine.TouchSelect
 import com.bunny.darktonedawlite.engine.VocalGridRows
 import com.bunny.darktonedawlite.engine.DistortionType
 import com.bunny.darktonedawlite.engine.InstrumentCategory
@@ -339,7 +340,7 @@ class ExportFileProvider : ContentProvider() {
 class MainActivity : Activity() {
 
     companion object {
-        private const val VERSION = "3.20"
+        private const val VERSION = "3.21"
         private const val REQUEST_RECORD_AUDIO = 41
         private const val REQUEST_IMPORT_FILE = 42
         private const val SONG_BARS = 32
@@ -480,6 +481,15 @@ class MainActivity : Activity() {
     private var gridPasteTapMode = false
     private var gridSelection: GridSelection? = null
     private var gridClipboard: GridClipboard.Clipboard? = null
+    // Select by numbers (v3.21): typed start/end square or bar and
+    // first/last row, kept across screen rebuilds so typing is
+    // never lost. Blank rows = all rows.
+    private var manualStartSquare = ""
+    private var manualEndSquare = ""
+    private var manualStartBar = ""
+    private var manualEndBar = ""
+    private var manualFirstRow = ""
+    private var manualLastRow = ""
     private var selectedVocalBlock: VocalClip? = null
     private var autoAddVocalTake = false
     private var vocalCountInPending = false
@@ -2003,22 +2013,109 @@ class MainActivity : Activity() {
         dialog.show()
     }
 
-    /** Big Select / Copy / Paste / Cut / Duplicate / Done buttons. */
+    /** A big plain number box for Select by numbers (v3.21). */
+    private fun manualNumberInput(
+        hintText: String, value: String, onChange: (String) -> Unit
+    ): EditText {
+        val input = EditText(this)
+        input.hint = hintText
+        input.setText(value)
+        input.textSize = 19f
+        input.setTextColor(DarkColors.TEXT)
+        input.setHintTextColor(DarkColors.MUTED)
+        input.minHeight = dp(64)
+        input.gravity = Gravity.CENTER
+        input.inputType = InputType.TYPE_CLASS_NUMBER or
+            InputType.TYPE_NUMBER_FLAG_SIGNED
+        input.contentDescription = hintText
+        input.addTextChangedListener(object : android.text.TextWatcher {
+            override fun beforeTextChanged(
+                s: CharSequence?, start: Int, count: Int, after: Int
+            ) {}
+            override fun onTextChanged(
+                s: CharSequence?, start: Int, before: Int, count: Int
+            ) { onChange(s?.toString() ?: "") }
+            override fun afterTextChanged(s: android.text.Editable?) {}
+        })
+        return input
+    }
+
+    /**
+     * Select by numbers (v3.21): typed start/end squares — or
+     * whole bars — plus first/last row makes exactly the same
+     * highlight as dragging, so Copy/Cut/Paste/Duplicate/Delete
+     * work the same. Select blocks turns OFF afterwards so the
+     * screen scrolls freely with the highlight staying put.
+     */
+    private fun applyManualSelection(byBars: Boolean) {
+        val totalRows = GridClipboard.totalRows(project, pattern)
+        val result = if (byBars) {
+            TouchSelect.manualByBars(
+                manualStartBar, manualEndBar,
+                manualFirstRow, manualLastRow,
+                totalRows, gridShownSteps(), project.stepsPerBar
+            )
+        } else {
+            TouchSelect.manualBySquares(
+                manualStartSquare, manualEndSquare,
+                manualFirstRow, manualLastRow,
+                totalRows, gridShownSteps()
+            )
+        }
+        val selection = result.selection
+        if (selection == null) {
+            setStatus(result.problem
+                ?: "Those numbers do not make a highlight.")
+            return
+        }
+        gridSelection = selection
+        gridSelectMode = false
+        gridPasteTapMode = false
+        refreshContent()
+        // Bring the start of the highlight on screen.
+        stepGridView?.post {
+            val view = stepGridView ?: return@post
+            val cell = dp(60)
+            view.requestRectangleOnScreen(
+                android.graphics.Rect(
+                    selection.firstStep * cell,
+                    dp(44) + selection.firstRow * cell,
+                    (selection.firstStep + 1) * cell,
+                    dp(44) + (selection.firstRow + 1) * cell
+                ), false
+            )
+        }
+        setStatus(
+            gridSelectionStatus(selection) +
+                (result.note?.let { " $it" } ?: "") +
+                " Select blocks is OFF, so you can scroll the " +
+                "screen freely — the highlight stays."
+        )
+    }
+
+    /** Big Select blocks / Copy / Paste / Cut / Duplicate / Done. */
     private fun gridSelectBarViews(): List<View> {
         val selectButton = btn(
-            if (gridSelectMode) "▦ Select: ON — drag on the grid"
-            else "▦ Select — highlight squares", 17f
+            if (gridSelectMode) "▦ Select blocks: ON — drag to highlight"
+            else "▦ Select blocks: OFF — drag scrolls screen", 17f
         ) {
             gridSelectMode = !gridSelectMode
             gridPasteTapMode = false
+            if (gridSelectMode) gridDragMode = false
             refreshContent()
             setStatus(
                 if (gridSelectMode) {
-                    "Select is ON. Drag your finger over the squares " +
-                        "you want — one row or many rows, music and " +
-                        "vocal rows together. Then tap Copy."
+                    "Select blocks is ON. Drag one finger over the " +
+                        "squares you want. Hold your finger near an " +
+                        "edge of the screen and the grid scrolls " +
+                        "that way while the highlight keeps growing " +
+                        "— capture as much as you want. Two fingers " +
+                        "move the screen without changing the " +
+                        "highlight. Then tap Copy."
                 } else {
-                    "Select is off. Tapping squares works as normal again."
+                    "Select blocks is OFF. One finger drags the " +
+                        "screen and tapping squares works as normal. " +
+                        "Your highlight stays."
                 }
             )
         }
@@ -2047,13 +2144,15 @@ class MainActivity : Activity() {
         return listOf(
             label("Highlight, copy and paste grid stuff", 18f, bold = true),
             hint(
-                "Select, drag over squares (one row, many rows, a whole " +
-                    "chorus with vocals), Copy, then Paste somewhere else. " +
-                    "Music notes paste on music rows, vocal blocks on vocal rows. " +
-                    "Or hold a vocal block and slide it to move it — " +
-                    "the ghost snaps to squares: green lands clean, " +
-                    "amber layers over another vocal (both play), " +
-                    "red cannot land there."
+                "Highlight squares three ways: turn Select blocks ON " +
+                    "and drag one finger (hold near a screen edge and " +
+                    "the grid scrolls with you, highlight growing); " +
+                    "move the screen any time with two fingers, " +
+                    "highlight untouched; or type numbers below — no " +
+                    "dragging needed. Select blocks OFF = one finger " +
+                    "scrolls the screen and taps edit as normal. Then " +
+                    "Copy and Paste somewhere else. Music notes paste " +
+                    "on music rows, vocal blocks on vocal rows."
             ),
             weightedButtonRow(
                 64,
@@ -2103,6 +2202,57 @@ class MainActivity : Activity() {
             weightedButtonRow(
                 64, cutButton to 1f, duplicateButton to 1.3f,
                 deleteButton to 1f, undoButton to 1f, doneButton to 1f
+            ),
+            label("Select by numbers — no dragging needed", 18f, bold = true),
+            hint(
+                "Type the start and end square numbers (the numbers " +
+                    "at the top of the grid), or whole bars (bar 1 = " +
+                    "squares 1 to ${project.stepsPerBar.coerceIn(4, 32)}). " +
+                    "First/last row: 1 is the top row, blank means " +
+                    "all rows. Then tap Select. Copy, Cut, Paste, " +
+                    "Duplicate and Delete work on it just like a " +
+                    "dragged highlight."
+            ),
+            weightedButtonRow(
+                64,
+                manualNumberInput("First row", manualFirstRow) {
+                    manualFirstRow = it
+                } to 1f,
+                manualNumberInput("Last row", manualLastRow) {
+                    manualLastRow = it
+                } to 1f,
+                btn("All rows", 17f) {
+                    manualFirstRow = ""
+                    manualLastRow = ""
+                    refreshContent()
+                    setStatus(
+                        "All rows: the next Select by numbers " +
+                            "highlights every row, music and vocals.")
+                } to 1f
+            ),
+            weightedButtonRow(
+                64,
+                manualNumberInput("Start square", manualStartSquare) {
+                    manualStartSquare = it
+                } to 1f,
+                manualNumberInput("End square", manualEndSquare) {
+                    manualEndSquare = it
+                } to 1f,
+                btn("▦ Select these squares", 17f) {
+                    applyManualSelection(byBars = false)
+                } to 1.4f
+            ),
+            weightedButtonRow(
+                64,
+                manualNumberInput("Start bar", manualStartBar) {
+                    manualStartBar = it
+                } to 1f,
+                manualNumberInput("End bar", manualEndBar) {
+                    manualEndBar = it
+                } to 1f,
+                btn("▦ Select these bars", 17f) {
+                    applyManualSelection(byBars = true)
+                } to 1.4f
             )
         )
     }
@@ -2110,7 +2260,8 @@ class MainActivity : Activity() {
     private fun copyGridSelection() {
         val selection = gridSelection
         if (selection == null) {
-            setStatus("Highlight some squares first: tap Select, then drag on the grid.")
+            setStatus("Highlight some squares first: turn Select blocks ON and drag, " +
+                "or type numbers under Select by numbers.")
             return
         }
         val clipboard = GridClipboard.copy(project, pattern, selection)
@@ -2130,7 +2281,8 @@ class MainActivity : Activity() {
     private fun cutGridSelection() {
         val selection = gridSelection
         if (selection == null) {
-            setStatus("Highlight some squares first: tap Select, then drag on the grid.")
+            setStatus("Highlight some squares first: turn Select blocks ON and drag, " +
+                "or type numbers under Select by numbers.")
             return
         }
         val peek = GridClipboard.copy(project, pattern, selection)
@@ -2150,7 +2302,8 @@ class MainActivity : Activity() {
     private fun deleteGridSelection() {
         val selection = gridSelection
         if (selection == null) {
-            setStatus("Highlight some squares first: tap Select, then drag on the grid.")
+            setStatus("Highlight some squares first: turn Select blocks ON and drag, " +
+                "or type numbers under Select by numbers.")
             return
         }
         val peek = GridClipboard.copy(project, pattern, selection)
@@ -2175,7 +2328,8 @@ class MainActivity : Activity() {
     private fun duplicateGridSelection() {
         val selection = gridSelection
         if (selection == null) {
-            setStatus("Highlight some squares first: tap Select, then drag on the grid.")
+            setStatus("Highlight some squares first: turn Select blocks ON and drag, " +
+                "or type numbers under Select by numbers.")
             return
         }
         pushGridUndoSnapshot()
@@ -2197,7 +2351,8 @@ class MainActivity : Activity() {
     private fun pasteGridButton() {
         val clipboard = gridClipboard
         if (clipboard == null || clipboard.isEmpty) {
-            setStatus("Nothing copied yet. Tap Select, drag over squares, then Copy.")
+            setStatus("Nothing copied yet. Highlight squares (Select blocks ON and " +
+                "drag, or Select by numbers), then tap Copy.")
             return
         }
         if (!gridPasteTapMode) {
@@ -7569,9 +7724,11 @@ class MainActivity : Activity() {
                     "\"✕ Remove\" on a row takes that row out (it asks first). " +
                     "The 🎤 vocal rows are under the music rows: tap a vocal block " +
                     "to move/copy/remove/split/trim it, Adjust for that row's own " +
-                    "voice boxes. Highlight squares with Select, then Copy and " +
-                    "Paste them somewhere else — one row or many rows together. " +
-                    "Scroll sideways for every step of the grid, down for more rows."
+                    "voice boxes. Highlight squares with Select blocks (hold near " +
+                    "an edge and the grid scrolls with you; two fingers move " +
+                    "the screen; or Select by numbers), then Copy and Paste " +
+                    "them somewhere else — one row or many rows together. " +
+                    "Select blocks OFF: one finger scrolls the screen."
             ),
             hint(cpuHintText()),
             *loopRegionViews().toTypedArray(),
@@ -12470,9 +12627,11 @@ class MainActivity : Activity() {
                     "the top of the panel. Block tools (move, copy, " +
                     "remove, split, trim) are inside the panel. " +
                     "Add or duplicate vocal rows under the " +
-                    "grid. To copy grid stuff: tap Select above the " +
-                    "grid, drag over the squares (one row or many rows, " +
-                    "a whole chorus with vocals), tap Copy, then Paste " +
+                    "grid. To copy grid stuff: turn Select blocks ON above the " +
+                    "grid and drag over the squares (hold near an edge and " +
+                    "the grid scrolls while the highlight grows; two " +
+                    "fingers move the screen; or use Select by numbers), " +
+                    "tap Copy, then Paste " +
                     "and tap where it should go. Cut, Duplicate, Delete " +
                     "and Undo are there too. Music notes paste on music " +
                     "rows and vocal blocks on vocal rows."
@@ -14422,7 +14581,8 @@ class MainActivity : Activity() {
                     "(＋ Add Channel on the Pattern screen; ✕ Remove on " +
                     "every row). Vocals have 3 rows on the grid under " +
                     "the music rows, with their own adjustment boxes, " +
-                    "and Select/Copy/Paste highlights squares across " +
+                    "and Select blocks / Select by numbers / Copy / Paste " +
+                    "highlight squares across " +
                     "music and vocal rows together.\n\n" +
                 "MIDI keyboard/controller: plug in USB or pair Bluetooth, " +
                 "tap MIDI Keyboard on Keys or in Project Information, then " +

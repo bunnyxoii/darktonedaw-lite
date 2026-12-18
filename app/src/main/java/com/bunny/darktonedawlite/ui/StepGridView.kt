@@ -3,13 +3,19 @@ package com.bunny.darktonedawlite.ui
 import android.content.Context
 import android.graphics.Canvas
 import android.graphics.Paint
+import android.graphics.Rect
 import android.graphics.RectF
+import android.os.Handler
+import android.os.Looper
 import android.view.GestureDetector
 import android.view.MotionEvent
 import android.view.View
+import android.widget.HorizontalScrollView
+import android.widget.ScrollView
 import com.bunny.darktonedawlite.engine.GridDrag
 import com.bunny.darktonedawlite.engine.HeldTone
 import com.bunny.darktonedawlite.engine.GridSelection
+import com.bunny.darktonedawlite.engine.TouchSelect
 import com.bunny.darktonedawlite.engine.NoteEvent
 import com.bunny.darktonedawlite.engine.Pattern
 import com.bunny.darktonedawlite.engine.Project
@@ -41,6 +47,16 @@ import kotlin.math.floor
  * rectangle over music and vocal rows together; paste mode takes
  * the next tap as "paste here". Outside those modes taps work
  * exactly as before (note on/off, block tap, hold to adjust).
+ *
+ * Touch (v3.21): "Select blocks" ON = one finger highlights, and
+ * holding that finger near any screen edge auto-scrolls the grid
+ * that way (both ways at once, faster nearer the edge) while the
+ * highlight keeps growing across everything that scrolls past,
+ * so one drag can capture as much of the whole grid as wanted.
+ * Two fingers ALWAYS pan/scroll the screen, even with Select on,
+ * and never change the highlight. Select OFF = one finger
+ * scrolls and taps edit, exactly as before. The rules live in
+ * [TouchSelect]; this view feeds it finger positions.
  */
 class StepGridView(context: Context) : View(context) {
 
@@ -80,6 +96,33 @@ class StepGridView(context: Context) : View(context) {
 
     private var dragStartRow = -1
     private var dragStartStep = -1
+
+    // ---- Touch: edge auto-scroll + two-finger pan (v3.21) ----
+    /** One finger is down highlighting right now. */
+    private var selecting = false
+    /** Highlighting finger, screen coordinates (survives scrolling). */
+    private var selectRawX = 0f
+    private var selectRawY = 0f
+    private val autoScrollHandler = Handler(Looper.getMainLooper())
+    private var autoScrollRunning = false
+    private val autoScrollTick = object : Runnable {
+        override fun run() {
+            autoScrollRunning = false
+            if (!selecting) return
+            if (autoScrollOnce()) {
+                autoScrollRunning = true
+                autoScrollHandler.postDelayed(this, 30L)
+            }
+        }
+    }
+    /** Two fingers are panning the screen right now. */
+    private var panning = false
+    /** A pan happened; swallow touches until every finger lifts. */
+    private var panSuppress = false
+    private var panStartMidX = 0f
+    private var panStartMidY = 0f
+    private var panStartScrollX = 0
+    private var panStartScrollY = 0
 
     // ---- Drag-and-drop blocks (v2.3.6) ----
     /** Drag mode: touching a block/note/selection grabs it. */
@@ -150,11 +193,13 @@ class StepGridView(context: Context) : View(context) {
         object : GestureDetector.SimpleOnGestureListener() {
             override fun onDown(e: MotionEvent): Boolean = true
             override fun onSingleTapUp(e: MotionEvent): Boolean {
+                if (panning || panSuppress) return false
                 val cell = cellAt(e.x, e.y) ?: return false
                 tapCell(cell.first, cell.second)
                 return true
             }
             override fun onLongPress(e: MotionEvent) {
+                if (panning || panSuppress) return
                 if (selectMode || pasteTapMode) return
                 val cell = cellAt(e.x, e.y) ?: return
                 val musicRows = pattern?.channels?.size ?: 0
@@ -324,7 +369,218 @@ class StepGridView(context: Context) : View(context) {
         invalidate()
     }
 
+    // ---- Touch helpers: ancestors, pan, edge auto-scroll (v3.21) ----
+
+    private fun horizontalScroller(): HorizontalScrollView? {
+        var node = parent
+        while (node != null) {
+            if (node is HorizontalScrollView) return node
+            node = (node as? View)?.parent
+        }
+        return null
+    }
+
+    private fun verticalScroller(): ScrollView? {
+        var node = parent
+        while (node != null) {
+            if (node is ScrollView) return node
+            node = (node as? View)?.parent
+        }
+        return null
+    }
+
+    private fun maxScrollX(scroller: HorizontalScrollView): Int {
+        val child = scroller.getChildAt(0) ?: return 0
+        return (child.width - scroller.width +
+            scroller.paddingLeft + scroller.paddingRight).coerceAtLeast(0)
+    }
+
+    private fun maxScrollY(scroller: ScrollView): Int {
+        val child = scroller.getChildAt(0) ?: return 0
+        return (child.height - scroller.height +
+            scroller.paddingTop + scroller.paddingBottom).coerceAtLeast(0)
+    }
+
+    /** Finger midpoint in screen coordinates, skipping one pointer. */
+    private fun pointerMidpoint(
+        event: MotionEvent, skipIndex: Int = -1
+    ): Pair<Float, Float> {
+        val loc = IntArray(2)
+        getLocationOnScreen(loc)
+        var sumX = 0f
+        var sumY = 0f
+        var count = 0
+        for (i in 0 until event.pointerCount) {
+            if (i == skipIndex) continue
+            sumX += event.getX(i) + loc[0]
+            sumY += event.getY(i) + loc[1]
+            count++
+        }
+        if (count == 0) return selectRawX to selectRawY
+        return (sumX / count) to (sumY / count)
+    }
+
+    /**
+     * Two fingers down: pan the screen. Whatever one finger was
+     * doing (highlighting, dragging a block) stops where it is —
+     * the highlight is NOT created or changed by panning.
+     */
+    private fun startPan(event: MotionEvent) {
+        stopAutoScroll()
+        selecting = false
+        if (dragging) finishDrag(drop = false)
+        panning = true
+        panSuppress = true
+        val mid = pointerMidpoint(event)
+        panStartMidX = mid.first
+        panStartMidY = mid.second
+        panStartScrollX = horizontalScroller()?.scrollX ?: 0
+        panStartScrollY = verticalScroller()?.scrollY ?: 0
+        parent?.requestDisallowInterceptTouchEvent(true)
+        onDragStatus?.invoke(
+            "Two fingers: moving the screen. Your highlight " +
+                "stays exactly as it is.")
+    }
+
+    private fun movePan(event: MotionEvent) {
+        val mid = pointerMidpoint(event)
+        val h = horizontalScroller()
+        val v = verticalScroller()
+        val target = TouchSelect.panTarget(
+            panStartScrollX, panStartScrollY,
+            panStartMidX, panStartMidY, mid.first, mid.second,
+            h?.let { maxScrollX(it) } ?: 0,
+            v?.let { maxScrollY(it) } ?: 0
+        )
+        h?.scrollTo(target.first, h.scrollY)
+        v?.scrollTo(v.scrollX, target.second)
+    }
+
+    private fun endPan() {
+        panning = false
+        panSuppress = false
+        parent?.requestDisallowInterceptTouchEvent(false)
+        // Put the highlight's plain-words status back after panning.
+        val sel = selection
+        if (sel != null && selectMode) onSelectionChanged?.invoke(sel)
+    }
+
+    /** Grow the highlight to the square under the finger now. */
+    private fun updateSelectionToFinger() {
+        if (dragStartRow < 0) return
+        val loc = IntArray(2)
+        getLocationOnScreen(loc)
+        val cell = TouchSelect.cellClamped(
+            selectRawX - loc[0], selectRawY - loc[1],
+            cellPx, headerPx, shownSteps, totalRows()
+        ) ?: return
+        val next = GridSelection.between(
+            dragStartRow, dragStartStep, cell.first, cell.second)
+        if (next != selection) {
+            selection = next
+            onSelectionChanged?.invoke(next)
+            invalidate()
+        }
+    }
+
+    private fun ensureAutoScroll() {
+        if (!autoScrollRunning && selecting) {
+            autoScrollRunning = true
+            autoScrollHandler.postDelayed(autoScrollTick, 30L)
+        }
+    }
+
+    private fun stopAutoScroll() {
+        autoScrollHandler.removeCallbacks(autoScrollTick)
+        autoScrollRunning = false
+    }
+
+    /**
+     * One auto-scroll tick while highlighting: if the finger is
+     * near a screen edge, scroll the grid that way (both axes at
+     * once, faster nearer the edge) and grow the highlight across
+     * whatever scrolled under the finger — even if the finger is
+     * held perfectly still. Returns false when there is nothing
+     * (more) to scroll, so the ticker stops instead of spinning.
+     */
+    private fun autoScrollOnce(): Boolean {
+        val visible = Rect()
+        if (!getLocalVisibleRect(visible)) return false
+        val loc = IntArray(2)
+        getLocationOnScreen(loc)
+        val fingerX = selectRawX - loc[0]
+        val fingerY = selectRawY - loc[1]
+        val want = TouchSelect.edgeScroll(
+            fingerX, fingerY,
+            visible.left.toFloat(), visible.top.toFloat(),
+            visible.right.toFloat(), visible.bottom.toFloat(),
+            edgeZonePx = dp(80), maxStepPx = dp(30)
+        )
+        if (want.isZero) return false
+        val h = horizontalScroller()
+        val v = verticalScroller()
+        var dx = want.dx
+        var dy = want.dy
+        // Only scroll ways the grid can actually still move.
+        if (h == null || (dx < 0 && h.scrollX <= 0) ||
+            (dx > 0 && h.scrollX >= maxScrollX(h))) dx = 0
+        if (v == null || (dy < 0 && v.scrollY <= 0) ||
+            (dy > 0 && v.scrollY >= maxScrollY(v))) dy = 0
+        if (dx == 0 && dy == 0) return false
+        val beforeX = h?.scrollX ?: 0
+        val beforeY = v?.scrollY ?: 0
+        if (dx != 0) h?.scrollBy(dx, 0)
+        if (dy != 0) v?.scrollBy(0, dy)
+        val moved = (h?.scrollX ?: 0) != beforeX ||
+            (v?.scrollY ?: 0) != beforeY
+        if (moved) updateSelectionToFinger()
+        return moved
+    }
+
+    override fun onDetachedFromWindow() {
+        stopAutoScroll()
+        selecting = false
+        panning = false
+        panSuppress = false
+        super.onDetachedFromWindow()
+    }
+
     override fun onTouchEvent(event: MotionEvent): Boolean {
+        // Two fingers ALWAYS pan the screen — Select on or off —
+        // and panning never touches the highlight (v3.21).
+        if (event.actionMasked == MotionEvent.ACTION_POINTER_DOWN &&
+            TouchSelect.route(
+                selectMode, event.pointerCount,
+                dragMode, pasteTapMode
+            ) == TouchSelect.Route.TWO_FINGER_PAN
+        ) {
+            startPan(event)
+            return true
+        }
+        if (panning || panSuppress) {
+            when (event.actionMasked) {
+                MotionEvent.ACTION_MOVE -> {
+                    if (panning && event.pointerCount >= 2) movePan(event)
+                }
+                MotionEvent.ACTION_POINTER_UP -> {
+                    if (event.pointerCount - 1 >= 2) {
+                        // Still panning with the fingers left: re-anchor
+                        // on them so the screen does not jump.
+                        val mid = pointerMidpoint(event, event.actionIndex)
+                        panStartMidX = mid.first
+                        panStartMidY = mid.second
+                        panStartScrollX = horizontalScroller()?.scrollX ?: 0
+                        panStartScrollY = verticalScroller()?.scrollY ?: 0
+                    } else {
+                        // One finger left: it must not suddenly start
+                        // highlighting or tapping. Wait for all-up.
+                        panning = false
+                    }
+                }
+                MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> endPan()
+            }
+            return true
+        }
         if (dragging) {
             when (event.actionMasked) {
                 MotionEvent.ACTION_MOVE -> {
@@ -354,38 +610,46 @@ class StepGridView(context: Context) : View(context) {
                     "to tap and scroll as normal.")
             // Fall through so scrolling still works on empty squares.
         }
-        if (selectMode) {
-            // Highlight mode: the drag is ours, parents must not
-            // scroll the grid out from under the finger.
+        if (selectMode && !pasteTapMode) {
+            // Select blocks ON: one finger highlights. Parents must
+            // not steal the drag, but the screen still moves: two
+            // fingers pan (above), and holding near an edge
+            // auto-scrolls while the highlight keeps growing.
             when (event.actionMasked) {
                 MotionEvent.ACTION_DOWN -> {
                     parent?.requestDisallowInterceptTouchEvent(true)
-                    val cell = cellAt(event.x, event.y)
+                    selectRawX = event.rawX
+                    selectRawY = event.rawY
+                    val cell = TouchSelect.cellClamped(
+                        event.x, event.y, cellPx, headerPx,
+                        shownSteps, totalRows())
                     if (cell != null) {
+                        selecting = true
                         dragStartRow = cell.first
                         dragStartStep = cell.second
-                        selection = GridSelection(
+                        val next = GridSelection(
                             cell.first, cell.first, cell.second, cell.second)
-                        onSelectionChanged?.invoke(selection!!)
+                        if (next != selection) {
+                            selection = next
+                            onSelectionChanged?.invoke(next)
+                        }
                         invalidate()
+                        ensureAutoScroll()
                     }
                     return true
                 }
                 MotionEvent.ACTION_MOVE -> {
-                    val cell = cellAt(
-                        event.x.coerceIn(0f, shownSteps * cellPx - 1f),
-                        event.y.coerceIn(
-                            headerPx, headerPx + totalRows() * cellPx - 1f))
-                    if (cell != null && dragStartRow >= 0) {
-                        selection = GridSelection.between(
-                            dragStartRow, dragStartStep,
-                            cell.first, cell.second)
-                        onSelectionChanged?.invoke(selection!!)
-                        invalidate()
+                    if (selecting) {
+                        selectRawX = event.rawX
+                        selectRawY = event.rawY
+                        updateSelectionToFinger()
+                        ensureAutoScroll()
                     }
                     return true
                 }
                 MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                    selecting = false
+                    stopAutoScroll()
                     parent?.requestDisallowInterceptTouchEvent(false)
                     dragStartRow = -1
                     dragStartStep = -1
@@ -394,7 +658,8 @@ class StepGridView(context: Context) : View(context) {
             }
             return true
         }
-        // Let the parent scroll sideways on a drag; taps/holds are ours.
+        // Select OFF: let the parents scroll on a drag (sideways
+        // and up/down); taps/holds are ours, as before.
         return gestures.onTouchEvent(event) || super.onTouchEvent(event)
     }
 

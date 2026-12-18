@@ -32,6 +32,14 @@ Tiny (about 1.4 MB), fast, offline, no account, no subscription, no ads. If your
 
 Nobody made a music maker for our music. So we did — and the lite edition is free for everybody.
 
+## New in v3.21 — highlighting blocks moves the screen with you
+
+- **▦ Select blocks: ON/OFF** is now one big clear button. ON: drag one finger to highlight squares. OFF: one finger drags/scrolls the screen and tapping squares edits as normal — your highlight stays.
+- **The screen drags with your highlight:** while highlighting, hold your finger near any edge of the screen and the grid scrolls that way — sideways, up/down, or diagonally, faster the closer to the edge — while the highlight keeps growing across everything that scrolls past. Capture as much of the whole grid as you want in one drag.
+- **Two fingers always move the screen**, even with Select blocks ON, and panning never changes your highlight.
+- **Select by numbers — no dragging needed:** type start and end square numbers (the numbers at the top of the grid) or whole bars, plus first/last row (blank = all rows), tap **Select these squares/bars**. Copy, Cut, Paste, Duplicate and Delete work on it exactly like a dragged highlight.
+- Same version number as the other DarkTone/CryptWave/DarkFamiliar DAWs (3.21). Installs over the old version and keeps your songs.
+
 ## New in v3.20 — long sessions and complex long songs stay smooth
 
 - **Version renumbered to v3.20** so DarkToneDAW Lite shares the same version number as the other DarkTone/CryptWave/DarkFamiliar DAWs. Same app, same songs — it installs over the old version and keeps everything.
@@ -179,7 +187,7 @@ Playable WAV/M4A, and editable MIDI / stems ZIP / project file for other music m
 
 ## Download — newest version only
 
-**[⬇ Download DarkToneDAW Lite v3.20 (APK, about 1.4 MB)](https://github.com/bunnyxoii/darktonedaw-lite/releases/download/v3.20/DarkToneDAW-Lite-3.20.apk)**
+**[⬇ Download DarkToneDAW Lite v3.21 (APK, about 1.4 MB)](https://github.com/bunnyxoii/darktonedaw-lite/releases/download/v3.21/DarkToneDAW-Lite-3.21.apk)**
 
 v2.3.4: **Add as many channels/rows as you want — no limit** (＋ Add Channel and ⧉ Duplicate Chosen Row on the Pattern screen, ✕ Remove on every row; save/load/WAV/MIDI/stems keep every row). v2.3.3: **MIDI keyboard/controller support** — plug in USB or pair Bluetooth, tap **🎹 MIDI Keyboard** on Keys or Project → Information, tap Connect, then play/record the chosen row. v2.3.2 fix: grid always full size (all 64 squares shown, scroll sideways); 16/32/64 chooses where the music starts over. v2.3.1 fix: big **■ Stop Vocals** button everywhere vocals play (music keeps playing, vocals stop right away), and your **pattern/song only changes when you change it by hand** — recording, naming, playing or stopping vocals, switching tabs and rotating no longer touch it, with stronger autosave so work is not lost.
 
@@ -190,7 +198,7 @@ v2.2.1 fix: **Record Vocals Alone (NO music)** is now a big obvious button right
 v2.2: **Record My Keys** — pick a row, tap Record, play the keys, tap Done and that row of the chart fills in as blocks (no need to press Play first; Add on top or Replace the row, optional count-in, Light timing help by default, Undo Last Take). **Separate music + vocal tracks** — Play Both / Just Music / Just Vocals, any number of named vocal tracks layered over the music (each with volume, pan, effects, Mute/Solo, Play/Stop, timing nudge and speed % with pitch kept), big **● Record Vocals Alone (NO music)** / **● Record Over Music** and **Make Music Over Vocal**, Sync, and Export Mix / Export Stems right where you work. Everything from v2.1 stays: Keys piano always shows, pop-up Close/Size first, dismissible status, per-sound volume everywhere, and the screen stays exactly where you are working.
 
 1. Tap the download link above.
-2. Open the downloaded `DarkToneDAW-Lite-3.20.apk` file and tap **Install** (Android may ask you to allow installing from your browser/files app — that is normal for APK downloads).
+2. Open the downloaded `DarkToneDAW-Lite-3.21.apk` file and tap **Install** (Android may ask you to allow installing from your browser/files app — that is normal for APK downloads).
 3. Open **DarkToneDAW Lite** and make something dark. 🦇
 
 Android 7.0 (API 24) or newer. It installs alongside other music apps, keeps your songs when you update, and asks only for microphone permission when you record vocals or beatbox; MIDI keyboard support is optional and needs no extra permission for a USB keyboard or an already-paired Bluetooth MIDI keyboard. Older versions are removed on purpose — always download the newest one above. All versions: [Releases](https://github.com/bunnyxoii/darktonedaw-lite/releases).
