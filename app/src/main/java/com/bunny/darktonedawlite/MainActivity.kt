@@ -339,7 +339,7 @@ class ExportFileProvider : ContentProvider() {
 class MainActivity : Activity() {
 
     companion object {
-        private const val VERSION = "2.3.7"
+        private const val VERSION = "3.20"
         private const val REQUEST_RECORD_AUDIO = 41
         private const val REQUEST_IMPORT_FILE = 42
         private const val SONG_BARS = 32
