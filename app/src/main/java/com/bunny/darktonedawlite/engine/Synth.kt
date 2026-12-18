@@ -112,16 +112,30 @@ class Voice(
     private val hp = Biquad(sampleRate)
     private val toneLp = Biquad(sampleRate)
     private val toneHp = Biquad(sampleRate)
-    private val warmthLp = OnePole(sampleRate).apply { setCutoff(900.0) }
-    private val eqLowF = Biquad(sampleRate).apply { setLowShelf(160.0, eqLow * 12.0) }
-    private val eqMidF = Biquad(sampleRate).apply { setPeaking(1000.0, 0.8, eqMid * 12.0) }
-    private val eqHighF = Biquad(sampleRate).apply { setHighShelf(6500.0, eqHigh * 12.0) }
-    private val voiceComp = Compressor(sampleRate).apply {
-        ratio = 1.0 + compAmount * 9.0
-        thresholdDb = -10.0 - compAmount * 14.0
-        makeupDb = compAmount * 5.0
-        attackMs = 3.0; releaseMs = 120.0
-    }
+    // These five processors are built only when actually used.
+    // Building them for every note, even when warmth/EQ/comp are
+    // off, is pure allocation churn on a low-end phone. Warmth is
+    // read live from the channel shape, so its filter is created
+    // on first use: turning warmth up while a note sounds still
+    // works exactly as before.
+    private var warmthLp: OnePole? = null
+    private val eqLowF: Biquad? = if (eqLow != 0f) {
+        Biquad(sampleRate).apply { setLowShelf(160.0, eqLow * 12.0) }
+    } else null
+    private val eqMidF: Biquad? = if (eqMid != 0f) {
+        Biquad(sampleRate).apply { setPeaking(1000.0, 0.8, eqMid * 12.0) }
+    } else null
+    private val eqHighF: Biquad? = if (eqHigh != 0f) {
+        Biquad(sampleRate).apply { setHighShelf(6500.0, eqHigh * 12.0) }
+    } else null
+    private val voiceComp: Compressor? = if (compAmount > 0.001f) {
+        Compressor(sampleRate).apply {
+            ratio = 1.0 + compAmount * 9.0
+            thresholdDb = -10.0 - compAmount * 14.0
+            makeupDb = compAmount * 5.0
+            attackMs = 3.0; releaseMs = 120.0
+        }
+    } else null
     private var stutterHold = 0f
     private var stutterCount = 0
     private val crush = Bitcrush()
@@ -764,7 +778,9 @@ class Voice(
     private fun shapeStage(x: Float): Float {
         var s = x
         if (shape.warmth > 0.001f) {
-            val low = warmthLp.process(s)
+            val lp = warmthLp ?: OnePole(sampleRate)
+                .apply { setCutoff(900.0) }.also { warmthLp = it }
+            val low = lp.process(s)
             s = s * (1f - shape.warmth * 0.35f) +
                 Dsp.drive(low, shape.warmth * 0.6f) * shape.warmth * 0.8f
         }
@@ -776,10 +792,10 @@ class Voice(
         } else if (effectiveTone > 0.001f) {
             s += toneHp.process(s) * effectiveTone * 1.4f
         }
-        if (eqLow != 0f) s = eqLowF.process(s)
-        if (eqMid != 0f) s = eqMidF.process(s)
-        if (eqHigh != 0f) s = eqHighF.process(s)
-        if (compAmount > 0.001f) s = voiceComp.processMono(s)
+        if (eqLowF != null) s = eqLowF.process(s)
+        if (eqMidF != null) s = eqMidF.process(s)
+        if (eqHighF != null) s = eqHighF.process(s)
+        if (voiceComp != null) s = voiceComp.processMono(s)
         val tSec = age.toDouble() / sampleRate
         if (shape.lfoAmount > 0.001f) {
             val rateHz = 0.2 + shape.lfoRate * 11.8

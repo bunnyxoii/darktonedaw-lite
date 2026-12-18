@@ -598,7 +598,13 @@ class MainActivity : Activity() {
     private val handler = Handler(Looper.getMainLooper())
     private val pollRunnable = object : Runnable {
         override fun run() {
-            pollPlayhead()
+            // A playhead/UI hiccup while playing must never
+            // crash the app.
+            try {
+                pollPlayhead()
+            } catch (t: Throwable) {
+                // Keep polling; the music keeps playing.
+            }
             handler.postDelayed(this, 50)
         }
     }
@@ -3579,8 +3585,12 @@ class MainActivity : Activity() {
 
     private fun addChannel(instrument: InstrumentId, copyFromIndex: Int = -1) {
         // No row limit (v2.3.4): add as many channels as you want.
-        selectedChannelIndex = ChannelRows.addRow(
-            project, instrument, copyFromIndex, currentPattern = pattern)
+        // Rows change in every pattern, under the audio lock:
+        // see loadLoop.
+        selectedChannelIndex = player.withAudioLock {
+            ChannelRows.addRow(
+                project, instrument, copyFromIndex, currentPattern = pattern)
+        }
         player.syncLivePattern(pattern)
         scheduleAutosave()
         refreshContent()
@@ -3626,8 +3636,11 @@ class MainActivity : Activity() {
             }
         ) { inst ->
             if (addedIndex < 0) {
-                addedIndex = ChannelRows.addRow(
-                    project, inst, currentPattern = pattern)
+                // Under the audio lock: see loadLoop.
+                addedIndex = player.withAudioLock {
+                    ChannelRows.addRow(
+                        project, inst, currentPattern = pattern)
+                }
                 selectedChannelIndex = addedIndex
                 player.syncLivePattern(pattern)
             } else {
@@ -3666,7 +3679,11 @@ class MainActivity : Activity() {
             "Yes, remove it"
         ) {
             val wasSelected = selectedChannelIndex
-            if (!ChannelRows.removeRow(project, index)) return@showConfirm
+            // Under the audio lock: see loadLoop.
+            val removed = player.withAudioLock {
+                ChannelRows.removeRow(project, index)
+            }
+            if (!removed) return@showConfirm
             // Combinations stay safe: a take being recorded right now
             // follows its row (or drops notes for the removed row),
             // step input follows its row, and Undo Last Take is
@@ -6067,7 +6084,8 @@ class MainActivity : Activity() {
             })
             controls.addView(btn("Duplicate Pattern (make unique copy)", 17f) {
                 val copy = pattern.copy(pattern.name + " copy")
-                project.patterns.add(copy)
+                // Under the audio lock: see loadLoop.
+                player.withAudioLock { project.patterns.add(copy) }
                 selectPattern(project.patterns.size - 1)
                 scheduleAutosave(); dialog.dismiss(); refreshContent()
                 setStatus("Pattern duplicated as \"${copy.name}\" — edit it without changing the original.")
@@ -6448,8 +6466,9 @@ class MainActivity : Activity() {
             // kill mid-write can never corrupt her song.
             AtomicSave.write(autosaveFile(), snapshot)
             if (::savedText.isInitialized) savedText.text = "Saved ✓"
-        } catch (e: Exception) {
-            // Autosave must never crash the app on the way out.
+        } catch (t: Throwable) {
+            // Autosave must never crash the app on the way out:
+            // Throwable, so an OutOfMemoryError cannot kill it.
             if (::savedText.isInitialized) savedText.text = "Not saved"
         }
     }
@@ -6808,7 +6827,8 @@ class MainActivity : Activity() {
             val newPattern = ProjectFactory.emptyPattern(
                 "Pattern ${project.patterns.size + 1}"
             )
-            project.patterns.add(newPattern)
+            // Under the audio lock: see loadLoop.
+            player.withAudioLock { project.patterns.add(newPattern) }
             selectPattern(project.patterns.size - 1)
             scheduleAutosave()
             refreshContent()
@@ -6836,10 +6856,13 @@ class MainActivity : Activity() {
                     "Yes, delete it"
                 ) {
                     val deletedIndex = currentPatternIndex
-                    project.patterns.removeAt(deletedIndex)
-                    project.blocks.removeAll { it.patternIndex == deletedIndex }
-                    for (block in project.blocks) {
-                        if (block.patternIndex > deletedIndex) block.patternIndex--
+                    // Under the audio lock: see loadLoop.
+                    player.withAudioLock {
+                        project.patterns.removeAt(deletedIndex)
+                        project.blocks.removeAll { it.patternIndex == deletedIndex }
+                        for (block in project.blocks) {
+                            if (block.patternIndex > deletedIndex) block.patternIndex--
+                        }
                     }
                     selectPattern(0)
                     scheduleAutosave()
@@ -7761,15 +7784,23 @@ class MainActivity : Activity() {
     }
 
     private fun loadLoop(loop: Pattern, replace: Boolean, playAfter: Boolean) {
-        normalizePatternChannels(loop)
+        // Change the project under the audio lock. Adding and
+        // padding patterns while the audio thread reads those
+        // same lists to play is a race.
+        player.withAudioLock {
+            normalizePatternChannels(loop)
+            if (replace) {
+                project.patterns[currentPatternIndex] = loop
+            } else {
+                project.patterns.add(loop)
+            }
+        }
         if (replace) {
-            project.patterns[currentPatternIndex] = loop
             player.setPattern(currentPatternIndex)
             updateTransport()
             showTab(Tab.PATTERN)
             setStatus("\"${loop.name}\" replaced the current pattern. Edit it however you like.")
         } else {
-            project.patterns.add(loop)
             selectPattern(project.patterns.size - 1)
             showTab(Tab.PATTERN)
             setStatus("\"${loop.name}\" loaded as a new pattern. Edit it however you like.")
@@ -9091,9 +9122,12 @@ class MainActivity : Activity() {
             }
         }
         val addPatternButton = btn("Add Pattern", 17f) {
-            project.patterns.add(
-                ProjectFactory.emptyPattern("Pattern ${project.patterns.size + 1}")
-            )
+            // Under the audio lock: see loadLoop.
+            player.withAudioLock {
+                project.patterns.add(
+                    ProjectFactory.emptyPattern("Pattern ${project.patterns.size + 1}")
+                )
+            }
             scheduleAutosave()
             refreshContent()
             setStatus(
@@ -13158,7 +13192,8 @@ class MainActivity : Activity() {
                     ch.sampleFileName = fileName
                     ch.sampleDisplayName = displayName
                     ch.sampleRootMidi = 60
-                    project.patterns.add(chopped)
+                    // Under the audio lock: see loadLoop.
+                    player.withAudioLock { project.patterns.add(chopped) }
                     selectPattern(project.patterns.size - 1)
                     refreshPlayerMedia()
                     scheduleAutosave()
@@ -14217,23 +14252,29 @@ class MainActivity : Activity() {
                     showBeatboxDialog()
                     return@post
                 }
-                // Make sure every row sound has a channel row to land on.
-                for (kind in BeatboxKind.values()) {
-                    val inst = beatboxRowInstruments[kind] ?: kind.instrument
-                    if (pattern.channels.none { it.instrument == inst }) {
-                        for (eachPattern in project.patterns) {
-                            eachPattern.channels.add(Channel.defaultFor(inst))
+                // Rows, notes and normalising change the project
+                // under the audio lock: see loadLoop.
+                val layer = player.withAudioLock {
+                    // Make sure every row sound has a channel row
+                    // to land on.
+                    for (kind in BeatboxKind.values()) {
+                        val inst = beatboxRowInstruments[kind] ?: kind.instrument
+                        if (pattern.channels.none { it.instrument == inst }) {
+                            for (eachPattern in project.patterns) {
+                                eachPattern.channels.add(Channel.defaultFor(inst))
+                            }
                         }
                     }
+                    val applied = Beatbox.applyToPattern(
+                        project, pattern, result.hits, bars,
+                        strength = beatboxStrength,
+                        swing = beatboxSwing,
+                        rowInstruments = beatboxRowInstruments
+                    )
+                    normalizeProject(project)
+                    applied
                 }
-                val layer = Beatbox.applyToPattern(
-                    project, pattern, result.hits, bars,
-                    strength = beatboxStrength,
-                    swing = beatboxSwing,
-                    rowInstruments = beatboxRowInstruments
-                )
                 lastBeatboxLayerId = layer.id
-                normalizeProject(project)
                 var clipNote = ""
                 if (beatboxKeepClip) {
                     val stereo = FloatArray(mono.size * 2)

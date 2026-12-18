@@ -135,6 +135,14 @@ class AudioPlayer(
     }
 
     private val lock = Any()
+
+    /**
+     * Run [block] while the audio thread cannot render. Loading a
+     * pattern changes the project (add pattern, pad rows) and must
+     * not happen while the audio thread is reading those same
+     * lists to play, so pattern loads take this lock.
+     */
+    fun <T> withAudioLock(block: () -> T): T = synchronized(lock, block)
     private var project: Project = initialProject
     private var vocals: Map<String, FloatArray> = initialVocals
     private var clips: Map<String, FloatArray> = initialClips
@@ -479,8 +487,10 @@ class AudioPlayer(
             localTrack.play()
 
             val shorts = ShortArray(BLOCK_FRAMES * 2)
+            var renderFailures = 0
             while (running) {
-                val samples: FloatArray
+                var samples: FloatArray
+                try {
                 synchronized(lock) {
                     val renderStart = System.nanoTime()
                 samples = if (playing) {
@@ -501,6 +511,21 @@ class AudioPlayer(
                 val instant = (renderMs / blockMs * 100.0).toFloat()
                 cpuPercent = cpuPercent * 0.92f + instant * 0.08f
                 }
+                renderFailures = 0
+                } catch (t: Throwable) {
+                    // One bad render block (even an Error such as
+                    // OutOfMemoryError) must never kill the app.
+                    // Play silence for this block and keep going;
+                    // only give up after many failures in a row.
+                    renderFailures++
+                    samples = FloatArray(BLOCK_FRAMES * 2)
+                    if (renderFailures > 100) {
+                        playing = false
+                        patternVocalsPlaying = false
+                        patternVocalTrackIdPlaying = null
+                        renderFailures = 0
+                    }
+                }
                 val count = minOf(shorts.size, samples.size)
                 for (i in 0 until count) {
                     val v = samples[i].coerceIn(-1f, 1f)
@@ -518,19 +543,20 @@ class AudioPlayer(
                 val written = localTrack.write(shorts, 0, shorts.size)
                 if (written < 0 && !running) break
             }
-        } catch (e: Exception) {
+        } catch (t: Throwable) {
             // Audio device trouble: stop quietly; UI status is handled by caller
-            // checks of `playing`. Never crash the app from the audio thread.
+            // checks of `playing`. Never crash the app from the audio thread:
+            // Throwable, not just Exception, so Errors cannot kill it either.
             playing = false
         } finally {
             try {
                 localTrack?.stop()
-            } catch (e: Exception) {
+            } catch (t: Throwable) {
                 // ignore
             }
             try {
                 localTrack?.release()
-            } catch (e: Exception) {
+            } catch (t: Throwable) {
                 // ignore
             }
             if (track === localTrack) track = null
