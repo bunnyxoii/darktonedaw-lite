@@ -77,6 +77,8 @@ class Voice(
     var finished: Boolean = false
         private set
     val isLiveHeld: Boolean get() = gate == Long.MAX_VALUE && releasedAt < 0
+    /** True once note-off / quick-release has begun (retrigger choke). */
+    val isReleased: Boolean get() = releasedAt >= 0
 
     /** Effective pitch offset: channel shape + this block. */
     private val pitchOffset: Double = shape.pitchOffset() + blockPitch

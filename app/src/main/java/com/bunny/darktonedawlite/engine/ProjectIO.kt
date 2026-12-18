@@ -94,27 +94,51 @@ object ProjectIO {
                         .append(", \"length\": ").append(n.lengthSteps)
                         .append(", \"midi\": ").append(n.midi)
                         .append(", \"velocity\": ").append(n.velocity)
-                        .append(", \"sampleOffset\": ").append(n.sampleOffsetSec)
-                        .append(", \"layer\": ").append(n.layerId)
-                        .append(", \"blockPitch\": ").append(n.blockPitch)
-                        .append(", \"blockTone\": ").append(n.blockTone)
-                        .append(", \"blockDistortion\": ").append(n.blockDistortion)
-                        .append(", \"blockLength\": ").append(n.blockLength)
-                        .append(", \"blockPan\": ").append(n.blockPan)
-                        .append(", \"blockDistortionType\": \"")
-                        .append(n.blockDistortionType?.name ?: "").append("\"")
-                        .append(", \"held\": ").append(n.held)
-                        .append(", \"heldBend\": ").append(n.heldBendSemitones)
-                        .append(", \"heldShape\": \"")
-                        .append(n.heldBendShape.name).append("\"")
-                        .append(", \"heldSustain\": ").append(n.heldSustain)
-                        .append(", \"heldAttack\": ").append(n.heldAttackSec)
-                        .append(", \"heldRelease\": ").append(n.heldReleaseSec)
-                        .append(", \"heldVibrato\": ").append(n.heldVibrato)
-                        .append(", \"heldVibratoRate\": ")
-                        .append(n.heldVibratoRateHz)
-                        .append(", \"heldLoopSample\": ")
-                        .append(n.heldLoopSample).append("}")
+                    // Default-valued fields are left out (v2.3.9):
+                    // the loader has always defaulted every one of
+                    // these (old songs lack them), and writing all
+                    // 17 for every note made a complex long song's
+                    // autosave/undo snapshots megabytes bigger —
+                    // serialised on the UI thread after every tweak.
+                    // Non-default values are written exactly as
+                    // before, and save->load->save is identical.
+                    if (n.sampleOffsetSec != -1.0) sb.append(", \"sampleOffset\": ")
+                        .append(n.sampleOffsetSec)
+                    if (n.layerId != 0) sb.append(", \"layer\": ").append(n.layerId)
+                    if (n.blockPitch != 0.0) sb.append(", \"blockPitch\": ")
+                        .append(n.blockPitch)
+                    if (n.blockTone != 0f) sb.append(", \"blockTone\": ")
+                        .append(n.blockTone)
+                    if (n.blockDistortion != -1f)
+                        sb.append(", \"blockDistortion\": ").append(n.blockDistortion)
+                    if (n.blockLength != 1.0) sb.append(", \"blockLength\": ")
+                        .append(n.blockLength)
+                    if (n.blockPan != 0f) sb.append(", \"blockPan\": ")
+                        .append(n.blockPan)
+                    if (n.blockDistortionType != null) {
+                        sb.append(", \"blockDistortionType\": \"")
+                            .append(n.blockDistortionType!!.name).append("\"")
+                    }
+                    if (n.held) sb.append(", \"held\": true")
+                    if (n.heldBendSemitones != 0.0) sb.append(", \"heldBend\": ")
+                        .append(n.heldBendSemitones)
+                    if (n.heldBendShape != HeldBendShape.STRAIGHT) {
+                        sb.append(", \"heldShape\": \"")
+                            .append(n.heldBendShape.name).append("\"")
+                    }
+                    if (n.heldSustain != 0.92f) sb.append(", \"heldSustain\": ")
+                        .append(n.heldSustain)
+                    if (n.heldAttackSec != 0.05) sb.append(", \"heldAttack\": ")
+                        .append(n.heldAttackSec)
+                    if (n.heldReleaseSec != 0.45) sb.append(", \"heldRelease\": ")
+                        .append(n.heldReleaseSec)
+                    if (n.heldVibrato != 0f) sb.append(", \"heldVibrato\": ")
+                        .append(n.heldVibrato)
+                    if (n.heldVibratoRateHz != 5.0)
+                        sb.append(", \"heldVibratoRate\": ").append(n.heldVibratoRateHz)
+                    if (!n.heldLoopSample)
+                        sb.append(", \"heldLoopSample\": false")
+                    sb.append("}")
                 }
                 sb.append("]}")
                 if (ci < pattern.channels.size - 1) sb.append(",")

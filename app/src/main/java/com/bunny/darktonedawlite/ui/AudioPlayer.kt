@@ -510,6 +510,12 @@ class AudioPlayer(
                 val blockMs = BLOCK_FRAMES * 1000.0 / SAMPLE_RATE
                 val instant = (renderMs / blockMs * 100.0).toFloat()
                 cpuPercent = cpuPercent * 0.92f + instant * 0.08f
+                // Resource guard (v2.3.9): when rendering eats
+                // too much of the phone, shed simultaneous voices
+                // (40 -> 34/28/20) instead of starving the screen
+                // and audio thread in a dense chorus.
+                session.setVoiceCapForCpu(cpuPercent)
+                liveSession.setVoiceCapForCpu(cpuPercent)
                 }
                 renderFailures = 0
                 } catch (t: Throwable) {

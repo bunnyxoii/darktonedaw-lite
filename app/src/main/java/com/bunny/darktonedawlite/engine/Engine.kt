@@ -189,7 +189,11 @@ class RenderSession(
     fun stopVocalPlaybacks() {
         vocalPlaybacks.clear()
     }
-    private val stretchedVocalCache = HashMap<String, FloatArray>()
+    // Bounded (v2.3.9): speed/trim tweaks each made a new full-size
+    // copy and nothing ever evicted the old ones, so a long
+    // tweaking session piled up copies until the phone gave up.
+    private val stretchedVocalCache =
+        LinkedHashMap<String, FloatArray>(16, 0.75f, true)
 
     /**
      * A take's audio at its track speed, pitch kept by granular
@@ -216,9 +220,10 @@ class RenderSession(
         val key = clip.fileName + "|" + speed + "|" +
             clip.trimStartSec + "|" + clip.trimEndSec + "|" +
             System.identityHashCode(full) + "|" + raw.size
-        return stretchedVocalCache.getOrPut(key) {
-            StudioTools.timeStretch(raw, 1.0 / speed)
-        }
+        stretchedVocalCache[key]?.let { return it }
+        val stretched = StudioTools.timeStretch(raw, 1.0 / speed)
+        putBounded(stretchedVocalCache, key, stretched)
+        return stretched
     }
 
     private fun clipStartStep(clip: VocalClip, track: VocalTrack?): Double =
@@ -322,6 +327,10 @@ class RenderSession(
     }
 
     var vocalAudio: Map<String, FloatArray> = vocalAudio
+        set(value) {
+            field = value
+            stretchedVocalCache.clear()
+        }
 
     /** Imported audio clips: file name -> interleaved stereo 48 kHz. */
     var clipAudio: Map<String, FloatArray> = clipAudio
@@ -346,7 +355,8 @@ class RenderSession(
     private val liveVoices = HashMap<Long, Voice>()
     private val vocalPlaybacks = ArrayList<VocalPlayback>()
     private val clipPlaybacks = ArrayList<ClipPlayback>()
-    private val processedClipCache = HashMap<String, FloatArray>()
+    private val processedClipCache =
+        LinkedHashMap<String, FloatArray>(16, 0.75f, true)
     private var vocalInBuf = FloatArray(0)
     private var vocalOutBuf = FloatArray(0)
 
@@ -368,6 +378,23 @@ class RenderSession(
 
     private val scheduled = ArrayList<ScheduledNote>()
     private val pendingLive = ArrayList<LiveNote>()
+
+    /**
+     * Start a vocal take unless that exact take is already
+     * sounding: a take longer than the loop/song must not stack
+     * a fresh live processor on itself every cycle.
+     */
+    private fun addVocalPlayback(
+        clip: VocalClip, raw: FloatArray, posSamples: Int, track: VocalTrack?
+    ) {
+        if (vocalPlaybacks.any { it.clip === clip }) return
+        vocalPlaybacks.add(VocalPlayback(clip, raw, posSamples, track))
+    }
+
+    private fun addClipPlayback(audio: FloatArray, posSamples: Int, clip: AudioClip) {
+        if (clipPlaybacks.any { it.clip === clip }) return
+        clipPlaybacks.add(ClipPlayback(audio, posSamples, clip))
+    }
 
     fun samplesPerStep(): Double = SAMPLE_RATE * 60.0 / project.bpm.coerceIn(30.0, 300.0) / 4.0
 
@@ -395,9 +422,7 @@ class RenderSession(
                 if (offsetSteps > 0) {
                     val offsetSamples = (offsetSteps * samplesPerStep()).roundToInt()
                     if (offsetSamples < raw.size + SAMPLE_RATE * 2) {
-                        vocalPlaybacks.add(
-                            VocalPlayback(clip, raw, offsetSamples, track)
-                        )
+                        addVocalPlayback(clip, raw, offsetSamples, track)
                     }
                 }
             }
@@ -473,9 +498,7 @@ class RenderSession(
                 if (offsetSteps > 0) {
                     val offsetSamples = (offsetSteps * samplesPerStep()).roundToInt()
                     if (offsetSamples < raw.size + SAMPLE_RATE * 2) {
-                        vocalPlaybacks.add(
-                            VocalPlayback(clip, raw, offsetSamples, track)
-                        )
+                        addVocalPlayback(clip, raw, offsetSamples, track)
                     }
                 }
             }
@@ -488,7 +511,7 @@ class RenderSession(
                 if (offsetSteps > 0) {
                     val offsetSamples = (offsetSteps * samplesPerStep()).roundToInt()
                     if (offsetSamples < audio.size / 2) {
-                        clipPlaybacks.add(ClipPlayback(audio, offsetSamples, clip))
+                        addClipPlayback(audio, offsetSamples, clip)
                     }
                 }
             }
@@ -567,8 +590,74 @@ class RenderSession(
         return pattern?.channel(instrument) ?: Channel(instrument)
     }
 
+    /**
+     * Simultaneous-voice ceiling right now. Starts at
+     * [MAX_VOICES]; the realtime player lowers it when rendering
+     * is eating too much of the phone (see
+     * [ResourceGuards.voiceCapForCpu]) so a dense chorus sheds
+     * old voices instead of starving everything else.
+     */
+    @Volatile var voiceCap: Int = MAX_VOICES
+
+    /** Shed voices adaptively by render load (percent of real time). */
+    fun setVoiceCapForCpu(cpuPercent: Float) {
+        voiceCap = ResourceGuards.voiceCapForCpu(cpuPercent)
+    }
+
+    internal val activeVoiceCount: Int get() = voices.size
+    internal val processedClipCacheSize: Int get() = processedClipCache.size
+    internal val processedClipCacheFloats: Long
+        get() = processedClipCache.values.sumOf { it.size.toLong() }
+    internal val stretchedVocalCacheSize: Int get() = stretchedVocalCache.size
+    internal val stretchedVocalCacheFloats: Long
+        get() = stretchedVocalCache.values.sumOf { it.size.toLong() }
+    internal val vocalPlaybackCount: Int get() = vocalPlaybacks.size
+    internal val clipPlaybackCount: Int get() = clipPlaybacks.size
+
+    /**
+     * Put into a bounded cache: at most [MAX_CACHE_ENTRIES]
+     * entries and [MAX_CACHE_FLOATS] floats total, oldest
+     * (least recently used) evicted first. A single entry bigger
+     * than the whole budget is kept alone rather than dropped,
+     * so a long clip still plays from cache.
+     */
+    private fun putBounded(
+        cache: LinkedHashMap<String, FloatArray>, key: String, value: FloatArray
+    ) {
+        cache[key] = value
+        var total = cache.values.sumOf { it.size.toLong() }
+        val iter = cache.entries.iterator()
+        while (iter.hasNext() &&
+            (cache.size > MAX_CACHE_ENTRIES || total > MAX_CACHE_FLOATS)
+        ) {
+            val entry = iter.next()
+            if (entry.key == key) break
+            total -= entry.value.size
+            iter.remove()
+        }
+    }
+
+    /**
+     * Retrigger choke (v2.3.9): the same sound at the same note
+     * starting again (metal chugs, 16th bass, fast drums) fades
+     * the old voice out in ~30 ms instead of stacking another
+     * full processor chain on top of it. Held Tones, held live
+     * keys and previews are never choked, and a Held Tone or
+     * live key starting never chokes anything.
+     */
+    private fun chokeRetriggers(newVoice: Voice) {
+        if (newVoice.isHeldTone || newVoice.isLiveHeld || newVoice.isPreviewHeld) return
+        for (v in voices) {
+            if (v !== newVoice && !v.finished && !v.isReleased &&
+                !v.isHeldTone && !v.isLiveHeld && !v.isPreviewHeld &&
+                v.instrument == newVoice.instrument && v.midi == newVoice.midi
+            ) v.releaseQuick()
+        }
+    }
+
     private fun addVoice(voice: Voice) {
-        if (voices.size >= MAX_VOICES) {
+        val cap = voiceCap.coerceIn(1, MAX_VOICES)
+        while (voices.size >= cap) {
             // Steal the oldest voice that is not a held live note.
             var victim: Voice? = null
             for (v in voices) if (!v.isLiveHeld) { victim = v; break }
@@ -588,9 +677,10 @@ class RenderSession(
             "|" + clip.reversed + "|" + clip.stretch + "|" + clip.fadeInSec +
             "|" + clip.fadeOutSec +
             "|" + project.bpm
-        return processedClipCache.getOrPut(key) {
-            AudioTools.renderClip(clip, raw, project.bpm)
-        }
+        processedClipCache[key]?.let { return it }
+        val processed = AudioTools.renderClip(clip, raw, project.bpm)
+        putBounded(processedClipCache, key, processed)
+        return processed
     }
 
     /** Drop cached processed clips after an edit. Vocals are live now. */
@@ -661,7 +751,7 @@ class RenderSession(
                             if (clipStep >= startStep && clipStep < endStep) {
                                 val raw = vocalAudioFor(clip, track) ?: continue
                                 val offset = ((clipStep - startStep + offsetSteps) * sps).roundToInt()
-                                vocalPlaybacks.add(VocalPlayback(clip, raw, -offset, track))
+                                addVocalPlayback(clip, raw, -offset, track)
                             }
                         }
                     }
@@ -690,9 +780,7 @@ class RenderSession(
                         if (clipStep >= startStep && clipStep < endStep) {
                             val raw = vocalAudioFor(clip, track) ?: continue
                             val offset = ((clipStep - startStep + offsetSteps) * sps).roundToInt()
-                            vocalPlaybacks.add(
-                                VocalPlayback(clip, raw, -offset, track)
-                            )
+                            addVocalPlayback(clip, raw, -offset, track)
                         }
                     }
                     cycleStart += loop
@@ -722,7 +810,7 @@ class RenderSession(
                     if (clipStep >= startStep && clipStep < endStep) {
                         val audio = processedClip(clip) ?: continue
                         val offset = ((clipStep - startStep + offsetSteps) * sps).roundToInt()
-                        clipPlaybacks.add(ClipPlayback(audio, -offset, clip))
+                        addClipPlayback(audio, -offset, clip)
                     }
                 }
                 // Vocal clip starts.
@@ -733,9 +821,7 @@ class RenderSession(
                     if (clipStep >= startStep && clipStep < endStep) {
                         val raw = vocalAudioFor(clip, track) ?: continue
                         val offset = ((clipStep - startStep + offsetSteps) * sps).roundToInt()
-                        vocalPlaybacks.add(
-                            VocalPlayback(clip, raw, -offset, track)
-                        )
+                        addVocalPlayback(clip, raw, -offset, track)
                     }
                 }
                 if (!loopSong) break
@@ -935,6 +1021,7 @@ class RenderSession(
                 heldChannelOverride = s.channel
             )
             lastPitch[glideKey] = s.note.midi.toDouble()
+            chokeRetriggers(voice)
             val offset = s.offsetSamples.coerceIn(0, numSamples - 1)
             if (boundaryOffset > offset && voice.isHeldTone) {
                 voice.render(mixBuf, delayBus, reverbBus, chorusBus,
@@ -955,6 +1042,7 @@ class RenderSession(
                 sampleData = sampleFor(channel),
                 sampleRootOverride = sampleRootFor(channel)
             )
+            chokeRetriggers(voice)
             val offset = live.startSampleOffset.coerceIn(0, numSamples - 1)
             voice.render(mixBuf, delayBus, reverbBus, chorusBus, offset, numSamples - offset, duckBuf)
             if (!voice.finished) addVoice(voice)
@@ -1105,7 +1193,10 @@ class RenderSession(
     }
 
     companion object {
-        const val MAX_VOICES = 64
+        const val MAX_VOICES = ResourceGuards.MAX_VOICES
+        const val MAX_CACHE_ENTRIES = 16
+        /** ~32 MB of cached audio per cache, worst case. */
+        const val MAX_CACHE_FLOATS = 8_000_000L
     }
 }
 

@@ -117,6 +117,7 @@ import com.bunny.darktonedawlite.engine.VocalRecordMode
 import com.bunny.darktonedawlite.engine.VocalNaming
 import com.bunny.darktonedawlite.engine.VocalRecordModes
 import com.bunny.darktonedawlite.engine.AtomicSave
+import com.bunny.darktonedawlite.engine.ResourceGuards
 import com.bunny.darktonedawlite.engine.PatternGuard
 import com.bunny.darktonedawlite.engine.VocalStop
 import com.bunny.darktonedawlite.engine.WavIO
@@ -409,6 +410,21 @@ class MainActivity : Activity() {
     private val redoStack = mutableListOf<String>()
     private var lastUndoSnapshotAt = 0L
     private var restoringUndo = false
+    // Autosave file writes run on one background thread (v2.3.9):
+    // serialising stays on the UI thread so the snapshot is a
+    // consistent picture of the song, but the disk write no
+    // longer stalls the screen after every tweak. A sequence
+    // number under a lock means a slow older write can never
+    // land after — and overwrite — a newer one; flushes (pause,
+    // navigation) still write synchronously before returning.
+    private val autosaveWriteLock = Any()
+    private var autosaveSeq = 0L
+    private var autosaveWrittenSeq = 0L
+    private var lastAutosaveSnapshot: String? = null
+    private val autosaveWriter =
+        java.util.concurrent.Executors.newSingleThreadExecutor { r ->
+            Thread(r, "darktone-autosave").apply { isDaemon = true }
+        }
     private val mySounds = mutableListOf<UserSoundPreset>()
     private var bundledSamples: Map<InstrumentId, Pair<FloatArray, Int>> = emptyMap()
     private var cpuWarnedAt = 0L
@@ -1732,7 +1748,7 @@ class MainActivity : Activity() {
         val snapshot = EngineBridge.saveProject(project)
         if (undoStack.lastOrNull() != snapshot) {
             undoStack.add(snapshot)
-            if (undoStack.size > 30) undoStack.removeAt(0)
+            ResourceGuards.trimHistory(undoStack, redoStack)
         }
     }
 
@@ -5499,6 +5515,7 @@ class MainActivity : Activity() {
         }
         val current = undoStack.removeAt(undoStack.size - 1)
         redoStack.add(current)
+        ResourceGuards.trimHistory(undoStack, redoStack)
         restoringUndo = true
         try {
             val restored = EngineBridge.loadProject(undoStack.last())
@@ -5507,7 +5524,7 @@ class MainActivity : Activity() {
             loadMediaCache()
             player.updateProject(project, vocalAudio, clipAudio, sampleAudio)
             player.syncLivePattern(pattern)
-            AtomicSave.write(autosaveFile(), undoStack.last())
+            writeAutosaveSnapshot(undoStack.last(), sync = true)
             refreshContent()
             setStatus("Undone. Redo is in the Edit menu.")
         } catch (e: Exception) {
@@ -5525,6 +5542,7 @@ class MainActivity : Activity() {
             return
         }
         undoStack.add(snapshot)
+        ResourceGuards.trimHistory(undoStack, redoStack)
         restoringUndo = true
         try {
             project = EngineBridge.loadProject(snapshot)
@@ -5532,7 +5550,7 @@ class MainActivity : Activity() {
             loadMediaCache()
             player.updateProject(project, vocalAudio, clipAudio, sampleAudio)
             player.syncLivePattern(pattern)
-            AtomicSave.write(autosaveFile(), snapshot)
+            writeAutosaveSnapshot(snapshot, sync = true)
             refreshContent()
             setStatus("Redone.")
         } catch (e: Exception) {
@@ -6448,7 +6466,7 @@ class MainActivity : Activity() {
         }
     }
 
-    private fun autosave() {
+    private fun autosave(syncWrite: Boolean = false) {
         try {
             val snapshot = EngineBridge.saveProject(project)
             if (!restoringUndo) {
@@ -6456,15 +6474,20 @@ class MainActivity : Activity() {
                 if (now - lastUndoSnapshotAt > 2500) {
                     if (undoStack.lastOrNull() != snapshot) {
                         undoStack.add(snapshot)
-                        if (undoStack.size > 30) undoStack.removeAt(0)
                         redoStack.clear()
+                        // Count AND total size (v2.3.9): 30 whole-
+                        // song snapshots of a big song retained
+                        // tens of megabytes in a long session.
+                        ResourceGuards.trimHistory(undoStack, redoStack)
                     }
                     lastUndoSnapshotAt = now
                 }
             }
-            // Atomic: temp file + previous-good backup + swap, so a
-            // kill mid-write can never corrupt her song.
-            AtomicSave.write(autosaveFile(), snapshot)
+            // Nothing changed since the last write: skip the disk
+            // work entirely (navigation flushes hit this a lot).
+            if (snapshot != lastAutosaveSnapshot) {
+                writeAutosaveSnapshot(snapshot, sync = syncWrite)
+            }
             if (::savedText.isInitialized) savedText.text = "Saved ✓"
         } catch (t: Throwable) {
             // Autosave must never crash the app on the way out:
@@ -6481,8 +6504,39 @@ class MainActivity : Activity() {
      */
     private fun flushAutosave() {
         handler.removeCallbacks(autosaveRunnable)
-        autosave()
+        // Synchronous: pause/navigation must have the song on
+        // disk before returning, exactly as before.
+        autosave(syncWrite = true)
         savePreferences()
+    }
+
+    /**
+     * Write one autosave snapshot, on the background writer
+     * unless [sync]. Atomic (temp file + previous-good backup +
+     * swap) so a kill mid-write can never corrupt her song.
+     * Sequence-checked under a lock: an older queued write that
+     * runs late is dropped, never overwriting a newer song.
+     */
+    private fun writeAutosaveSnapshot(snapshot: String, sync: Boolean) {
+        val seq = synchronized(autosaveWriteLock) { ++autosaveSeq }
+        lastAutosaveSnapshot = snapshot
+        val write = {
+            synchronized(autosaveWriteLock) {
+                if (seq > autosaveWrittenSeq) {
+                    AtomicSave.write(autosaveFile(), snapshot)
+                    autosaveWrittenSeq = seq
+                }
+            }
+        }
+        if (sync) write() else autosaveWriter.execute {
+            try { write() } catch (t: Throwable) {
+                // A failed background write is retried by the
+                // next autosave/flush; never crash from here.
+                if (lastAutosaveSnapshot == snapshot) {
+                    lastAutosaveSnapshot = null
+                }
+            }
+        }
     }
 
     /**
@@ -6551,6 +6605,21 @@ class MainActivity : Activity() {
                     }
                 }
             }
+        }
+    }
+
+    /**
+     * A vocal's audio, loading it from disk if the pruned cache
+     * does not hold it (library vocals the song does not use).
+     */
+    private fun vocalAudioOnDemand(fileName: String): FloatArray? {
+        vocalAudio[fileName]?.let { return it }
+        val file = File(vocalsDir(), fileName)
+        if (!file.exists()) return null
+        return try {
+            EngineBridge.readWav(file.readBytes()).also { vocalAudio[fileName] = it }
+        } catch (e: Exception) {
+            null
         }
     }
 
@@ -10759,7 +10828,7 @@ class MainActivity : Activity() {
 
     private fun bakeVocalAsNewClip(fileName: String) {
         loadVocalCache()
-        val input = vocalAudio[fileName]
+        val input = vocalAudioOnDemand(fileName)
         if (input == null) {
             setStatus("That vocal recording could not be found on the phone.")
             return
@@ -10808,7 +10877,7 @@ class MainActivity : Activity() {
 
     private fun exportAdjustedVocalWav(fileName: String) {
         loadVocalCache()
-        val input = vocalAudio[fileName]
+        val input = vocalAudioOnDemand(fileName)
         if (input == null) {
             setStatus("That vocal recording could not be found on the phone.")
             return
@@ -10905,9 +10974,10 @@ class MainActivity : Activity() {
             }
             for (file in files) {
                 val seconds = try {
+                    // Read for the length only; do not retain every
+                    // library vocal in memory just for listing it.
                     val audio = vocalAudio[file.name]
                         ?: EngineBridge.readWav(file.readBytes())
-                            .also { vocalAudio[file.name] = it }
                     audio.size / AudioPlayer.SAMPLE_RATE
                 } catch (e: Exception) {
                     0
@@ -10962,7 +11032,7 @@ class MainActivity : Activity() {
             return
         }
         loadVocalCache()
-        val input = vocalAudio[fileName]
+        val input = vocalAudioOnDemand(fileName)
         if (input == null) {
             setStatus("That vocal recording could not be found on the phone.")
             return
@@ -11647,7 +11717,7 @@ class MainActivity : Activity() {
     ) {
         stopPreview()
         loadVocalCache()
-        val input = vocalAudio[fileName]
+        val input = vocalAudioOnDemand(fileName)
         if (input == null) {
             setStatus("That vocal recording could not be found on the phone.")
             return
@@ -12746,6 +12816,20 @@ class MainActivity : Activity() {
 
     /** Load every referenced media file (vocals mono, clips stereo, samples mono). */
     private fun loadMediaCache() {
+        // Prune first (v2.3.9): these caches only ever grew, so
+        // every song/vocal/clip/sample touched in a long session
+        // stayed in memory. Keep only what this song references
+        // (plus the newest vocal, which previews rely on); files
+        // stay on disk and reload on demand.
+        val keepVocals = project.vocalClips.map { it.fileName }.toMutableSet()
+        lastVocalFile?.let { keepVocals.add(it) }
+        vocalAudio.keys.retainAll(keepVocals)
+        clipAudio.keys.retainAll(project.audioClips.map { it.fileName }.toSet())
+        sampleAudio.keys.retainAll(
+            project.patterns.flatMap { pat ->
+                pat.channels.mapNotNull { it.sampleFileName }
+            }.toSet()
+        )
         loadVocalCache()
         for (clip in project.audioClips) {
             if (clipAudio.containsKey(clip.fileName)) continue
