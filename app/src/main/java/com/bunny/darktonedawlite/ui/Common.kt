@@ -208,6 +208,42 @@ object Names {
         "SIREN_RIOT" ->
             "Siren riot: pitched highest, telephone/megaphone edge and " +
                 "crunch — like a siren screaming through a riot speaker."
+        "HARPY_SCREAM" ->
+            "Harpy scream: voice pitched way up, formant up a little, " +
+                "hard-clipped and wide with echo. Record quieter than you think."
+        "WITCH_SHRIEK" ->
+            "Witch shriek: pitched up an octave-ish, small sharp formant, " +
+                "wavefolded with big reverb and delay."
+        "DEMON_SHRIEK" ->
+            "Demon shriek: high pitch but a huge dropped formant and a " +
+                "deep monster layer — high and enormous at once."
+        "MONSTER_SHRIEK" ->
+            "Monster shriek: full cluster, fuzz, ring and bitcrush over " +
+                "an octave-down monster. The biggest, nastiest shriek."
+        "TORN_THROAT_SCREAM" ->
+            "Torn throat scream: ripped hard-clip distortion and bitcrush, " +
+                "words still tearing through."
+        "AIR_RAID_SCREAM" ->
+            "Air raid scream: pitched up a whole octave, siren-bright, " +
+                "with chorus, delay and reverb swirling around it."
+        "AGGROTECH_SCREAM" ->
+            "Aggrotech scream: high cluster shriek, fuzz, vocoder edge, " +
+                "ring and bitcrush — harsh and high, not deep."
+        "HELLEKTRO_SHRIEK" ->
+            "Hellektro shriek: the classic pitch cluster pushed up into " +
+                "a shriek, wide chorus, dotted echo, dark reverb."
+        "HARSH_EBM_SCREAM" ->
+            "Harsh EBM scream: dry, barked and hard-clipped, words " +
+                "punching through over a stomping beat."
+        "TERROR_EBM_SHRIEK" ->
+            "Terror EBM shriek: wavefolded high shriek with flanger, " +
+                "ring and big dark space."
+        "INDUSTRIAL_SHRIEK" ->
+            "Industrial shriek: bitcrushed factory metal, ring clang " +
+                "and fuzz at shriek pitch."
+        "DARK_ELECTRO_SCREAM" ->
+            "Dark electro scream: tube-screamed shriek in a huge dark " +
+                "hall, long echo, air on top."
         else ->
             "A vocal effect preset. Use the adjustment sliders to shape it: " +
                 "Pitch and Tone at the top, then Cluster, Monster, Grit, " +

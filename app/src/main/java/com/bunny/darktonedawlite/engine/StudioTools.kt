@@ -49,7 +49,7 @@ object StudioTools {
                 norm += frame[i] * frame[i]
             }
             val score = if (norm > 0) corr / norm else 0.0
-            if (score > bestCorr * 0.92) { bestLag = lag; break }
+            if (score > bestCorr * 0.98) { bestLag = lag; break }
         }
         // Parabolic interpolation for cents accuracy.
         fun corrAt(lag: Int): Double {
@@ -94,15 +94,20 @@ object StudioTools {
      */
     fun pitchCorrect(
         input: FloatArray, sampleRate: Int, rootPc: Int, minor: Boolean,
-        strength: Float, speed: Float
+        strength: Float, speed: Float, keepFormant: Boolean = false
     ): FloatArray {
         if (strength <= 0.001f || input.isEmpty()) return input.copyOf()
         val frameSize = 2048
         val hop = 512
         val out = FloatArray(input.size)
-        val windowSum = FloatArray(input.size)
         var smoothedShift = 0.0
         val smoothCoeff = 1.0 - speed.coerceIn(0f, 1f) * 0.92
+        // One continuous shifter: the note glides/snaps without the
+        // phase restarting every frame.
+        val shifter = PitchShifter(0.0, sampleRate)
+        val shelf1 = Biquad(sampleRate)
+        val shelf2 = Biquad(sampleRate)
+        var lastShelfShift = Double.NaN
         var start = 0
         while (start < input.size) {
             val frame = FloatArray(frameSize)
@@ -116,18 +121,26 @@ object StudioTools {
                 shiftSemis = (target - midi) * strength
             }
             smoothedShift += (shiftSemis - smoothedShift) * smoothCoeff
-            val shifter = PitchShifter(smoothedShift, sampleRate)
-            val shifted = FloatArray(frameSize)
-            for (i in 0 until frameSize) shifted[i] = shifter.process(frame[i])
-            for (i in 0 until copyLen) {
-                val w = 0.5 - 0.5 * cos(2 * PI * i / frameSize)
-                out[start + i] += (shifted[i] * w).toFloat()
-                windowSum[start + i] += w.toFloat()
+            shifter.semitones = smoothedShift
+            if (keepFormant &&
+                (lastShelfShift.isNaN() ||
+                    abs(smoothedShift - lastShelfShift) > 0.01)) {
+                // Keep voice size: shelf pair opposite the tuning
+                // shift, so the throat size stays put while the
+                // note snaps to the scale (honest approximation).
+                shelf1.setPeaking(900.0, 0.7, -smoothedShift * 1.6)
+                shelf2.setPeaking(2600.0, 0.7, smoothedShift * 1.2)
+                lastShelfShift = smoothedShift
+            }
+            val n = minOf(hop, input.size - start)
+            for (i in 0 until n) {
+                var v = shifter.process(input[start + i])
+                if (keepFormant && abs(smoothedShift) > 0.01) {
+                    v = shelf2.process(shelf1.process(v))
+                }
+                out[start + i] = v
             }
             start += hop
-        }
-        for (i in out.indices) {
-            if (windowSum[i] > 0.001f) out[i] /= windowSum[i]
         }
         return out
     }

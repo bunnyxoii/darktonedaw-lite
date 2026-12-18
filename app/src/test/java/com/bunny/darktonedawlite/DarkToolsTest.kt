@@ -21,7 +21,7 @@ class DarkToolsTest {
         assertEquals(46, InstrumentId.values().count {
             it.category == InstrumentCategory.HELLEKTRO
         })
-        assertEquals(36, VocalPreset.values().size) // 23 + 7 mid/high screams + 6 v2.3
+        assertEquals(48, VocalPreset.values().size) // 36 + 6 high screams + 6 genre screams (3.22)
     }
 
     @Test fun newInstrumentsRenderAudibleAndFinite() {

@@ -107,6 +107,9 @@ import com.bunny.darktonedawlite.engine.StepInputState
 import com.bunny.darktonedawlite.engine.Pattern
 import com.bunny.darktonedawlite.engine.Project
 import com.bunny.darktonedawlite.engine.LiveVocalProcessor
+import com.bunny.darktonedawlite.engine.LiveVocalStackProcessor
+import com.bunny.darktonedawlite.engine.VocalEffectLayer
+import com.bunny.darktonedawlite.engine.VocalStack
 import com.bunny.darktonedawlite.engine.bakeAdjustedVocal
 import com.bunny.darktonedawlite.engine.ProjectIO
 import com.bunny.darktonedawlite.engine.UserVocalPreset
@@ -467,6 +470,8 @@ class MainActivity : Activity() {
     private lateinit var vocalParams: VocalParams
     private var lastVocalFile: String? = null
     private var currentUserPresetName: String? = null
+    /** Which effect layer the voice sliders shape (-1 = none yet). */
+    private var stackEditIndex = -1
     private var vocalStartBar = 0
     // Vocal tracks (v2.3): chosen track new takes record onto.
     private var selectedVocalTrackId = 1
@@ -2440,7 +2445,7 @@ class MainActivity : Activity() {
      * THE full vocal panel, on the Grid (v2.3.6, Bunny Dec 17):
      * selecting a vocal row (its name or Adjust button) or a vocal
      * block opens the SAME vocal adjustments as the Vocals page —
-     * all 36 presets + My presets, pitch/tone, every macro,
+     * all 48 presets + My presets, pitch/tone, every macro,
      * distortion, reverb/delay/EQ, the whole Vocal Rack inline,
      * volume/pan/mute/solo, timing/speed, Save Vocals This Way,
      * Save My Version and My Vocals — for THIS vocal row. The
@@ -2858,6 +2863,11 @@ class MainActivity : Activity() {
             confirmRemoveVocalRow(track)
         })
 
+        // ---- Effect layers: stack changes on top (3.22) ----
+        for (view in vocalStackViews(track) {
+            dialog.dismiss(); showVocalRowAdjust(track, clip)
+        }) sliders.addView(view)
+
         // ---- Shape the voice: pitch/tone + every macro ----
         sliders.addView(label("Shape the voice", 18f, bold = true))
         for (view in pitchToneSliderViews()) sliders.addView(view)
@@ -3263,7 +3273,7 @@ class MainActivity : Activity() {
         views.add(hint(
             "Tap a vocal row name, its 🎤 Voice button, or a vocal " +
                 "block on the grid for the full Vocals-page panel: " +
-                "36 presets, pitch/tone, every effect, Save Vocals " +
+                "48 presets, pitch/tone, every effect, Save Vocals " +
                 "This Way and My Vocals. Every change is heard " +
                 "immediately while the music plays."
         ))
@@ -6308,6 +6318,85 @@ class MainActivity : Activity() {
         macro("Space (reverb / delay)", { vocalParams.space },
             { vocalParams.space = it },
             "Space: echo and dark reverb around the voice.")
+        // Each effect its own knob (3.22), heard live. Until moved,
+        // a knob follows the preset; moving it takes over just
+        // that one effect. The slider starts at the preset amount.
+        fun ownKnob(name: String, effective: () -> Float,
+                    set: (Float) -> Unit, help: String) {
+            views.add(sliderRow(
+                name, (effective().coerceIn(0f, 1f) * 100).roundToInt(),
+                { "$it%" }
+            ) {
+                set(it / 100f)
+                applyVocalTweaksToClip()
+            })
+            views.add(hint(help))
+        }
+        ownKnob("Chorus",
+            { if (vocalParams.chorusAmount >= 0f) vocalParams.chorusAmount
+              else VocalChain.configFor(vocalPreset).chorusMix },
+            { vocalParams.chorusAmount = it },
+            "Chorus: thickens the voice like several voices at once. " +
+                "Its own knob — move it and only the chorus changes.")
+        ownKnob("Reverb",
+            { if (vocalParams.reverbAmount >= 0f) vocalParams.reverbAmount
+              else vocalParams.space },
+            { vocalParams.reverbAmount = it },
+            "Reverb: the dark room around the voice, on its own knob " +
+                "separate from delay.")
+        ownKnob("Delay / Echo",
+            { if (vocalParams.delayAmount >= 0f) vocalParams.delayAmount
+              else vocalParams.space },
+            { vocalParams.delayAmount = it },
+            "Delay / Echo: repeats of your voice in time with the " +
+                "tempo, on its own knob separate from reverb.")
+        ownKnob("Ring Mod (robot metal)",
+            { if (vocalParams.ringModAmount >= 0f) vocalParams.ringModAmount
+              else (vocalParams.metal *
+                  VocalChain.configFor(vocalPreset).metalScale / 0.45f)
+                  .coerceIn(0f, 1f) },
+            { vocalParams.ringModAmount = it },
+            "Ring Mod: metallic robot clang, on its own knob " +
+                "separate from bitcrush.")
+        ownKnob("Bitcrush (crunchy digital)",
+            { if (vocalParams.bitcrushAmount >= 0f) vocalParams.bitcrushAmount
+              else (vocalParams.metal *
+                  VocalChain.configFor(vocalPreset).metalScale / 0.45f)
+                  .coerceIn(0f, 1f) },
+            { vocalParams.bitcrushAmount = it },
+            "Bitcrush: crushed, crunchy digital edges, on its own " +
+                "knob separate from ring mod.")
+        views.add(btn(
+            "Distortion kind: ${vocalParams.distortionType.displayName} ▾", 17f
+        ) { button ->
+            showChoice("Vocal distortion kind",
+                com.bunny.darktonedawlite.engine.DistortionType.values()
+                    .map { it.displayName }) { index ->
+                vocalParams.distortionType =
+                    com.bunny.darktonedawlite.engine.DistortionType
+                        .values()[index]
+                (button as? Button)?.text =
+                    "Distortion kind: " +
+                        "${vocalParams.distortionType.displayName} ▾"
+                applyVocalTweaksToClip()
+            }
+        })
+        views.add(hint(
+            "Distortion kind: fuzz, crunch, harsh clip, bitcrush, " +
+                "wavefold and more — pick the flavour, the Distortion " +
+                "slider sets how much. Heard live. Every knob here can " +
+                "be baked into a layer with Effect Layers above."
+        ))
+        macro("Pitch Fix strength",
+            { vocalParams.correctionStrength },
+            { vocalParams.correctionStrength = it },
+            "Pitch Fix / Tune: snaps your note to the song key " +
+                "(key and scale are in the Vocal Rack). 0 = off.")
+        macro("Pitch Fix speed (natural → hard-tune robot)",
+            { vocalParams.correctionSpeed },
+            { vocalParams.correctionSpeed = it },
+            "Left = natural, smooth tuning. Right = hard-tune robot, " +
+                "instant snap. Heard live; stackable and bakeable.")
         macro("Words", { EngineBridge.getWords(vocalParams) },
             { EngineBridge.setWords(vocalParams, it) },
             "Words: how clear and understandable your words stay. " +
@@ -6332,18 +6421,18 @@ class MainActivity : Activity() {
                     name, (get() * 100).roundToInt(), { "$it%" }
                 ) { set(it / 100f); applyVocalTweaksToClip() })
             }
-            views.add(label("Pitch Correction (generic, scale-aware)", 18f, bold = true))
-            pct("Correction strength", { params.correctionStrength }) {
+            views.add(label("Pitch Fix / Tune (snap to the song key)", 18f, bold = true))
+            pct("Pitch Fix strength (how hard it snaps)", { params.correctionStrength }) {
                 params.correctionStrength = it
             }
-            pct("Correction speed (natural → hard robot)", { params.correctionSpeed }) {
+            pct("Pitch Fix speed (natural → hard-tune robot)", { params.correctionSpeed }) {
                 params.correctionSpeed = it
             }
             views.add(btn(
                 "Key: ${Names.ROOT_NAMES[params.correctionKey]} " +
                     "${if (params.correctionMinor) "Minor" else "Major"} ▾", 17f
             ) { button ->
-                showChoice("Song key for pitch correction",
+                showChoice("Pitch Fix: song key and scale",
                     Names.ROOT_NAMES.flatMap { listOf("$it Minor", "$it Major") }
                 ) { index ->
                     params.correctionKey = index / 2
@@ -6354,20 +6443,39 @@ class MainActivity : Activity() {
                     applyVocalTweaksToClip()
                 }
             })
-            views.add(btn("Correction preset ▾", 17f) {
-                showChoice("Pitch Correction presets", listOf(
-                    "Clean & Natural", "Pop Polish", "Hard Tune Robot", "Emo Clean"
+            views.add(btn("Pitch Fix mode: Natural / Hard-Tune Robot ▾", 17f) {
+                showChoice("Pitch Fix / Tune mode", listOf(
+                    "Natural (gentle, keeps voice size)", "Gentle Tune", "Hard-Tune Robot (instant snap)", "Emo Clean Tune"
                 )) { index ->
                     when (index) {
-                        0 -> { params.correctionStrength = 0.45f; params.correctionSpeed = 0.25f }
-                        1 -> { params.correctionStrength = 0.75f; params.correctionSpeed = 0.55f }
-                        2 -> { params.correctionStrength = 1f; params.correctionSpeed = 0.98f }
-                        3 -> { params.correctionStrength = 0.35f; params.correctionSpeed = 0.2f }
+                        0 -> { params.correctionStrength = 0.5f; params.correctionSpeed = 0.25f; params.correctionKeepFormant = true }
+                        1 -> { params.correctionStrength = 0.75f; params.correctionSpeed = 0.55f; params.correctionKeepFormant = true }
+                        2 -> { params.correctionStrength = 1f; params.correctionSpeed = 0.98f; params.correctionKeepFormant = false }
+                        3 -> { params.correctionStrength = 0.35f; params.correctionSpeed = 0.2f; params.correctionKeepFormant = true }
                     }
                     applyVocalTweaksToClip()
-                    setStatus("Pitch Correction preset set. Close and reopen to see sliders.")
+                    setStatus("Pitch Fix mode set — heard live. Close and reopen to see sliders.")
                 }
             })
+            views.add(btn(
+                "Pitch Fix keep voice size (formant): " +
+                    "${if (params.correctionKeepFormant) "Yes" else "No"} ▾", 17f
+            ) { button ->
+                showChoice("Keep voice size while Pitch Fix tunes?",
+                    listOf("Yes — keep my voice size", "No — let it shift")) { index ->
+                    params.correctionKeepFormant = index == 0
+                    (button as? Button)?.text =
+                        "Pitch Fix keep voice size (formant): " +
+                            "${if (params.correctionKeepFormant) "Yes" else "No"} ▾"
+                    applyVocalTweaksToClip()
+                }
+            })
+            views.add(hint(
+                "Pitch Fix / Tune snaps your note to the song key above. " +
+                    "Strength = how hard it snaps, Speed = natural and " +
+                    "smooth or hard-tune robot. It works live, as a layer " +
+                    "in Effect Layers, and baked into a take."
+            ))
             views.add(label("Cleanup", 18f, bold = true))
             pct("Noise gate", { params.gateAmount }) { params.gateAmount = it }
             pct("De-esser (tame harsh S sounds)", { params.deEss }) { params.deEss = it }
@@ -6410,14 +6518,14 @@ class MainActivity : Activity() {
                 applyVocalTweaksToClip()
             })
             views.add(sliderRow(
-                "Formant (voice size)",
-                ((params.formantShift + 6) / 10 * 100).roundToInt(),
+                "Formant (voice size, separate from Pitch)",
+                ((params.formantShift + 6) / 12 * 100).roundToInt(),
                 { percent ->
-                    val semis = (percent / 100.0 * 10 - 6).roundToInt()
+                    val semis = (percent / 100.0 * 12 - 6).roundToInt()
                     if (semis == 0) "Normal" else "%+d".format(semis)
                 }
             ) { percent ->
-                params.formantShift = (percent / 100.0 * 10 - 6).roundToInt().toDouble()
+                params.formantShift = (percent / 100.0 * 12 - 6).roundToInt().toDouble()
                 applyVocalTweaksToClip()
             })
             views.add(hint("Formant is approximated with tone shaping in this version."))
@@ -10589,6 +10697,9 @@ class MainActivity : Activity() {
         }
         views.add(hint(Names.vocalPresetDescription(vocalPreset)))
 
+        for (view in vocalStackViews(selectedVocalTrack()) {
+            refreshContent()
+        }) views.add(view)
         views.add(label("Shape the voice", 18f, bold = true))
         views.addAll(pitchToneSliderViews())
         views.addAll(vocalMacroViews(includeDistortion = true))
@@ -10909,6 +11020,18 @@ class MainActivity : Activity() {
         // export/stems all carry the same sound. Other vocal
         // rows keep their own sound, untouched.
         val track = selectedVocalTrack()
+        // With effect layers, the sliders shape the layer picked
+        // with "Adjust This Layer" (the newest one by default).
+        if (track.effectStack.isNotEmpty()) {
+            if (stackEditIndex !in track.effectStack.indices) {
+                stackEditIndex = track.effectStack.lastIndex
+            }
+            val layer = track.effectStack[stackEditIndex]
+            layer.preset = vocalPreset
+            layer.params = vocalParams.copy()
+            layer.name = currentUserPresetName
+                ?: Names.vocalPreset(vocalPreset)
+        }
         VocalGridRows.applyPanelSettings(
             project, track, vocalPreset, vocalParams)
         scheduleAutosave()
@@ -10955,6 +11078,285 @@ class MainActivity : Activity() {
      * song (original recording file kept safe), save it as a named
      * voice preset, and/or export the adjusted vocal as a WAV.
      */
+
+    // ---- Vocal effect layers (3.22): change it, then change it MORE ----
+
+    /** Layers to bake/hear: the stack, or the current sound as one layer. */
+    private fun currentStackLayers(track: VocalTrack): List<VocalEffectLayer> =
+        if (track.effectStack.isNotEmpty()) VocalStack.copyOf(track.effectStack)
+        else listOf(
+            VocalEffectLayer(
+                currentUserPresetName ?: Names.vocalPreset(vocalPreset),
+                vocalPreset, vocalParams.copy()
+            )
+        )
+
+    /**
+     * The Effect Layers box, built once and shown in BOTH the grid
+     * vocal panel and the Vocals tab. Plain big buttons: add another
+     * effect (or a saved preset) on top, move layers up/down,
+     * bypass, remove, adjust one layer with the sliders, play the
+     * whole stack, and Apply/Bake into a new take. [reopen] redraws
+     * whichever panel is showing.
+     */
+    private fun vocalStackViews(
+        track: VocalTrack, reopen: () -> Unit
+    ): List<View> {
+        val views = mutableListOf<View>()
+        views.add(label(
+            "🎤 Effect Layers — change your voice, then change it MORE on top",
+            19f, bold = true))
+        views.add(hint(
+            "Layer 1 changes your recording. Layer 2 changes THAT sound. " +
+                "Layer 3 changes it again, and so on — the order matters. " +
+                "Your original recording is never changed. Play the vocal " +
+                "and every layer is heard live, in order, while you tweak."
+        ))
+        if (track.effectStack.isEmpty()) {
+            views.add(hint(
+                "No layers yet — you are hearing one sound: " +
+                    "${currentUserPresetName ?: Names.vocalPreset(vocalPreset)}. " +
+                    "Tap Add Another Effect On Top and that sound becomes " +
+                    "Layer 1, with the new effect as Layer 2 on top of it."
+            ))
+        }
+        for ((index, layer) in track.effectStack.withIndex()) {
+            val shaping = index == stackEditIndex
+            views.add(label(
+                "Layer ${index + 1}: ${layer.name}" +
+                    (if (layer.bypass) "  (BYPASSED — skipped)" else "") +
+                    (if (shaping) "  ← sliders shape this layer" else ""),
+                18f, bold = true))
+            views.add(row(
+                btn("⬆ Move Up (earlier)", 16f) {
+                    if (VocalStack.moveLayer(track.effectStack, index, -1)) {
+                        if (stackEditIndex == index) stackEditIndex--
+                        else if (stackEditIndex == index - 1) stackEditIndex++
+                        applyVocalTweaksToClip(); reopen()
+                        setStatus("Layer ${index + 1} moved earlier. " +
+                            "Order changes the sound — play it and hear.")
+                    } else setStatus("That layer is already first.")
+                },
+                btn("⬇ Move Down (later)", 16f) {
+                    if (VocalStack.moveLayer(track.effectStack, index, 1)) {
+                        if (stackEditIndex == index) stackEditIndex++
+                        else if (stackEditIndex == index + 1) stackEditIndex--
+                        applyVocalTweaksToClip(); reopen()
+                        setStatus("Layer ${index + 1} moved later, on top " +
+                            "of the next one. Play it and hear the change.")
+                    } else setStatus("That layer is already last (on top).")
+                }
+            ))
+            views.add(row(
+                btn(
+                    if (layer.bypass) "▶ Bypass: ON — tap to hear this layer"
+                    else "⏸ Bypass This Layer (skip it, keep it)", 16f
+                ) {
+                    VocalStack.setBypass(
+                        track.effectStack, index, !layer.bypass)
+                    applyVocalTweaksToClip(); reopen()
+                    setStatus(
+                        if (layer.bypass)
+                            "Layer ${index + 1} bypassed — skipped, but kept " +
+                                "in the list. The other layers still play."
+                        else "Layer ${index + 1} is back on.")
+                },
+                btn("🎚 Adjust This Layer With Sliders", 16f) {
+                    stackEditIndex = index
+                    vocalPreset = layer.preset
+                    vocalParams = layer.params.copy()
+                    currentUserPresetName =
+                        if (layer.name == Names.vocalPreset(layer.preset)) null
+                        else layer.name
+                    applyVocalTweaksToClip(); reopen()
+                    setStatus("The voice sliders now shape Layer " +
+                        "${index + 1} (${layer.name}) — heard live.")
+                }
+            ))
+            views.add(btn("✕ Remove Layer ${index + 1} (${layer.name})", 16f) {
+                VocalStack.removeLayer(track.effectStack, index)
+                if (stackEditIndex >= track.effectStack.size) {
+                    stackEditIndex = track.effectStack.lastIndex
+                }
+                if (track.effectStack.isNotEmpty() &&
+                    stackEditIndex in track.effectStack.indices) {
+                    val edit = track.effectStack[stackEditIndex]
+                    vocalPreset = edit.preset
+                    vocalParams = edit.params.copy()
+                }
+                applyVocalTweaksToClip(); reopen()
+                setStatus("Layer removed. Your recording and the other " +
+                    "layers are untouched.")
+            })
+        }
+        val addButton = btn("＋ Add Another Effect On Top ▾", 19f) {
+            if (track.effectStack.size >= VocalStack.MAX_LAYERS) {
+                setStatus("That is ${VocalStack.MAX_LAYERS} layers — " +
+                    "plenty. Bake them into a new take, then add more " +
+                    "layers on top of the baked take.")
+            } else {
+                showVocalPresetChoice { preset, params, userName ->
+                    // First add: the sound she already has becomes
+                    // Layer 1, the new effect goes on top of it.
+                    if (track.effectStack.isEmpty()) {
+                        VocalStack.addLayer(
+                            track.effectStack,
+                            currentUserPresetName
+                                ?: Names.vocalPreset(vocalPreset),
+                            vocalPreset, vocalParams)
+                    }
+                    val name = userName?.let { "My preset: $it" }
+                        ?: Names.vocalPreset(preset)
+                    if (!VocalStack.addLayer(
+                            track.effectStack, name, preset, params)) {
+                        setStatus("Layer list is full — bake first, " +
+                            "then add more on the baked take.")
+                        return@showVocalPresetChoice
+                    }
+                    stackEditIndex = track.effectStack.lastIndex
+                    vocalPreset = preset
+                    vocalParams = params.copy()
+                    currentUserPresetName = userName
+                    applyVocalTweaksToClip()
+                    reopen()
+                    setStatus("$name added on top as Layer " +
+                        "${track.effectStack.size}. It changes the sound " +
+                        "under it. The sliders shape this new layer — " +
+                        "play the vocal and tweak it live.")
+                }
+            }
+        }
+        addButton.minHeight = dp(64)
+        views.add(addButton)
+        views.add(btn("＋ Add Current Sound As A Layer", 17f) {
+            val name = currentUserPresetName
+                ?: Names.vocalPreset(vocalPreset)
+            if (VocalStack.addLayer(
+                    track.effectStack, name, vocalPreset, vocalParams)) {
+                stackEditIndex = track.effectStack.lastIndex
+                applyVocalTweaksToClip(); reopen()
+                setStatus("Current sound added as Layer " +
+                    "${track.effectStack.size}. Add another effect on " +
+                    "top, or bake when it sounds right.")
+            } else {
+                setStatus("That is ${VocalStack.MAX_LAYERS} layers — " +
+                    "bake them into a new take, then add more.")
+            }
+        })
+        views.add(btn("▶ Play Whole Stack (hear every layer)", 18f) {
+            val fileName = VocalGridRows.blocksOnRow(project, track.id)
+                .firstOrNull { !it.mute }?.fileName ?: lastVocalFile
+            if (fileName == null) {
+                setStatus("Record your voice first, then play the stack.")
+            } else {
+                lastVocalFile = fileName
+                playVocalWithChain(fileName, { vocalPreset }, { vocalParams })
+            }
+        })
+        val bakeButton = btn(
+            "✔ Apply / Bake Layers Into A New Vocal Take", 19f) {
+            bakeStackAsNewTake(track, reopen)
+        }
+        bakeButton.minHeight = dp(68)
+        views.add(bakeButton)
+        views.add(hint(
+            "Bake makes a NEW vocal take with every layer cooked in, " +
+                "in order. The original take stays in the song, muted " +
+                "so they do not double — unmute it any time. Then add " +
+                "more layers on top of the baked take and bake again, " +
+                "as many times as you want."
+        ))
+        return views
+    }
+
+    /**
+     * Apply/Bake: render the whole stack into a new vocal take on
+     * the same row. Original take kept (muted), stack cleared so
+     * new layers start fresh on the baked sound.
+     */
+    private fun bakeStackAsNewTake(track: VocalTrack, reopen: () -> Unit) {
+        loadVocalCache()
+        val originalClip = VocalGridRows.blocksOnRow(project, track.id)
+            .firstOrNull { !it.mute }
+            ?: project.vocalClips.firstOrNull { it.fileName == lastVocalFile }
+        val fileName = originalClip?.fileName ?: lastVocalFile
+        if (fileName == null) {
+            setStatus("Record or load a vocal first, add layers, then bake.")
+            return
+        }
+        val input = vocalAudioOnDemand(fileName)
+        if (input == null) {
+            setStatus("That vocal recording could not be found on the phone.")
+            return
+        }
+        val layers = currentStackLayers(track)
+        val layerNames = layers.filter { !it.bypass }
+            .joinToString(" + ") { it.name }
+        setStatus("Baking ${layers.count { !it.bypass }} layer(s) " +
+            "into a new vocal take...")
+        Thread({
+            try {
+                val stereo = VocalStack.bake(input, layers, project.bpm)
+                val mono = VocalStack.mixDown(stereo)
+                handler.post {
+                    val bakedName = uniqueMediaName(
+                        vocalsDir(), "Baked vocal layers.wav")
+                    File(vocalsDir(), bakedName)
+                        .writeBytes(EngineBridge.writeWav(mono, 1))
+                    vocalAudio[bakedName] = mono
+                    // Keep the original take's own stack on it, so
+                    // unmuting it later hears its layers again.
+                    val originalStack = originalClip?.let {
+                        VocalStack.copyOf(it.effectStack)
+                    }
+                    val bakedClip = VocalClip(
+                        fileName = bakedName,
+                        startBar = originalClip?.startBar ?: vocalStartBar,
+                        preset = VocalPreset.CLEAN,
+                        volume = originalClip?.volume ?: 0.9f,
+                        params = VocalChain.paramsFor(VocalPreset.CLEAN),
+                        trackId = track.id,
+                        mute = false,
+                        solo = originalClip?.solo ?: false,
+                        startStepOffset = originalClip?.startStepOffset ?: 0.0,
+                        durationSteps = originalClip?.durationSteps ?: 0.0
+                    )
+                    project.vocalClips.add(bakedClip)
+                    if (originalClip != null) originalClip.mute = true
+                    // Fresh start on the baked sound.
+                    track.effectStack.clear()
+                    stackEditIndex = -1
+                    vocalPreset = VocalPreset.CLEAN
+                    vocalParams = VocalChain.paramsFor(VocalPreset.CLEAN)
+                    currentUserPresetName = null
+                    lastVocalFile = bakedName
+                    selectedVocalBlock = bakedClip
+                    applyVocalTweaksToClip()
+                    if (originalClip != null && originalStack != null) {
+                        originalClip.effectStack.clear()
+                        originalClip.effectStack.addAll(originalStack)
+                    }
+                    refreshPlayerMedia()
+                    scheduleAutosave()
+                    reopen()
+                    setStatus(
+                        "Baked into a new take \"$bakedName\" " +
+                            "($layerNames). Your original take is kept " +
+                            "in the song, muted — unmute it any time, " +
+                            "nothing was changed or deleted. Now add " +
+                            "more layers on top of the baked take and " +
+                            "bake again whenever you want.")
+                }
+            } catch (e: Exception) {
+                handler.post {
+                    setStatus("Baking the layers failed: ${e.message}. " +
+                        "Your vocal and layers are unchanged.")
+                }
+            }
+        }, "darktonedaw-bake-stack").apply { isDaemon = true }.start()
+    }
+
+
     private fun showSaveVocalsThisWay() {
         val fileName = lastVocalFile
         if (fileName == null) {
@@ -10984,52 +11386,10 @@ class MainActivity : Activity() {
     }
 
     private fun bakeVocalAsNewClip(fileName: String) {
-        loadVocalCache()
-        val input = vocalAudioOnDemand(fileName)
-        if (input == null) {
-            setStatus("That vocal recording could not be found on the phone.")
-            return
+        lastVocalFile = fileName
+        bakeStackAsNewTake(selectedVocalTrack()) {
+            if (currentTab == Tab.VOCAL) refreshContent()
         }
-        val preset = vocalPreset
-        val params = vocalParams.copy()
-        val originalClip = project.vocalClips.firstOrNull { it.fileName == fileName }
-        val startBar = originalClip?.startBar ?: vocalStartBar
-        setStatus("Baking your adjusted vocal into a new clip...")
-        Thread({
-            try {
-                val stereo = bakeAdjustedVocal(input, preset, params, project.bpm)
-                handler.post {
-                    val bakedName = uniqueMediaName(
-                        clipsDir(),
-                        "Baked vocal ${Names.vocalPreset(preset)}.wav"
-                    )
-                    File(clipsDir(), bakedName)
-                        .writeBytes(EngineBridge.writeWav(stereo, 2))
-                    clipAudio[bakedName] = stereo
-                    project.audioClips.add(
-                        AudioClip(
-                            fileName = bakedName,
-                            displayName = bakedName.removeSuffix(".wav"),
-                            startBar = startBar,
-                            durationSec = stereo.size / 2.0 / AudioPlayer.SAMPLE_RATE
-                        )
-                    )
-                    // Original clip leaves the song so it doesn't double;
-                    // the original recording file is kept, untouched.
-                    if (originalClip != null) project.vocalClips.remove(originalClip)
-                    refreshPlayerMedia()
-                    scheduleAutosave()
-                    if (currentTab == Tab.VOCAL) refreshContent()
-                    setStatus(
-                        "Baked vocal is in the song at bar ${startBar + 1} as " +
-                            "\"$bakedName\". Your original recording is kept safe " +
-                            "and untouched — re-add it any time."
-                    )
-                }
-            } catch (e: Exception) {
-                handler.post { setStatus("Baking the vocal failed: ${e.message}") }
-            }
-        }, "darktonedaw-bake-vocal").apply { isDaemon = true }.start()
     }
 
     private fun exportAdjustedVocalWav(fileName: String) {
@@ -11040,9 +11400,9 @@ class MainActivity : Activity() {
             return
         }
         val preset = vocalPreset
-        val params = vocalParams.copy()
+        val layers = currentStackLayers(selectedVocalTrack())
         runExport("your adjusted vocal WAV") {
-            val stereo = bakeAdjustedVocal(input, preset, params, project.bpm)
+            val stereo = VocalStack.bake(input, layers, project.bpm)
             val file = File(
                 exportsDir(),
                 safeFileName(project.name) + " - adjusted vocal " +
@@ -11438,6 +11798,28 @@ class MainActivity : Activity() {
         hint(
             "Pitch: left = lower voice, right = higher voice. " +
                 "Move it while the vocal plays — heard right away."
+        ),
+        sliderRow(
+            "Formant (voice size)",
+            ((vocalParams.formantShift + 6) / 12 * 100).roundToInt(),
+            { percent ->
+                val semis = (percent / 100.0 * 12 - 6).roundToInt()
+                when {
+                    semis > 0 -> "+$semis smaller / sharper"
+                    semis < 0 -> "$semis bigger / deeper"
+                    else -> "Normal size"
+                }
+            }
+        ) { percent ->
+            vocalParams.formantShift =
+                (percent / 100.0 * 12 - 6).roundToInt().toDouble()
+            applyVocalTweaksToClip()
+        },
+        hint(
+            "Formant: separate from Pitch. Pitch moves the note " +
+                "higher/lower; Formant changes the size of the voice — " +
+                "left = bigger throat, deeper monster; right = smaller, " +
+                "sharper shriek. Move both while it plays."
         ),
         sliderRow(
             "Tone",
@@ -11917,6 +12299,18 @@ class MainActivity : Activity() {
                 val peak = input.maxOfOrNull { kotlin.math.abs(it) } ?: 0f
                 var processor = LiveVocalProcessor(presetProvider())
                 processor.rawPeak = peak
+                var stackProcessor = LiveVocalStackProcessor()
+                stackProcessor.rawPeak = peak
+                // Hear the whole effect stack when this vocal is on
+                // the chosen row; library previews keep single sound.
+                fun previewLayers(): List<VocalEffectLayer> {
+                    val track = selectedVocalTrack()
+                    val onRow = project.vocalClips.any {
+                        it.fileName == fileName && it.trackId == track.id
+                    }
+                    return if (onRow) track.effectStack.toList()
+                    else emptyList()
+                }
                 val block = 1024
                 val inBuf = FloatArray(block)
                 val outBuf = FloatArray(block * 2)
@@ -11924,29 +12318,44 @@ class MainActivity : Activity() {
                 var pos = 0
                 while (previewPlaying) {
                     val params = paramsProvider()
+                    val layers = previewLayers()
                     processor.setPreset(presetProvider())
+                    val reverse = if (layers.isEmpty()) params.reverse
+                        else VocalStack.reverseFirst(layers)
                     for (i in 0 until block) {
                         val at = pos + i
                         inBuf[i] = if (at in input.indices) {
-                            if (params.reverse) input[input.size - 1 - at]
+                            if (reverse) input[input.size - 1 - at]
                             else input[at]
                         } else 0f
                     }
-                    processor.processBlock(
-                        inBuf, 0, block, params, project.bpm, outBuf, 0,
-                        bypass = vocalBypass
-                    )
+                    if (layers.isEmpty()) {
+                        processor.processBlock(
+                            inBuf, 0, block, params, project.bpm, outBuf, 0,
+                            bypass = vocalBypass
+                        )
+                    } else {
+                        stackProcessor.processBlock(
+                            inBuf, 0, block, layers, project.bpm, outBuf, 0,
+                            bypassAll = vocalBypass
+                        )
+                    }
                     for (i in chunk.indices) {
                         val value = outBuf[i].coerceIn(-1f, 1f)
                         chunk[i] = (value * 32767f).toInt().toShort()
                     }
                     track.write(chunk, 0, chunk.size)
                     pos += block
-                    if (pos >= input.size + processor.tailSamples(params)) {
+                    val tail = if (layers.isEmpty()) {
+                        processor.tailSamples(params)
+                    } else stackProcessor.tailSamples(layers)
+                    if (pos >= input.size + tail) {
                         if (!vocalLoopPreview) break
                         pos = 0
                         processor = LiveVocalProcessor(presetProvider())
                         processor.rawPeak = peak
+                        stackProcessor = LiveVocalStackProcessor()
+                        stackProcessor.rawPeak = peak
                     }
                 }
             } catch (e: Exception) {
@@ -12616,7 +13025,7 @@ class MainActivity : Activity() {
                 "Vocals live on the grid: 3 vocal rows under the " +
                     "music rows. Tap a vocal row name, its 🎤 Voice " +
                     "button, or a vocal block and the FULL Vocals-page " +
-                    "panel opens right on the grid — all 36 presets, " +
+                    "panel opens right on the grid — all 48 presets, " +
                     "pitch/tone, Cluster/Monster/Grit/Metal/" +
                     "distortion/reverb/EQ, the whole Vocal Rack, " +
                     "volume/pan, Save Vocals This Way and My Vocals, " +

@@ -148,8 +148,8 @@ class GridVocalPanelTest {
     }
 
     @Test
-    fun all36PresetsApplyThroughPanel() {
-        assertEquals(36, VocalPreset.values().size)
+    fun all48PresetsApplyThroughPanel() {
+        assertEquals(48, VocalPreset.values().size)
         val project = song()
         val clip = block(project, 2, 0.0)
         for (preset in VocalPreset.values()) {

@@ -215,6 +215,10 @@ object VocalGridRows {
             if (clip.trackId == track.id) {
                 clip.preset = preset
                 clip.params = params.copy()
+                // The row's effect stack rides along, so preview,
+                // song, save/load and export all hear the same layers.
+                clip.effectStack.clear()
+                clip.effectStack.addAll(VocalStack.copyOf(track.effectStack))
                 synced++
             }
         }
@@ -232,6 +236,8 @@ object VocalGridRows {
             ?: return false
         clip.preset = track.preset
         clip.params = track.params.copy()
+        clip.effectStack.clear()
+        clip.effectStack.addAll(VocalStack.copyOf(track.effectStack))
         return true
     }
 
@@ -883,10 +889,12 @@ object GridVocalPanel {
         // Preset + shape (voice-changing)
         "vocal-preset", "delete-saved-preset", "preset-description",
         "pitch", "tone", "cluster", "monster", "grit", "metal",
-        "space", "words", "distortion", "distortion-kind",
+        "space", "chorus", "reverb", "delay-echo", "ring-mod", "bitcrush",
+        "words", "distortion", "distortion-kind",
         "reset-to-preset", "undo-voice-changes",
         // Vocal Rack: pitch correction
         "correction-strength", "correction-speed", "correction-key",
+        "pitch-fix-keep-formant",
         "correction-preset",
         // Vocal Rack: cleanup filters
         "noise-gate", "de-esser", "breath-reducer", "hum-remover",
@@ -904,6 +912,7 @@ object GridVocalPanel {
         "rename-take", "move-take", "delete-take", "take-volume",
         "hear-all-takes",
         // Save / library / safety / timing
+        "effect-stack-add", "effect-stack-layer", "effect-stack-bake",
         "save-vocals-this-way", "save-my-version", "my-vocals",
         "load-voice-file", "vocal-starts-at-bar", "add-vocal-to-song",
         "latency-calibration", "voice-safety", "close-panel"
@@ -940,7 +949,13 @@ object GridVocalPanel {
         "whisper-enhancer" to "whisperEnhance",
         "growl-enhancer" to "growlEnhance",
         "stutter" to "stutter",
-        "reverse" to "reverse"
+        "reverse" to "reverse",
+        "chorus" to "chorusAmount",
+        "reverb" to "reverbAmount",
+        "delay-echo" to "delayAmount",
+        "ring-mod" to "ringModAmount",
+        "bitcrush" to "bitcrushAmount",
+        "pitch-fix-keep-formant" to "correctionKeepFormant"
     )
 }
 

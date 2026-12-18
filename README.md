@@ -32,6 +32,16 @@ Tiny (about 1.4 MB), fast, offline, no account, no subscription, no ads. If your
 
 Nobody made a music maker for our music. So we did — and the lite edition is free for everybody.
 
+## New in v3.22 — Effect Layers: change your voice, then change it MORE on top
+
+- **🎤 Effect Layers** (in the grid vocal panel AND the Vocals tab): record your voice, change it, then tap **＋ Add Another Effect On Top** to put another effect — or one of your own saved presets — on top of that sound. Layer 1 changes your recording, Layer 2 changes THAT sound, Layer 3 changes it again. The order matters, and you hear the whole stack live while you tweak.
+- Every layer has big plain buttons: **⬆ Move Up / ⬇ Move Down**, **⏸ Bypass This Layer** (skip it, keep it), **✕ Remove Layer**, and **🎚 Adjust This Layer With Sliders**. **▶ Play Whole Stack** hears every layer together. Up to 12 layers.
+- **✔ Apply / Bake Layers Into A New Vocal Take** cooks every layer into a NEW take. Your original take stays in the song, muted so they do not double — unmute it any time, nothing is changed or deleted. Then add more layers on top of the baked take and bake again, as many times as you want. Layers save with your song; old songs load exactly as before.
+- **Every effect its own knob, heard live:** Chorus, Reverb, Delay/Echo, Ring Mod and Bitcrush each have their own slider now (separate from Space/Metal), plus Distortion amount + kind, and **Pitch** and **Formant (voice size)** are separate sliders — pitch moves the note, formant changes the size of the voice.
+- **Pitch Fix / Tune:** snaps your note to the song key and scale (pick them in the Vocal Rack). Strength and Speed sliders are with the other voice boxes — Speed goes from natural and smooth to **Hard-Tune Robot** instant snap, with Natural / Gentle / Hard-Tune Robot / Emo Clean modes and a **keep voice size (formant)** choice. Works live, as an Effect Layer, and baked into a take.
+- **12 new scream presets (48 total):** Harpy Scream, Witch Shriek, Demon Shriek, Monster Shriek, Torn Throat Scream and Air Raid Scream — high-pitch distorted screams with pitch and formant moved separately — plus genre screams **Aggrotech Scream, Hellektro Shriek, Harsh EBM Scream, Terror EBM Shriek, Industrial Shriek and Dark Electro Scream**: shriek + cluster + distortion + formant up + chorus + ring/bitcrush, harsh and high rather than deep. Every knob stays tweakable after picking a preset, and every preset can be stacked as a layer and baked.
+- Installs over the old version and keeps your songs.
+
 ## New in v3.21 — highlighting blocks moves the screen with you
 
 - **▦ Select blocks: ON/OFF** is now one big clear button. ON: drag one finger to highlight squares. OFF: one finger drags/scrolls the screen and tapping squares edits as normal — your highlight stays.
@@ -187,7 +197,7 @@ Playable WAV/M4A, and editable MIDI / stems ZIP / project file for other music m
 
 ## Download — newest version only
 
-**[⬇ Download DarkToneDAW Lite v3.21 (APK, about 1.4 MB)](https://github.com/bunnyxoii/darktonedaw-lite/releases/download/v3.21/DarkToneDAW-Lite-3.21.apk)**
+**[⬇ Download DarkToneDAW Lite v3.22 (APK, about 1.4 MB)](https://github.com/bunnyxoii/darktonedaw-lite/releases/download/v3.22/DarkToneDAW-Lite-3.22.apk)**
 
 v2.3.4: **Add as many channels/rows as you want — no limit** (＋ Add Channel and ⧉ Duplicate Chosen Row on the Pattern screen, ✕ Remove on every row; save/load/WAV/MIDI/stems keep every row). v2.3.3: **MIDI keyboard/controller support** — plug in USB or pair Bluetooth, tap **🎹 MIDI Keyboard** on Keys or Project → Information, tap Connect, then play/record the chosen row. v2.3.2 fix: grid always full size (all 64 squares shown, scroll sideways); 16/32/64 chooses where the music starts over. v2.3.1 fix: big **■ Stop Vocals** button everywhere vocals play (music keeps playing, vocals stop right away), and your **pattern/song only changes when you change it by hand** — recording, naming, playing or stopping vocals, switching tabs and rotating no longer touch it, with stronger autosave so work is not lost.
 

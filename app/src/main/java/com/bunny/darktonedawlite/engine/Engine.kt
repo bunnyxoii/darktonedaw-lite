@@ -47,6 +47,21 @@ private class VocalPlayback(
     val processor = LiveVocalProcessor(track?.preset ?: clip.preset).apply {
         rawPeak = raw.maxOfOrNull { abs(it) } ?: 0f
     }
+    /** Effect layers chained live (3.22), when the row has a stack. */
+    val stackProcessor = LiveVocalStackProcessor().apply {
+        rawPeak = raw.maxOfOrNull { abs(it) } ?: 0f
+    }
+    /** The row's stack if it has one, else the take's own. */
+    fun stack(): List<VocalEffectLayer> {
+        val rowStack = track?.effectStack
+        return if (!rowStack.isNullOrEmpty()) rowStack else clip.effectStack
+    }
+    fun tail(): Int {
+        val layers = stack()
+        return if (layers.isEmpty()) {
+            processor.tailSamples(track?.params ?: clip.params)
+        } else stackProcessor.tailSamples(layers)
+    }
 }
 
 private class ClipPlayback(
@@ -1066,24 +1081,36 @@ class RenderSession(
                     // Muted/soloed away mid-play: keep time, stay silent,
                     // so unmuting lands back in place.
                     vp.posSamples += numSamples
-                    if (vp.posSamples >= vp.raw.size +
-                        vp.processor.tailSamples(vp.track?.params ?: vp.clip.params)
-                    ) vIter.remove()
+                    if (vp.posSamples >= vp.raw.size + vp.tail()) vIter.remove()
                     continue
                 }
                 // The track's own effects shape every take on it.
+                // With an effect stack, every layer is heard in
+                // order, live; empty stack = single preset as before.
                 val params = vp.track?.params ?: vp.clip.params
+                val layers = vp.stack()
+                val reverse = if (layers.isEmpty()) params.reverse
+                    else VocalStack.reverseFirst(layers)
                 vp.processor.setPreset(vp.track?.preset ?: vp.clip.preset)
                 val raw = vp.raw
                 for (i in 0 until numSamples) {
                     val pos = vp.posSamples + i
                     vocalInBuf[i] = if (pos in raw.indices) {
-                        if (params.reverse) raw[raw.size - 1 - pos] else raw[pos]
+                        if (reverse) raw[raw.size - 1 - pos] else raw[pos]
                     } else 0f
                 }
-                vp.processor.processBlock(
-                    vocalInBuf, 0, numSamples, params, project.bpm, vocalOutBuf, 0
-                )
+                if (layers.isEmpty()) {
+                    vp.processor.processBlock(
+                        vocalInBuf, 0, numSamples, params, project.bpm, vocalOutBuf, 0
+                    )
+                } else {
+                    // Snapshot the list so a UI edit mid-block
+                    // cannot change it under the audio thread.
+                    vp.stackProcessor.processBlock(
+                        vocalInBuf, 0, numSamples, layers.toList(),
+                        project.bpm, vocalOutBuf, 0
+                    )
+                }
                 val volume = vp.clip.volume * (vp.track?.volume ?: 1f)
                 val panTmp = FloatArray(2)
                 Dsp.panGains((vp.track?.pan ?: 0f).coerceIn(-1f, 1f), panTmp)
@@ -1094,7 +1121,7 @@ class RenderSession(
                     mixBuf[i * 2 + 1] += vocalOutBuf[i * 2 + 1] * gainR
                 }
                 vp.posSamples += numSamples
-                if (vp.posSamples >= raw.size + vp.processor.tailSamples(params)) {
+                if (vp.posSamples >= raw.size + vp.tail()) {
                     vIter.remove()
                 }
             }

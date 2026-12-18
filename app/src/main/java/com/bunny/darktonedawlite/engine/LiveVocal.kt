@@ -54,6 +54,9 @@ class LiveVocalProcessor(
     private var sinceEstimate = 0
     private var correctionShift = 0.0
     private val correctionShifter = PitchShifter(0.0, sampleRate)
+    private val keepFormantShelf1 = Biquad(sampleRate)
+    private val keepFormantShelf2 = Biquad(sampleRate)
+    private var lastKeepShift = Double.NaN
 
     // ---- pitch / formant state ----
     private val pitchShifter = PitchShifter(0.0, sampleRate)
@@ -154,6 +157,11 @@ class LiveVocalProcessor(
     private var sStutter = 0f
     private var sGate = 0f
     private var sDeEss = 0f
+    private var sChorus = -2f
+    private var sReverb = -2f
+    private var sDelay = -2f
+    private var sRing = -2f
+    private var sCrush = -2f
     private var sPitchShift = Double.NaN
     private var sFormantShift = Double.NaN
     private var sToneEq = Float.NaN
@@ -200,8 +208,14 @@ class LiveVocalProcessor(
     }
 
     /** Samples of effect tail after the raw clip ends, at current Space. */
-    fun tailSamples(params: VocalParams): Int =
-        (sampleRate * (0.6 + 1.8 * params.space.coerceIn(0f, 1f))).toInt()
+    fun tailSamples(params: VocalParams): Int {
+        val space = maxOf(
+            params.space.coerceIn(0f, 1f),
+            if (params.delayAmount >= 0f) params.delayAmount.coerceIn(0f, 1f) else 0f,
+            if (params.reverbAmount >= 0f) params.reverbAmount.coerceIn(0f, 1f) else 0f
+        )
+        return (sampleRate * (0.6 + 1.8 * space)).toInt()
+    }
 
     // ~30 ms glide, time-based so live (1024) and export (4096) blocks
     // land on the same sound.
@@ -249,6 +263,9 @@ class LiveVocalProcessor(
             sWhisper = params.whisperEnhance; sGrowl = params.growlEnhance
             sStutter = params.stutter; sGate = params.gateAmount
             sDeEss = params.deEss
+            sChorus = params.chorusAmount; sReverb = params.reverbAmount
+            sDelay = params.delayAmount; sRing = params.ringModAmount
+            sCrush = params.bitcrushAmount
         } else {
             sCluster = smooth(sCluster, params.cluster.coerceIn(0f, 1f))
             sGrit = smooth(sGrit, params.grit.coerceIn(0f, 1f))
@@ -268,7 +285,22 @@ class LiveVocalProcessor(
             sStutter = smooth(sStutter, params.stutter.coerceIn(0f, 1f))
             sGate = smooth(sGate, params.gateAmount.coerceIn(0f, 1f))
             sDeEss = smooth(sDeEss, params.deEss.coerceIn(0f, 1f))
+            // Own-knob amounts glide too; -1 means follow the preset.
+            sChorus = if (sChorus < -1.5f) params.chorusAmount
+                else smooth(sChorus, params.chorusAmount)
+            sReverb = if (sReverb < -1.5f) params.reverbAmount
+                else smooth(sReverb, params.reverbAmount)
+            sDelay = if (sDelay < -1.5f) params.delayAmount
+                else smooth(sDelay, params.delayAmount)
+            sRing = if (sRing < -1.5f) params.ringModAmount
+                else smooth(sRing, params.ringModAmount)
+            sCrush = if (sCrush < -1.5f) params.bitcrushAmount
+                else smooth(sCrush, params.bitcrushAmount)
         }
+        val chorusMix = if (sChorus >= 0f) sChorus.coerceIn(0f, 1f)
+            else cfg.chorusMix
+        val delayAmt = if (sDelay >= 0f) sDelay.coerceIn(0f, 1f) else sSpace
+        val reverbAmt = if (sReverb >= 0f) sReverb.coerceIn(0f, 1f) else sSpace
         // Pitch/formant/tone glide toward the slider value each block.
         sPitchShift = if (sPitchShift.isNaN()) params.pitchShift
             else sPitchShift + (params.pitchShift - sPitchShift) * smoothAlpha
@@ -402,6 +434,20 @@ class LiveVocalProcessor(
                     correctionShifter.semitones = correctionShift
                 }
                 x = correctionShifter.process(x)
+                if (params.correctionKeepFormant &&
+                    abs(correctionShift) > 0.01) {
+                    // Keep voice size while Pitch Fix tunes the note.
+                    if (abs(correctionShift - lastKeepShift) > 0.01 ||
+                        lastKeepShift.isNaN()) {
+                        keepFormantShelf1.setPeaking(
+                            900.0, 0.7, -correctionShift * 1.6)
+                        keepFormantShelf2.setPeaking(
+                            2600.0, 0.7, correctionShift * 1.2)
+                        lastKeepShift = correctionShift
+                    }
+                    x = keepFormantShelf2.process(
+                        keepFormantShelf1.process(x))
+                }
             }
             if (abs(sPitchShift) > 0.01) x = pitchShifter.process(x)
             if (abs(sFormantShift) > 0.01) {
@@ -441,11 +487,18 @@ class LiveVocalProcessor(
                 l += gritLpL.process(Dsp.drive(l, 0.35f + grit * 0.6f)) * mixAmt
                 r += gritLpR.process(Dsp.drive(r, 0.35f + grit * 0.6f)) * mixAmt
             }
-            if (metal > 0.01f) {
+            // Ring-mod and bitcrush each have their own knob (3.22);
+            // both following the preset = the old Metal sound exactly.
+            val ringGain = if (sRing >= 0f) sRing.coerceIn(0f, 1f) * 0.45f
+                else metal * cfg.metalScale
+            val crushGain = if (sCrush >= 0f) sCrush.coerceIn(0f, 1f) * 0.45f
+                else metal * cfg.metalScale
+            if (ringGain > 0.001f || crushGain > 0.001f) {
                 val mono = (l + r) * 0.5f
-                val metalSig = ring.process(mono) * 0.7f + crush.process(mono) * 0.5f
-                l += metalSig * metal * cfg.metalScale
-                r -= metalSig * metal * cfg.metalScale
+                val metalSig = ring.process(mono) * 0.7f * ringGain +
+                    crush.process(mono) * 0.5f * crushGain
+                l += metalSig
+                r -= metalSig
             }
             l = lpL.process(l)
             r = lpR.process(r)
@@ -455,14 +508,14 @@ class LiveVocalProcessor(
             out[idx + 1] = r
             chorusBus[i * 2] = l
             chorusBus[i * 2 + 1] = r
-            delayBus[i * 2] = l * space
-            delayBus[i * 2 + 1] = r * space
-            reverbBus[i * 2] = l * space
-            reverbBus[i * 2 + 1] = r * space
+            delayBus[i * 2] = l * delayAmt
+            delayBus[i * 2 + 1] = r * delayAmt
+            reverbBus[i * 2] = l * reverbAmt
+            reverbBus[i * 2 + 1] = r * reverbAmt
         }
 
         // Sends (stateful, so tails ring across blocks like offline).
-        chorus.processSend(chorusBus, out, outOffset, count, cfg.chorusMix, sendOffset = 0)
+        chorus.processSend(chorusBus, out, outOffset, count, chorusMix, sendOffset = 0)
         tempoDelay.processSend(delayBus, out, outOffset, count, 0.55f, sendOffset = 0)
         reverb.processSend(reverbBus, out, outOffset, count, 0.85f, sendOffset = 0)
         comp2.process(out, outOffset, count)

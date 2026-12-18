@@ -760,7 +760,24 @@ enum class VocalPreset(val displayName: String) {
     TERROR_WHISPER("Terror Whisper"),
     MEGAPHONE_RIOT("Megaphone Riot"),
     GRAVE_CHOIR("Grave Choir"),
-    CLUB_TERROR_SHOUT("Club Terror Shout")
+    CLUB_TERROR_SHOUT("Club Terror Shout"),
+    // 3.22: more high-pitch distorted screams / shrieks / monsters.
+    // Pitch and formant move separately in every one (sliders show both).
+    HARPY_SCREAM("Harpy Scream"),
+    WITCH_SHRIEK("Witch Shriek"),
+    DEMON_SHRIEK("Demon Shriek"),
+    MONSTER_SHRIEK("Monster Shriek"),
+    TORN_THROAT_SCREAM("Torn Throat Scream"),
+    AIR_RAID_SCREAM("Air Raid Scream"),
+    // 3.22 genre screams: aggrotech / hellektro / harsh EBM shriek
+    // chains — pitch up, formant UP (not deep monster), cluster,
+    // distortion, chorus, ring + bitcrush. Every knob tweakable.
+    AGGROTECH_SCREAM("Aggrotech Scream"),
+    HELLEKTRO_SHRIEK("Hellektro Shriek"),
+    HARSH_EBM_SCREAM("Harsh EBM Scream"),
+    TERROR_EBM_SHRIEK("Terror EBM Shriek"),
+    INDUSTRIAL_SHRIEK("Industrial Shriek"),
+    DARK_ELECTRO_SCREAM("Dark Electro Scream")
 }
 
 class VocalClip(
@@ -787,7 +804,10 @@ class VocalClip(
     /** Trim: play only from trimStartSec to trimEndSec (-1 = to the
      *  end) of the recording. The recording file is never changed. */
     @Volatile var trimStartSec: Double = 0.0,
-    @Volatile var trimEndSec: Double = -1.0
+    @Volatile var trimEndSec: Double = -1.0,
+    /** Effect layers on top of each other, in order (3.22).
+     *  Empty = the single preset above, exactly as before. */
+    val effectStack: MutableList<VocalEffectLayer> = mutableListOf()
 ) {
     /** Where this block starts, in song steps. */
     fun startStep(stepsPerBar: Int): Double =
@@ -795,7 +815,8 @@ class VocalClip(
 
     fun copy(): VocalClip = VocalClip(
         fileName, startBar, preset, volume, params.copy(), trackId,
-        mute, solo, startStepOffset, durationSteps, trimStartSec, trimEndSec
+        mute, solo, startStepOffset, durationSteps, trimStartSec, trimEndSec,
+        VocalStack.copyOf(effectStack)
     )
 }
 
@@ -820,10 +841,14 @@ class VocalTrack(
     @Volatile var offsetMs: Double = 0.0,
     /** Speed as a fraction: 1.0 = 100%, 1.1 = 110% faster.
      *  Pitch is kept (granular stretch); far from 100% can sound grainy. */
-    @Volatile var speed: Double = 1.0
+    @Volatile var speed: Double = 1.0,
+    /** Effect layers on top of each other, in order (3.22).
+     *  Empty = the single preset above, exactly as before. */
+    val effectStack: MutableList<VocalEffectLayer> = mutableListOf()
 ) {
     fun copy(): VocalTrack = VocalTrack(
-        id, name, volume, pan, mute, solo, preset, params.copy(), offsetMs, speed
+        id, name, volume, pan, mute, solo, preset, params.copy(), offsetMs, speed,
+        VocalStack.copyOf(effectStack)
     )
 }
 
@@ -859,7 +884,17 @@ class VocalParams(
     var reverse: Boolean = false,
     var stutter: Float = 0f,
     var vocoderAmount: Float = 0f,       // true filterbank vocoder mix
-    var normalize: Boolean = false
+    var normalize: Boolean = false,
+    // ---- Each effect its own knob (3.22). -1 = follow the preset
+    // (old songs and presets sound exactly as before); 0..1 = the
+    // user's own amount for just this effect, heard live. ----
+    var chorusAmount: Float = -1f,
+    var reverbAmount: Float = -1f,
+    var delayAmount: Float = -1f,        // delay / echo
+    var ringModAmount: Float = -1f,
+    var bitcrushAmount: Float = -1f,
+    /** Pitch Fix: keep the voice size (formant) while tuning. */
+    var correctionKeepFormant: Boolean = false
 ) {
     fun copy(): VocalParams = VocalParams(
         cluster, grit, metal, space, monster, words, pitchShift, formantShift,
@@ -867,7 +902,8 @@ class VocalParams(
         correctionSpeed, correctionKey, correctionMinor, harmonizer, flanger,
         phaser, gateAmount, deEss, breathReduce, humRemove, clickReduce,
         telephone, megaphone, whisperEnhance, growlEnhance, reverse, stutter,
-        vocoderAmount, normalize
+        vocoderAmount, normalize, chorusAmount, reverbAmount,
+        delayAmount, ringModAmount, bitcrushAmount, correctionKeepFormant
     )
 
     override fun equals(other: Any?): Boolean {
