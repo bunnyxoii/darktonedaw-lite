@@ -690,6 +690,9 @@ object GridClipboard {
         project.vocalMute = before.vocalMute
         project.vocalSolo = before.vocalSolo
         project.musicOffsetMs = before.musicOffsetMs
+        project.loopRegionOn = before.loopRegionOn
+        project.loopRegionStartStep = before.loopRegionStartStep
+        project.loopRegionEndStep = before.loopRegionEndStep
         return true
     }
 }

@@ -185,7 +185,7 @@ object VocalClipEdit {
             return fail("That voice clip is not in the song any " +
                 "more. Nothing was changed.")
         }
-        if (cropStartSteps.isNaN() || cropEndSteps.isNaN()) {
+        if (!cropStartSteps.isFinite() || !cropEndSteps.isFinite()) {
             return fail("That trim does not make sense. " +
                 "Nothing was changed.")
         }
@@ -311,10 +311,14 @@ object VocalClipEdit {
         val start = startStep(project, clip)
         val pieces = mutableListOf<VocalClip>()
         // Work out the whole plan before touching anything.
+        // Closing the gap pulls the rest of the row earlier:
+        // every clip starting at/after the removed part's end,
+        // including an overlay clip that starts before this
+        // clip ends — it keeps its place relative to the tail.
         val laterOnRow = if (closeGap) {
             project.vocalClips.filter {
                 it !== clip && it.trackId == clip.trackId &&
-                    startStep(project, it) >= start + dur - 0.0001
+                    startStep(project, it) >= start + to - 0.0001
             }
         } else emptyList()
         if (from <= 0.0 && to >= dur) {
@@ -389,14 +393,50 @@ object VocalClipEdit {
             return fail("That vocal row is not in the song any " +
                 "more. Pick a vocal row first. Nothing was pasted.")
         }
-        if (destStep.isNaN() || destStep < 0.0) {
+        if (!destStep.isFinite() || destStep < 0.0) {
             return fail("Paste needs a square in the song. " +
                 "Nothing was pasted.")
         }
-        val length = durationSteps(project, part)
-        if (length <= 0.0) {
+        // A copied part always carries its length and kept
+        // piece. Without them it is empty — never fall back to
+        // a whole-take block (the grid fallback for old clips
+        // whose length is unknown).
+        if (!part.durationSteps.isFinite() ||
+            part.durationSteps <= 0.0 ||
+            (part.trimEndSec > 0.0 &&
+                part.trimEndSec <= part.trimStartSec)) {
             return fail("That copied part is empty. Copy a part " +
                 "first. Nothing was pasted.")
+        }
+        val length = durationSteps(project, part)
+        if (!length.isFinite() || length <= 0.0) {
+            return fail("That copied part is empty. Copy a part " +
+                "first. Nothing was pasted.")
+        }
+        // A typed paste square must never make the song (and
+        // export, which renders it whole) enormous. The grid
+        // itself tops out at GridLength.MAX_STEPS squares;
+        // pasting past the end inside that is fine.
+        if (destStep + length > GridLength.MAX_STEPS) {
+            return fail("That paste square is too far into the " +
+                "song (past square ${GridLength.MAX_STEPS}). " +
+                "Pick a square nearer the start. " +
+                "Nothing was pasted.")
+        }
+        if (mode == PasteMode.INSERT) {
+            val furthestEnd = VocalGridRows
+                .blocksOnRow(project, destTrackId)
+                // Clips at/after the square slide, and so does
+                // the second half of a clip spanning it.
+                .filter { endStep(project, it) > destStep + 0.0001 }
+                .maxOfOrNull { endStep(project, it) }
+            if (furthestEnd != null &&
+                furthestEnd + length > GridLength.MAX_STEPS) {
+                return fail("Pasting there would push later clips " +
+                    "past square ${GridLength.MAX_STEPS}. Paste " +
+                    "nearer the start, or drop it over instead. " +
+                    "Nothing was pasted.")
+            }
         }
         if ((fadeInSec != null && (fadeInSec.isNaN() || fadeInSec < 0.0)) ||
             (fadeOutSec != null && (fadeOutSec.isNaN() || fadeOutSec < 0.0))
