@@ -32,6 +32,15 @@ Tiny (about 1.4 MB), fast, offline, no account, no subscription, no ads. If your
 
 Nobody made a music maker for our music. So we did — and the lite edition is free for everybody.
 
+## New in v3.23 — you choose where things save and load
+
+- **📁 Where things save and load** (Project tab, big plain buttons): pick your OWN folder for each kind of thing — **Songs / projects**, **Vocals**, **Exports**, and **Load from** (where the load file picker starts). Each one remembers its own folder, picked with Android's own folder picker.
+- **Save Song** also puts the song file in your songs folder; recorded, baked and named **vocals** also go to your vocals folder (a new take never overwrites an old one); **exports** (WAV/M4A/MP3/MIDI/stems/project) go to your exports folder instead of Downloads.
+- **Save Song As…** lets you pick the exact place yourself, and **Load a Saved Song** now also lists songs in your songs folder, recent song files, and "Pick a song file from anywhere…".
+- **Recent files and folders** for each kind, right under its folder buttons — tap one to load it or use that folder again. Clear them any time.
+- **Plain defaults always work:** choose nothing and songs/vocals stay inside the app and exports go to Downloads, exactly as before. If a chosen folder is deleted or Android takes permission away, the app uses the plain default and tells you in plain words — nothing is ever lost. Songs and vocals also keep a copy inside the app, so Load a Saved Song and My Vocals always work.
+- Installs over the old version and keeps your songs.
+
 ## New in v3.22 — Effect Layers: change your voice, then change it MORE on top
 
 - **🎤 Effect Layers** (in the grid vocal panel AND the Vocals tab): record your voice, change it, then tap **＋ Add Another Effect On Top** to put another effect — or one of your own saved presets — on top of that sound. Layer 1 changes your recording, Layer 2 changes THAT sound, Layer 3 changes it again. The order matters, and you hear the whole stack live while you tweak.
@@ -197,7 +206,7 @@ Playable WAV/M4A, and editable MIDI / stems ZIP / project file for other music m
 
 ## Download — newest version only
 
-**[⬇ Download DarkToneDAW Lite v3.22 (APK, about 1.4 MB)](https://github.com/bunnyxoii/darktonedaw-lite/releases/download/v3.22/DarkToneDAW-Lite-3.22.apk)**
+**[⬇ Download DarkToneDAW Lite v3.23 (APK, about 1.4 MB)](https://github.com/bunnyxoii/darktonedaw-lite/releases/download/v3.23/DarkToneDAW-Lite-3.23.apk)**
 
 v2.3.4: **Add as many channels/rows as you want — no limit** (＋ Add Channel and ⧉ Duplicate Chosen Row on the Pattern screen, ✕ Remove on every row; save/load/WAV/MIDI/stems keep every row). v2.3.3: **MIDI keyboard/controller support** — plug in USB or pair Bluetooth, tap **🎹 MIDI Keyboard** on Keys or Project → Information, tap Connect, then play/record the chosen row. v2.3.2 fix: grid always full size (all 64 squares shown, scroll sideways); 16/32/64 chooses where the music starts over. v2.3.1 fix: big **■ Stop Vocals** button everywhere vocals play (music keeps playing, vocals stop right away), and your **pattern/song only changes when you change it by hand** — recording, naming, playing or stopping vocals, switching tabs and rotating no longer touch it, with stronger autosave so work is not lost.
 
@@ -208,7 +217,7 @@ v2.2.1 fix: **Record Vocals Alone (NO music)** is now a big obvious button right
 v2.2: **Record My Keys** — pick a row, tap Record, play the keys, tap Done and that row of the chart fills in as blocks (no need to press Play first; Add on top or Replace the row, optional count-in, Light timing help by default, Undo Last Take). **Separate music + vocal tracks** — Play Both / Just Music / Just Vocals, any number of named vocal tracks layered over the music (each with volume, pan, effects, Mute/Solo, Play/Stop, timing nudge and speed % with pitch kept), big **● Record Vocals Alone (NO music)** / **● Record Over Music** and **Make Music Over Vocal**, Sync, and Export Mix / Export Stems right where you work. Everything from v2.1 stays: Keys piano always shows, pop-up Close/Size first, dismissible status, per-sound volume everywhere, and the screen stays exactly where you are working.
 
 1. Tap the download link above.
-2. Open the downloaded `DarkToneDAW-Lite-3.21.apk` file and tap **Install** (Android may ask you to allow installing from your browser/files app — that is normal for APK downloads).
+2. Open the downloaded `DarkToneDAW-Lite-3.23.apk` file and tap **Install** (Android may ask you to allow installing from your browser/files app — that is normal for APK downloads).
 3. Open **DarkToneDAW Lite** and make something dark. 🦇
 
 Android 7.0 (API 24) or newer. It installs alongside other music apps, keeps your songs when you update, and asks only for microphone permission when you record vocals or beatbox; MIDI keyboard support is optional and needs no extra permission for a USB keyboard or an already-paired Bluetooth MIDI keyboard. Older versions are removed on purpose — always download the newest one above. All versions: [Releases](https://github.com/bunnyxoii/darktonedaw-lite/releases).

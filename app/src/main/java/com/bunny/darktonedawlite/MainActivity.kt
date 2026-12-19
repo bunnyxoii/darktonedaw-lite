@@ -37,6 +37,7 @@ import android.os.Handler
 import android.os.Looper
 import android.os.ParcelFileDescriptor
 import android.os.SystemClock
+import android.provider.DocumentsContract
 import android.provider.MediaStore
 import android.provider.OpenableColumns
 import android.text.InputType
@@ -122,6 +123,11 @@ import com.bunny.darktonedawlite.engine.VocalNaming
 import com.bunny.darktonedawlite.engine.VocalRecordModes
 import com.bunny.darktonedawlite.engine.AtomicSave
 import com.bunny.darktonedawlite.engine.ResourceGuards
+import com.bunny.darktonedawlite.engine.FolderChoice
+import com.bunny.darktonedawlite.engine.RecentItem
+import com.bunny.darktonedawlite.engine.RecentKind
+import com.bunny.darktonedawlite.engine.SaveKind
+import com.bunny.darktonedawlite.engine.SaveLoadFolders
 import com.bunny.darktonedawlite.engine.PatternGuard
 import com.bunny.darktonedawlite.engine.VocalStop
 import com.bunny.darktonedawlite.engine.WavIO
@@ -343,9 +349,11 @@ class ExportFileProvider : ContentProvider() {
 class MainActivity : Activity() {
 
     companion object {
-        private const val VERSION = "3.21"
+        private const val VERSION = "3.23"
         private const val REQUEST_RECORD_AUDIO = 41
         private const val REQUEST_IMPORT_FILE = 42
+        private const val REQUEST_CHOOSE_FOLDER = 43
+        private const val REQUEST_SAVE_SONG_AS = 44
         private const val SONG_BARS = 32
     }
 
@@ -371,6 +379,9 @@ class MainActivity : Activity() {
     private val clipAudio = mutableMapOf<String, FloatArray>()
     private val sampleAudio = mutableMapOf<String, FloatArray>()
     private var pendingImportPurpose = ImportPurpose.ANY
+    /** Where songs/vocals/exports save and loads start (3.23). */
+    private var saveLoadFolders = SaveLoadFolders()
+    private var pendingFolderKind: SaveKind = SaveKind.SONGS
     private var pendingSampleChannelIndex: Int? = null
     private var pendingMicAction: (() -> Unit)? = null
     private var beatboxBars = 1
@@ -3406,6 +3417,7 @@ class MainActivity : Activity() {
                     vocalsDir(), safeFileName(name) + ".wav"
                 )
                 File(vocalsDir(), fileName).writeBytes(bytes)
+                mirrorVocalToChosenFolder(fileName, bytes)
                 // Also ready to export/share straight away.
                 val exportFile = File(exportsDir(), fileName)
                 exportFile.writeBytes(bytes)
@@ -6934,6 +6946,8 @@ class MainActivity : Activity() {
             }
         }
         DarkColors.applyTheme(prefs.getString("theme", "Violet Dark") ?: "Violet Dark")
+        saveLoadFolders = SaveLoadFolders.decode(
+            prefs.getString("saveLoadFolders", null))
         quantizeStrength = QuantizeStrength.values().firstOrNull {
             it.name == prefs.getString("quantizeStrength", null)
         } ?: SimpleRecord.DEFAULT_QUANTIZE
@@ -7011,6 +7025,7 @@ class MainActivity : Activity() {
                 .putBoolean("midiEnabled", midiEnabled)
                 .putString("midiSelectedDeviceName", midiSelectedDeviceName)
                 .putString("theme", DarkColors.themeName)
+                .putString("saveLoadFolders", saveLoadFolders.encode())
                 .putFloat(
                     "macroWords",
                     try {
@@ -11301,8 +11316,9 @@ class MainActivity : Activity() {
                 handler.post {
                     val bakedName = uniqueMediaName(
                         vocalsDir(), "Baked vocal layers.wav")
-                    File(vocalsDir(), bakedName)
-                        .writeBytes(EngineBridge.writeWav(mono, 1))
+                    val bakedBytes = EngineBridge.writeWav(mono, 1)
+                    File(vocalsDir(), bakedName).writeBytes(bakedBytes)
+                    mirrorVocalToChosenFolder(bakedName, bakedBytes)
                     vocalAudio[bakedName] = mono
                     // Keep the original take's own stack on it, so
                     // unmuting it later hears its layers again.
@@ -11562,8 +11578,9 @@ class MainActivity : Activity() {
             val clean = safeFileName(name)
             val newName = uniqueMediaName(vocalsDir(), "$clean.wav")
             try {
-                File(vocalsDir(), newName)
-                    .writeBytes(EngineBridge.writeWav(input, 1))
+                val namedBytes = EngineBridge.writeWav(input, 1)
+                File(vocalsDir(), newName).writeBytes(namedBytes)
+                mirrorVocalToChosenFolder(newName, namedBytes)
                 vocalAudio[newName] = input
                 lastVocalFile = newName
                 saveVocalSidecar(newName)
@@ -12142,7 +12159,9 @@ class MainActivity : Activity() {
         val musicGuard = PatternGuard.snapshot(project)
         try {
             val file = File(vocalsDir(), fileName)
-            file.writeBytes(EngineBridge.writeWav(samples, 1))
+            val takeBytes = EngineBridge.writeWav(samples, 1)
+            file.writeBytes(takeBytes)
+            mirrorVocalToChosenFolder(fileName, takeBytes)
             vocalAudio[fileName] = samples
             lastVocalFile = fileName
             val seconds = total / AudioPlayer.SAMPLE_RATE
@@ -12878,7 +12897,13 @@ class MainActivity : Activity() {
 
         val saveButton = btn("Save Song", 18f) { saveProjectToFile() }
         views.add(saveButton)
-        views.add(hint("Saves under the song name above. The app also autosaves by itself."))
+        views.add(hint(
+            "Saves under the song name above, in your songs folder " +
+                "(${saveLoadFolders.folderLabel(SaveKind.SONGS)}). " +
+                "The app also autosaves by itself."))
+        views.add(btn("Save Song As… (pick the place yourself)", 18f) {
+            saveSongAs()
+        })
 
         val loadButton = btn("Load a Saved Song ▾", 18f) { showLoadChoice() }
         views.add(loadButton)
@@ -12896,6 +12921,8 @@ class MainActivity : Activity() {
                     "or files you bought or were given permission for."
             )
         )
+        addSaveLoadSettings(views)
+
         val beatboxButton = btn("Beatbox It — mouth beat to blocks", 18f) {
             showBeatboxDialog()
         }
@@ -12966,8 +12993,10 @@ class MainActivity : Activity() {
         views.add(shareButton)
         views.add(
             hint(
-                "Exports are saved to Downloads. If that is not possible on this " +
-                    "phone, the share sheet opens instead."
+                "Exports go to your exports folder " +
+                    "(${saveLoadFolders.folderLabel(SaveKind.EXPORTS)}). " +
+                    "If that folder is gone, Downloads is used, and if " +
+                    "that is not possible the share sheet opens instead."
             )
         )
 
@@ -13114,6 +13143,380 @@ class MainActivity : Activity() {
         setStatus("Cash App tag \$Zoeflapjacks copied.")
     }
 
+    // =====================================================================
+    // Where things save and load (3.23): each kind (songs, vocals,
+    // exports, load-from) has its OWN folder choice, picked with
+    // Android's folder picker (SAF), remembered with persisted
+    // permission, plus recent files/folders per kind. No choice =
+    // the plain default. A chosen folder that is gone or lost its
+    // permission falls back to the plain default with plain words —
+    // work is never lost. Songs/vocals always keep an inside copy
+    // too, so Load a Saved Song / My Vocals work either way.
+    // =====================================================================
+
+    private fun persistSaveLoadFolders() {
+        try {
+            getSharedPreferences("darktonedaw", Context.MODE_PRIVATE)
+                .edit()
+                .putString("saveLoadFolders", saveLoadFolders.encode())
+                .apply()
+        } catch (e: Exception) {
+            // Remembering must never crash a save.
+        }
+    }
+
+    private fun rememberRecent(
+        kind: SaveKind, recentKind: RecentKind, uri: String, label: String
+    ) {
+        saveLoadFolders.addRecent(
+            RecentItem(
+                recentKind, kind, uri, label,
+                System.currentTimeMillis()
+            )
+        )
+        persistSaveLoadFolders()
+    }
+
+    /** Does her chosen folder still exist, permission and all? */
+    private fun chosenFolderUsable(kind: SaveKind): Boolean {
+        val choice = saveLoadFolders.choice(kind) ?: return false
+        val treeUri = Uri.parse(choice.uri)
+        val permitted = contentResolver.persistedUriPermissions.any {
+            it.uri == treeUri && (it.isReadPermission || it.isWritePermission)
+        }
+        if (!permitted) return false
+        return try {
+            val docUri = DocumentsContract.buildDocumentUriUsingTree(
+                treeUri, DocumentsContract.getTreeDocumentId(treeUri)
+            )
+            contentResolver.query(
+                docUri,
+                arrayOf(DocumentsContract.Document.COLUMN_DOCUMENT_ID),
+                null, null, null
+            )?.use { it.moveToFirst() } ?: false
+        } catch (e: Exception) {
+            false
+        }
+    }
+
+    /** Files sitting in her chosen folder for [kind]: name to uri. */
+    private fun listChosenFolder(kind: SaveKind): List<Pair<String, Uri>> {
+        val choice = saveLoadFolders.choice(kind) ?: return emptyList()
+        if (!chosenFolderUsable(kind)) return emptyList()
+        val treeUri = Uri.parse(choice.uri)
+        return try {
+            val childrenUri = DocumentsContract.buildChildDocumentsUriUsingTree(
+                treeUri, DocumentsContract.getTreeDocumentId(treeUri)
+            )
+            val out = mutableListOf<Pair<String, Uri>>()
+            contentResolver.query(
+                childrenUri,
+                arrayOf(
+                    DocumentsContract.Document.COLUMN_DOCUMENT_ID,
+                    DocumentsContract.Document.COLUMN_DISPLAY_NAME,
+                    DocumentsContract.Document.COLUMN_MIME_TYPE
+                ),
+                null, null, null
+            )?.use { cursor ->
+                while (cursor.moveToNext()) {
+                    val docId = cursor.getString(0) ?: continue
+                    val name = cursor.getString(1) ?: continue
+                    val mime = cursor.getString(2) ?: ""
+                    if (mime == DocumentsContract.Document.MIME_TYPE_DIR) {
+                        continue
+                    }
+                    out.add(
+                        name to DocumentsContract
+                            .buildDocumentUriUsingTree(treeUri, docId)
+                    )
+                }
+            }
+            out.sortedBy { it.first.lowercase() }
+        } catch (e: Exception) {
+            emptyList()
+        }
+    }
+
+    /**
+     * Write bytes into her chosen folder for [kind]. Songs/exports
+     * save over the same name (like Save always has); vocals get a
+     * fresh "(2)" name so a take never overwrites another.
+     * Throws on failure — callers fall back to the plain default.
+     */
+    private fun writeToChosenFolder(
+        kind: SaveKind, fileName: String, mime: String,
+        bytes: ByteArray, overwrite: Boolean
+    ): Uri {
+        val choice = saveLoadFolders.choice(kind)
+            ?: throw IllegalStateException("no folder chosen")
+        val treeUri = Uri.parse(choice.uri)
+        val existing = listChosenFolder(kind)
+        val sameName = existing.firstOrNull {
+            it.first.equals(fileName, ignoreCase = true)
+        }
+        val target: Uri = when {
+            sameName != null && overwrite -> sameName.second
+            else -> {
+                val name = if (sameName != null) {
+                    SaveLoadFolders.uniqueName(
+                        existing.map { it.first }, fileName)
+                } else {
+                    fileName
+                }
+                val treeDocUri = DocumentsContract
+                    .buildDocumentUriUsingTree(
+                        treeUri,
+                        DocumentsContract.getTreeDocumentId(treeUri)
+                    )
+                DocumentsContract.createDocument(
+                    contentResolver, treeDocUri, mime, name
+                ) ?: throw IllegalStateException(
+                    "Android would not make the file there")
+            }
+        }
+        contentResolver.openOutputStream(target, "wt")?.use { stream ->
+            stream.write(bytes)
+        } ?: throw IllegalStateException("could not open it for writing")
+        return target
+    }
+
+    /**
+     * Copy a saved thing to her chosen folder (background), then
+     * say plainly where it went — or that the folder is gone and
+     * the plain default copy is the one that counts.
+     */
+    private fun mirrorToChosenFolder(
+        kind: SaveKind, fileName: String, mime: String,
+        bytes: ByteArray, overwrite: Boolean,
+        onDone: (String) -> Unit
+    ) {
+        if (saveLoadFolders.choice(kind) == null) return
+        Thread({
+            val message = try {
+                val decision = saveLoadFolders.decide(
+                    kind, chosenFolderUsable(kind))
+                if (!decision.useChosenFolder) {
+                    decision.fallbackMessage
+                        ?: "Using the plain default (${kind.plainDefault})."
+                } else {
+                    val uri = writeToChosenFolder(
+                        kind, fileName, mime, bytes, overwrite)
+                    rememberRecent(
+                        kind, RecentKind.FILE, uri.toString(), fileName)
+                    "Saved \"$fileName\" in your ${kind.title.lowercase()} " +
+                        "folder (${decision.folderLabel})."
+                }
+            } catch (e: Exception) {
+                "Your ${kind.title.lowercase()} folder could not be " +
+                    "written (${e.message}). Nothing is lost — the " +
+                    "copy in the plain default (${kind.plainDefault}) " +
+                    "is saved. Pick the folder again in Project → " +
+                    "Where things save and load if you want."
+            }
+            handler.post { onDone(message) }
+        }, "darktone-mirror-folder").apply { isDaemon = true }.start()
+    }
+
+    private fun mirrorVocalToChosenFolder(fileName: String, bytes: ByteArray) {
+        if (saveLoadFolders.choice(SaveKind.VOCALS) == null) {
+            rememberRecent(
+                SaveKind.VOCALS, RecentKind.FILE,
+                Uri.fromFile(File(vocalsDir(), fileName)).toString(),
+                fileName
+            )
+            return
+        }
+        mirrorToChosenFolder(
+            SaveKind.VOCALS, fileName, "audio/wav", bytes,
+            overwrite = false
+        ) { message -> setStatus(message) }
+    }
+
+    /** Where a file picker should start for [kind], if she chose. */
+    private fun loadStartUri(kind: SaveKind): Uri? {
+        val choice = saveLoadFolders.choice(kind) ?: return null
+        if (!chosenFolderUsable(kind)) return null
+        return try {
+            val treeUri = Uri.parse(choice.uri)
+            DocumentsContract.buildDocumentUriUsingTree(
+                treeUri, DocumentsContract.getTreeDocumentId(treeUri)
+            )
+        } catch (e: Exception) {
+            null
+        }
+    }
+
+    private fun pickFolderFor(kind: SaveKind) {
+        pendingFolderKind = kind
+        val intent = Intent(Intent.ACTION_OPEN_DOCUMENT_TREE)
+        intent.addFlags(
+            Intent.FLAG_GRANT_READ_URI_PERMISSION or
+                Intent.FLAG_GRANT_WRITE_URI_PERMISSION or
+                Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION or
+                Intent.FLAG_GRANT_PREFIX_URI_PERMISSION
+        )
+        val start = loadStartUri(kind)
+        if (start != null && Build.VERSION.SDK_INT >= 26) {
+            intent.putExtra(DocumentsContract.EXTRA_INITIAL_URI, start)
+        }
+        try {
+            @Suppress("DEPRECATION")
+            startActivityForResult(intent, REQUEST_CHOOSE_FOLDER)
+            setStatus(
+                "Pick the folder for ${kind.title.lowercase()}. " +
+                    "Android will ask you to allow it — tap Use " +
+                    "this folder, then Allow."
+            )
+        } catch (e: Exception) {
+            setStatus("No folder picker opened on this phone: ${e.message}")
+        }
+    }
+
+    private fun onFolderChosen(kind: SaveKind, uri: Uri, flags: Int) {
+        val takeFlags = flags and (
+            Intent.FLAG_GRANT_READ_URI_PERMISSION or
+                Intent.FLAG_GRANT_WRITE_URI_PERMISSION
+            )
+        try {
+            contentResolver.takePersistableUriPermission(
+                uri,
+                if (takeFlags != 0) takeFlags
+                else Intent.FLAG_GRANT_READ_URI_PERMISSION or
+                    Intent.FLAG_GRANT_WRITE_URI_PERMISSION
+            )
+        } catch (e: Exception) {
+            setStatus(
+                "Android would not remember that folder, so it " +
+                    "cannot be your ${kind.title.lowercase()} folder. " +
+                    "Nothing changed — the plain default " +
+                    "(${kind.plainDefault}) is still used."
+            )
+            return
+        }
+        val label = SaveLoadFolders.prettyFolderLabel(
+            uri.toString(), "Chosen folder")
+        saveLoadFolders.setChoice(kind, FolderChoice(uri.toString(), label))
+        rememberRecent(kind, RecentKind.FOLDER, uri.toString(), label)
+        persistSaveLoadFolders()
+        if (currentTab == Tab.MENU) refreshContent()
+        setStatus(
+            "${kind.title} folder is now \"$label\". Remembered — " +
+                "${kind.whatGoesThere.lowercase()}."
+        )
+    }
+
+    private fun clearFolderFor(kind: SaveKind) {
+        saveLoadFolders.choice(kind)?.let { choice ->
+            try {
+                contentResolver.releasePersistableUriPermission(
+                    Uri.parse(choice.uri),
+                    Intent.FLAG_GRANT_READ_URI_PERMISSION or
+                        Intent.FLAG_GRANT_WRITE_URI_PERMISSION
+                )
+            } catch (e: Exception) {
+                // Already gone; clearing our choice is what matters.
+            }
+        }
+        saveLoadFolders.setChoice(kind, null)
+        persistSaveLoadFolders()
+        if (currentTab == Tab.MENU) refreshContent()
+        setStatus(
+            "${kind.title} are back to the plain default: " +
+                "${kind.plainDefault}."
+        )
+    }
+
+    /** Big plain settings: one block per kind, in the Project tab. */
+    private fun addSaveLoadSettings(views: MutableList<View>) {
+        views.add(label("Where things save and load", 20f, bold = true))
+        views.add(hint(
+            "You choose where each kind of thing goes — songs, " +
+                "vocals, exports, and where loading starts. Each " +
+                "one remembers its own folder. Choosing nothing is " +
+                "fine: the plain defaults always work. If a chosen " +
+                "folder is deleted or Android takes permission " +
+                "away, the app uses the plain default and tells " +
+                "you — nothing is ever lost. Songs and vocals also " +
+                "keep a copy inside the app, so Load a Saved Song " +
+                "and My Vocals always work."
+        ))
+        for (kind in SaveKind.values()) {
+            views.add(label(kind.title, 19f, bold = true))
+            views.add(hint(
+                "${kind.whatGoesThere}. Now: " +
+                    saveLoadFolders.folderLabel(kind) +
+                    if (saveLoadFolders.choice(kind) == null) {
+                        " (plain default)"
+                    } else {
+                        ""
+                    }
+            ))
+            views.add(btn("Choose ${kind.title} Folder…", 18f) {
+                pickFolderFor(kind)
+            })
+            if (saveLoadFolders.choice(kind) != null) {
+                views.add(btn(
+                    "Use Plain Default for ${kind.title} " +
+                        "(${kind.plainDefault})", 17f
+                ) { clearFolderFor(kind) })
+            }
+            val recents = saveLoadFolders.recentsFor(kind)
+            if (recents.isNotEmpty()) {
+                views.add(label("Recent ${kind.title.lowercase()}", 17f, bold = true))
+                for (recent in recents) {
+                    val text = if (recent.kind == RecentKind.FOLDER) {
+                        "↩ Folder: ${recent.label}"
+                    } else {
+                        "↩ ${recent.label}"
+                    }
+                    views.add(btn(text, 17f) {
+                        if (recent.kind == RecentKind.FOLDER) {
+                            saveLoadFolders.setChoice(
+                                kind,
+                                FolderChoice(recent.uri, recent.label)
+                            )
+                            persistSaveLoadFolders()
+                            if (chosenFolderUsable(kind)) {
+                                refreshContent()
+                                setStatus(
+                                    "${kind.title} folder is now " +
+                                        "\"${recent.label}\" again.")
+                            } else {
+                                saveLoadFolders.setChoice(kind, null)
+                                persistSaveLoadFolders()
+                                refreshContent()
+                                setStatus(
+                                    "That folder is gone, or Android " +
+                                        "took permission away. Using " +
+                                        "the plain default " +
+                                        "(${kind.plainDefault}) — pick " +
+                                        "the folder again with Choose " +
+                                        "${kind.title} Folder.")
+                            }
+                        } else {
+                            importFromUri(
+                                Uri.parse(recent.uri),
+                                when (kind) {
+                                    SaveKind.VOCALS ->
+                                        ImportPurpose.VOCAL_AUDIO
+                                    SaveKind.SONGS ->
+                                        ImportPurpose.PROJECT_OR_ZIP
+                                    else -> ImportPurpose.ANY
+                                }
+                            )
+                        }
+                    })
+                }
+                views.add(btn("Clear Recent ${kind.title}", 16f) {
+                    saveLoadFolders.clearRecents(kind)
+                    persistSaveLoadFolders()
+                    refreshContent()
+                    setStatus("Recent ${kind.title.lowercase()} cleared.")
+                })
+            }
+        }
+    }
+
     private fun projectsDir(): File {
         val dir = File(filesDir, "projects")
         if (!dir.exists()) dir.mkdirs()
@@ -13127,34 +13530,101 @@ class MainActivity : Activity() {
 
     private fun saveProjectToFile() {
         try {
-            val file = File(projectsDir(), safeFileName(project.name) + ".json")
-            file.writeText(EngineBridge.saveProject(project))
+            val fileName = safeFileName(project.name) + ".json"
+            val json = EngineBridge.saveProject(project)
+            val file = File(projectsDir(), fileName)
+            file.writeText(json)
             autosave()
-            setStatus("Song \"${project.name}\" saved.")
+            rememberRecent(
+                SaveKind.SONGS, RecentKind.FILE,
+                Uri.fromFile(file).toString(), fileName
+            )
+            if (saveLoadFolders.choice(SaveKind.SONGS) == null) {
+                setStatus(
+                    "Song \"${project.name}\" saved inside the app. " +
+                        "Pick a songs folder below if you want your " +
+                        "own copy somewhere else too."
+                )
+            } else {
+                setStatus("Song \"${project.name}\" saved. Copying it " +
+                    "to your songs folder…")
+                mirrorToChosenFolder(
+                    SaveKind.SONGS, fileName, "application/json",
+                    json.toByteArray(Charsets.UTF_8), overwrite = true
+                ) { message -> setStatus(message) }
+            }
         } catch (e: Exception) {
             setStatus("The song could not be saved: ${e.message}")
         }
     }
 
+    /** Save Song As…: Android's own file picker, she picks the place. */
+    private fun saveSongAs() {
+        val intent = Intent(Intent.ACTION_CREATE_DOCUMENT)
+        intent.addCategory(Intent.CATEGORY_OPENABLE)
+        intent.type = "application/json"
+        intent.putExtra(
+            Intent.EXTRA_TITLE, safeFileName(project.name) + ".json")
+        val start = loadStartUri(SaveKind.SONGS)
+        if (start != null && Build.VERSION.SDK_INT >= 26) {
+            intent.putExtra(DocumentsContract.EXTRA_INITIAL_URI, start)
+        }
+        try {
+            @Suppress("DEPRECATION")
+            startActivityForResult(intent, REQUEST_SAVE_SONG_AS)
+        } catch (e: Exception) {
+            setStatus("No file picker opened on this phone: ${e.message}")
+        }
+    }
+
     private fun showLoadChoice() {
+        // Inside saved songs, songs in her chosen songs folder,
+        // recent song files, and the picker — one big plain list.
+        val labels = mutableListOf<String>()
+        val actions = mutableListOf<() -> Unit>()
         val files = projectsDir().listFiles { file -> file.name.endsWith(".json") }
             ?.sortedByDescending { it.lastModified() }
             ?: emptyList()
-        if (files.isEmpty()) {
-            setStatus("No saved songs yet. Tap Save Song first.")
-            return
-        }
-        showChoice(
-            "Load which saved song?",
-            files.map { it.name.removeSuffix(".json") }
-        ) { index ->
-            val file = files[index]
-            try {
-                val loaded = EngineBridge.loadProject(file.readText())
-                replaceProject(loaded, "Song \"${loaded.name}\" loaded. Press Play to hear it.")
-            } catch (e: Exception) {
-                setStatus("That saved song could not be loaded: ${e.message}")
+        for (file in files) {
+            labels.add(file.name.removeSuffix(".json"))
+            actions.add {
+                try {
+                    val loaded = EngineBridge.loadProject(file.readText())
+                    rememberRecent(
+                        SaveKind.SONGS, RecentKind.FILE,
+                        Uri.fromFile(file).toString(), file.name)
+                    replaceProject(
+                        loaded,
+                        "Song \"${loaded.name}\" loaded. Press Play to hear it.")
+                } catch (e: Exception) {
+                    setStatus("That saved song could not be loaded: ${e.message}")
+                }
             }
+        }
+        for ((name, uri) in listChosenFolder(SaveKind.SONGS)) {
+            if (!SaveLoadFolders.isSongFile(name)) continue
+            if (files.any { it.name == name }) continue
+            labels.add("$name  (your songs folder)")
+            actions.add { importFromUri(uri, ImportPurpose.PROJECT_OR_ZIP) }
+        }
+        for (recent in saveLoadFolders.recentsFor(SaveKind.SONGS)) {
+            if (recent.kind != RecentKind.FILE) continue
+            if (labels.any { it == recent.label.removeSuffix(".json") }) continue
+            labels.add("Recent: ${recent.label}")
+            actions.add {
+                importFromUri(
+                    Uri.parse(recent.uri), ImportPurpose.PROJECT_OR_ZIP)
+            }
+        }
+        labels.add("Pick a song file from anywhere…")
+        actions.add { pickImportFile(ImportPurpose.PROJECT_OR_ZIP) }
+        if (files.isEmpty() && labels.size == 1) {
+            setStatus(
+                "No saved songs yet. Tap Save Song first, or pick a " +
+                    "song file from anywhere.")
+        }
+        showChoice("Load which saved song?", labels) { index ->
+            actions.getOrNull(index)?.invoke()
         }
     }
 
@@ -13177,15 +13647,56 @@ class MainActivity : Activity() {
                 val (file, mime) = work()
                 lastExportFile = file
                 lastExportMime = mime
-                val inDownloads = copyToDownloads(file, mime)
-                handler.post {
-                    if (inDownloads) {
-                        setStatus("Saved: ${file.name} — in your Downloads folder.")
+                // Her chosen exports folder first (3.23); the plain
+                // default (Downloads, then share sheet) if there is
+                // none, or it is gone / permission was taken away.
+                var chosenMessage: String? = null
+                var fallbackMessage: String? = null
+                if (saveLoadFolders.choice(SaveKind.EXPORTS) != null) {
+                    val decision = saveLoadFolders.decide(
+                        SaveKind.EXPORTS,
+                        chosenFolderUsable(SaveKind.EXPORTS))
+                    if (decision.useChosenFolder) {
+                        try {
+                            val uri = writeToChosenFolder(
+                                SaveKind.EXPORTS, file.name, mime,
+                                file.readBytes(), overwrite = true)
+                            rememberRecent(
+                                SaveKind.EXPORTS, RecentKind.FILE,
+                                uri.toString(), file.name)
+                            chosenMessage =
+                                "Saved: ${file.name} — in your exports " +
+                                    "folder (${decision.folderLabel})."
+                        } catch (e: Exception) {
+                            fallbackMessage =
+                                "Your exports folder could not be " +
+                                    "written (${e.message}). Nothing " +
+                                    "is lost — using the plain default " +
+                                    "instead."
+                        }
                     } else {
-                        setStatus(
-                            "Saved: ${file.name}. Choose where to send it in the share sheet."
-                        )
-                        shareFile(file, mime)
+                        fallbackMessage = decision.fallbackMessage
+                    }
+                }
+                if (chosenMessage != null) {
+                    handler.post { setStatus(chosenMessage!!) }
+                } else {
+                    val inDownloads = copyToDownloads(file, mime)
+                    rememberRecent(
+                        SaveKind.EXPORTS, RecentKind.FILE,
+                        Uri.fromFile(file).toString(), file.name)
+                    handler.post {
+                        val prefix = fallbackMessage?.let { "$it " } ?: ""
+                        if (inDownloads) {
+                            setStatus(
+                                prefix + "Saved: ${file.name} — in " +
+                                    "your Downloads folder.")
+                        } else {
+                            setStatus(
+                                prefix + "Saved: ${file.name}. Choose " +
+                                    "where to send it in the share sheet.")
+                            shareFile(file, mime)
+                        }
                     }
                 }
             } catch (e: Exception) {
@@ -13477,6 +13988,20 @@ class MainActivity : Activity() {
         pendingSampleChannelIndex = sampleChannelIndex
         val intent = Intent(Intent.ACTION_OPEN_DOCUMENT)
         intent.addCategory(Intent.CATEGORY_OPENABLE)
+        intent.addFlags(
+            Intent.FLAG_GRANT_READ_URI_PERMISSION or
+                Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION)
+        // Start where she said loads come from (3.23).
+        val startKind = when (purpose) {
+            ImportPurpose.VOCAL_AUDIO -> SaveKind.VOCALS
+            ImportPurpose.PROJECT_OR_ZIP -> SaveKind.SONGS
+            else -> SaveKind.LOAD_FROM
+        }
+        val start = loadStartUri(startKind)
+            ?: loadStartUri(SaveKind.LOAD_FROM)
+        if (start != null && Build.VERSION.SDK_INT >= 26) {
+            intent.putExtra(DocumentsContract.EXTRA_INITIAL_URI, start)
+        }
         intent.type = "*/*"
         intent.putExtra(
             Intent.EXTRA_MIME_TYPES,
@@ -13497,13 +14022,74 @@ class MainActivity : Activity() {
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
         @Suppress("DEPRECATION")
         super.onActivityResult(requestCode, resultCode, data)
-        if (requestCode != REQUEST_IMPORT_FILE) return
-        val uri = data?.data
-        if (resultCode != RESULT_OK || uri == null) {
-            setStatus("Nothing was loaded.")
-            return
+        when (requestCode) {
+            REQUEST_CHOOSE_FOLDER -> {
+                val uri = data?.data
+                if (resultCode != RESULT_OK || uri == null) {
+                    setStatus("No folder chosen — nothing changed.")
+                    return
+                }
+                onFolderChosen(pendingFolderKind, uri, data.flags)
+                return
+            }
+            REQUEST_SAVE_SONG_AS -> {
+                val uri = data?.data
+                if (resultCode != RESULT_OK || uri == null) {
+                    setStatus("Nothing was saved there — your song " +
+                        "is still autosaved in the app.")
+                    return
+                }
+                try {
+                    val json = EngineBridge.saveProject(project)
+                    contentResolver.openOutputStream(uri, "wt")
+                        ?.use { it.write(json.toByteArray(Charsets.UTF_8)) }
+                        ?: throw IllegalStateException("could not open it")
+                    // Also keep the inside copy, like Save Song.
+                    File(projectsDir(),
+                        safeFileName(project.name) + ".json")
+                        .writeText(json)
+                    autosave()
+                    rememberRecent(
+                        SaveKind.SONGS, RecentKind.FILE, uri.toString(),
+                        displayNameFor(uri))
+                    setStatus(
+                        "Song \"${project.name}\" saved where you " +
+                            "picked (${displayNameFor(uri)}).")
+                } catch (e: Exception) {
+                    setStatus("The song could not be saved there: " +
+                        "${e.message}. It is still autosaved in the app.")
+                }
+                return
+            }
+            REQUEST_IMPORT_FILE -> {
+                val uri = data?.data
+                if (resultCode != RESULT_OK || uri == null) {
+                    setStatus("Nothing was loaded.")
+                    return
+                }
+                // Keep permission so Recent can open it again later.
+                try {
+                    contentResolver.takePersistableUriPermission(
+                        uri, Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                } catch (e: Exception) {
+                    // Picker did not offer it; loading still works now.
+                }
+                val kind = when (pendingImportPurpose) {
+                    ImportPurpose.VOCAL_AUDIO -> SaveKind.VOCALS
+                    ImportPurpose.PROJECT_OR_ZIP -> SaveKind.SONGS
+                    else -> SaveKind.LOAD_FROM
+                }
+                rememberRecent(
+                    kind, RecentKind.FILE, uri.toString(),
+                    displayNameFor(uri))
+                if (kind != SaveKind.LOAD_FROM) {
+                    rememberRecent(
+                        SaveKind.LOAD_FROM, RecentKind.FILE,
+                        uri.toString(), displayNameFor(uri))
+                }
+                importFromUri(uri, pendingImportPurpose)
+            }
         }
-        importFromUri(uri, pendingImportPurpose)
     }
 
     /** Open-with / share-to: another app handed us a file. */
