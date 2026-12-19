@@ -112,6 +112,7 @@ import com.bunny.darktonedawlite.engine.LiveVocalStackProcessor
 import com.bunny.darktonedawlite.engine.VocalEffectLayer
 import com.bunny.darktonedawlite.engine.VocalStack
 import com.bunny.darktonedawlite.engine.VoicePitcher
+import com.bunny.darktonedawlite.engine.VocalMusicMatch
 import com.bunny.darktonedawlite.engine.bakeAdjustedVocal
 import com.bunny.darktonedawlite.engine.ProjectIO
 import com.bunny.darktonedawlite.engine.UserVocalPreset
@@ -350,7 +351,7 @@ class ExportFileProvider : ContentProvider() {
 class MainActivity : Activity() {
 
     companion object {
-        private const val VERSION = "3.24"
+        private const val VERSION = "3.25"
         private const val REQUEST_RECORD_AUDIO = 41
         private const val REQUEST_IMPORT_FILE = 42
         private const val REQUEST_CHOOSE_FOLDER = 43
@@ -2690,6 +2691,10 @@ class MainActivity : Activity() {
             }
         })
         sliders.addView(hint(Names.vocalPresetDescription(track.preset)))
+        sliders.addView(vocalMusicMatchButton {
+            dialog.dismiss()
+            showVocalRowAdjust(track, clip)
+        })
         sliders.addView(voicePitcherButton())
         sliders.addView(row(
             btn("Save My Version", 17f) { saveMyVocalVersion() },
@@ -6631,6 +6636,76 @@ class MainActivity : Activity() {
         return views
     }
 
+
+    /**
+     * Big plain Vocal Music Match button (3.25), same everywhere
+     * it appears: Vocals tab, grid vocal panel, Adjust Voice.
+     * One tap syncs/tunes/tones the vocal to the music; every
+     * slider still adjusts it afterwards.
+     */
+    private fun vocalMusicMatchButton(reopen: () -> Unit): Button {
+        val button = btn("Vocal Music Match", 21f) {
+            runVocalMusicMatch(reopen)
+        }
+        button.setTypeface(button.typeface, Typeface.BOLD)
+        button.minHeight = dp(72)
+        button.minimumHeight = dp(72)
+        button.contentDescription = "Vocal Music Match: line the " +
+            "vocal up with the beat, tune it to the song key, and " +
+            "match its tone, reverb and level to the music. You " +
+            "can still adjust everything after."
+        return button
+    }
+
+    private fun runVocalMusicMatch(reopen: () -> Unit) {
+        val track = selectedVocalTrack()
+        captureVoiceUndo()
+        pushGridUndoSnapshot()
+        val result = VocalMusicMatch.apply(
+            project, track, vocalPreset, vocalParams,
+            currentUserPresetName
+        )
+        if (!result.applied) {
+            setStatus(result.reason)
+            return
+        }
+        // The sliders now shape the match layer on top.
+        stackEditIndex = track.effectStack.lastIndex
+        vocalPreset = VocalPreset.CLEAN
+        vocalParams = result.params!!.copy()
+        currentUserPresetName = VocalMusicMatch.LAYER_NAME
+        applyVocalTweaksToClip()
+        savePreferences()
+        scheduleAutosave()
+        player.refreshVocals(vocalAudio)
+        reopen()
+        val profile = result.profile!!
+        val keyPart = if (profile.melodicNotes > 0) {
+            "Pitch Fix tuned to the song key, ${profile.keyName()}"
+        } else {
+            "no melody notes in the music yet, so Pitch Fix kept " +
+                "its key, ${profile.keyName()}"
+        }
+        val timingPart = when {
+            result.clipsAligned == 0 ->
+                "record a vocal and it will line up with the beat"
+            result.clipsMoved == 0 ->
+                "${result.clipsAligned} vocal " +
+                "${if (result.clipsAligned == 1) "block was" else "blocks were"} " +
+                "already on the beat"
+            else ->
+                "${result.clipsMoved} vocal " +
+                "${if (result.clipsMoved == 1) "block" else "blocks"} " +
+                "snapped to the beat"
+        }
+        setStatus(
+            "Vocal Music Match done: $timingPart, $keyPart, and " +
+                "tone, reverb and level matched to the music. It is " +
+                "a new layer on top — move any slider to adjust it, " +
+                "bypass or remove the layer, or Undo to put it " +
+                "back. Your original recording is unchanged."
+        )
+    }
 
     /** Big plain Voice Pitcher button, same everywhere it appears. */
     private fun voicePitcherButton(): Button {
@@ -10952,6 +11027,7 @@ class MainActivity : Activity() {
             }
         }
         views.add(presetButton)
+        views.add(vocalMusicMatchButton { refreshContent() })
         views.add(voicePitcherButton())
         val adjustButton = btn("Adjust Voice Sliders", 18f) { showVocalAdjustPanel() }
         views.add(btn("Vocal Rack — Pitch Correction, cleanup, all effects ▾", 18f) {
@@ -12184,6 +12260,10 @@ class MainActivity : Activity() {
 
         val sliders = LinearLayout(this)
         sliders.orientation = LinearLayout.VERTICAL
+        sliders.addView(vocalMusicMatchButton {
+            dialog.dismiss()
+            showVocalAdjustPanel()
+        })
         sliders.addView(voicePitcherButton())
         for (view in pitchToneSliderViews()) sliders.addView(view)
         for (view in vocalMacroViews(includeDistortion = true)) {
