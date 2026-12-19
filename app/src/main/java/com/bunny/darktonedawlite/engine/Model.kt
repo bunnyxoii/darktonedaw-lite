@@ -822,7 +822,16 @@ class VocalClip(
     @Volatile var trimEndSec: Double = -1.0,
     /** Effect layers on top of each other, in order (3.22).
      *  Empty = the single preset above, exactly as before. */
-    val effectStack: MutableList<VocalEffectLayer> = mutableListOf()
+    val effectStack: MutableList<VocalEffectLayer> = mutableListOf(),
+    /** Fade in / out for THIS clip only, seconds (3.26 clip editing).
+     *  0 = no fade, exactly as old songs sound. Crossfades are just
+     *  one clip fading out while the next/overlaid clip fades in. */
+    @Volatile var fadeInSec: Double = 0.0,
+    @Volatile var fadeOutSec: Double = 0.0,
+    /** True = this clip carries its OWN preset/params/stack (a small
+     *  edited part), so row panel changes leave it alone and the
+     *  engine plays its own sound. False = row sound, as before. */
+    @Volatile var ownEffects: Boolean = false
 ) {
     /** Where this block starts, in song steps. */
     fun startStep(stepsPerBar: Int): Double =
@@ -831,7 +840,7 @@ class VocalClip(
     fun copy(): VocalClip = VocalClip(
         fileName, startBar, preset, volume, params.copy(), trackId,
         mute, solo, startStepOffset, durationSteps, trimStartSec, trimEndSec,
-        VocalStack.copyOf(effectStack)
+        VocalStack.copyOf(effectStack), fadeInSec, fadeOutSec, ownEffects
     )
 }
 

@@ -212,7 +212,9 @@ object VocalGridRows {
         track.params = params.copy()
         var synced = 0
         for (clip in project.vocalClips) {
-            if (clip.trackId == track.id) {
+            // A small part given its own effects (3.26) keeps
+            // them; the row boxes shape the rest of the row.
+            if (clip.trackId == track.id && !clip.ownEffects) {
                 clip.preset = preset
                 clip.params = params.copy()
                 // The row's effect stack rides along, so preview,
@@ -232,6 +234,9 @@ object VocalGridRows {
      * leftover sound from the row it came from.
      */
     fun syncBlockToRow(project: Project, clip: VocalClip): Boolean {
+        // A part with its own effects keeps its own sound wherever
+        // it lands; only plain blocks take the row voice.
+        if (clip.ownEffects) return true
         val track = project.vocalTracks.firstOrNull { it.id == clip.trackId }
             ?: return false
         clip.preset = track.preset
@@ -292,9 +297,12 @@ object VocalGridRows {
         setBlockStartStep(project, second, atStep)
         second.trimStartSec = clip.trimStartSec + intoSec
         second.durationSteps = duration - intoSteps
+        // Fades stay with the edge they belonged to (3.26).
+        second.fadeInSec = 0.0
         // First piece now ends where the split is.
         clip.trimEndSec = clip.trimStartSec + intoSec
         clip.durationSteps = intoSteps
+        clip.fadeOutSec = 0.0
         project.vocalClips.add(second)
         return second
     }
@@ -918,6 +926,11 @@ object GridVocalPanel {
         // Save / library / safety / timing
         "effect-stack-add", "effect-stack-layer", "effect-stack-bake",
         "effect-stack-voice-pitcher",
+        "clip-edit-cut", "clip-edit-trim", "clip-edit-copy-part",
+        "clip-edit-paste-insert", "clip-edit-paste-overwrite",
+        "clip-edit-paste-overlay", "clip-edit-delete-part",
+        "clip-edit-own-effects", "clip-fade-in", "clip-fade-out",
+        "clip-volume",
         "save-vocals-this-way", "save-my-version", "my-vocals",
         "load-voice-file", "vocal-starts-at-bar", "add-vocal-to-song",
         "latency-calibration", "voice-safety", "close-panel"

@@ -184,7 +184,10 @@ object ProjectIO {
                 .append(", \"trimStart\": ").append(v.trimStartSec)
                 .append(", \"trimEnd\": ").append(v.trimEndSec)
                 .append(", \"params\": ").append(paramsJson(v.params))
-                .append(", \"effectStack\": ").append(stackJson(v.effectStack)).append("}")
+                .append(", \"effectStack\": ").append(stackJson(v.effectStack))
+                .append(", \"fadeIn\": ").append(v.fadeInSec)
+                .append(", \"fadeOut\": ").append(v.fadeOutSec)
+                .append(", \"ownEffects\": ").append(v.ownEffects).append("}")
         }
         sb.append("],\n  \"userVocalPresets\": [")
         for ((ui, u) in project.userVocalPresets.withIndex()) {
@@ -645,7 +648,12 @@ object ProjectIO {
                     trimStartSec = v.dbl("trimStart", 0.0)
                         .coerceAtLeast(0.0),
                     trimEndSec = v.dbl("trimEnd", -1.0),
-                    effectStack = stackFrom(v["effectStack"])
+                    effectStack = stackFrom(v["effectStack"]),
+                    // 3.26 clip editing; old songs have none of
+                    // these and load exactly as before.
+                    fadeInSec = v.dbl("fadeIn", 0.0).coerceIn(0.0, 30.0),
+                    fadeOutSec = v.dbl("fadeOut", 0.0).coerceIn(0.0, 30.0),
+                    ownEffects = v.bool("ownEffects", false)
                 )
             )
         }

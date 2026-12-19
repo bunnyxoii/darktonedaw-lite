@@ -44,22 +44,30 @@ private class VocalPlayback(
     /** The named vocal track this take sits on (own vol/pan/effects). */
     val track: VocalTrack? = null
 ) {
-    val processor = LiveVocalProcessor(track?.preset ?: clip.preset).apply {
+    val processor = LiveVocalProcessor(
+        if (clip.ownEffects) clip.preset else track?.preset ?: clip.preset
+    ).apply {
         rawPeak = raw.maxOfOrNull { abs(it) } ?: 0f
     }
     /** Effect layers chained live (3.22), when the row has a stack. */
     val stackProcessor = LiveVocalStackProcessor().apply {
         rawPeak = raw.maxOfOrNull { abs(it) } ?: 0f
     }
-    /** The row's stack if it has one, else the take's own. */
+    /** The row's stack if it has one, else the take's own. A part
+     *  with its own effects (3.26) always uses its own stack. */
     fun stack(): List<VocalEffectLayer> {
+        if (clip.ownEffects) return clip.effectStack
         val rowStack = track?.effectStack
         return if (!rowStack.isNullOrEmpty()) rowStack else clip.effectStack
     }
+    fun preset(): VocalPreset =
+        if (clip.ownEffects) clip.preset else track?.preset ?: clip.preset
+    fun params(): VocalParams =
+        if (clip.ownEffects) clip.params else track?.params ?: clip.params
     fun tail(): Int {
         val layers = stack()
         return if (layers.isEmpty()) {
-            processor.tailSamples(track?.params ?: clip.params)
+            processor.tailSamples(params())
         } else stackProcessor.tailSamples(layers)
     }
 }
@@ -1087,11 +1095,11 @@ class RenderSession(
                 // The track's own effects shape every take on it.
                 // With an effect stack, every layer is heard in
                 // order, live; empty stack = single preset as before.
-                val params = vp.track?.params ?: vp.clip.params
+                val params = vp.params()
                 val layers = vp.stack()
                 val reverse = if (layers.isEmpty()) params.reverse
                     else VocalStack.reverseFirst(layers)
-                vp.processor.setPreset(vp.track?.preset ?: vp.clip.preset)
+                vp.processor.setPreset(vp.preset())
                 val raw = vp.raw
                 for (i in 0 until numSamples) {
                     val pos = vp.posSamples + i
@@ -1116,9 +1124,27 @@ class RenderSession(
                 Dsp.panGains((vp.track?.pan ?: 0f).coerceIn(-1f, 1f), panTmp)
                 val gainL = volume * panTmp[0] * 1.4142f
                 val gainR = volume * panTmp[1] * 1.4142f
-                for (i in 0 until numSamples) {
-                    mixBuf[i * 2] += vocalOutBuf[i * 2] * gainL
-                    mixBuf[i * 2 + 1] += vocalOutBuf[i * 2 + 1] * gainR
+                // Clip fades (3.26): fade in/out per clip, so an
+                // overlaid part can crossfade over another. Same
+                // code live and in export.
+                val fadeIn = vp.clip.fadeInSec
+                val fadeOut = vp.clip.fadeOutSec
+                if (fadeIn <= 0.0 && fadeOut <= 0.0) {
+                    for (i in 0 until numSamples) {
+                        mixBuf[i * 2] += vocalOutBuf[i * 2] * gainL
+                        mixBuf[i * 2 + 1] += vocalOutBuf[i * 2 + 1] * gainR
+                    }
+                } else {
+                    val durSec = raw.size.toDouble() / SAMPLE_RATE
+                    for (i in 0 until numSamples) {
+                        val posSec = (vp.posSamples + i).toDouble() /
+                            SAMPLE_RATE
+                        val g = VocalClipEdit.fadeGain(
+                            posSec, durSec, fadeIn, fadeOut)
+                        mixBuf[i * 2] += vocalOutBuf[i * 2] * gainL * g
+                        mixBuf[i * 2 + 1] +=
+                            vocalOutBuf[i * 2 + 1] * gainR * g
+                    }
                 }
                 vp.posSamples += numSamples
                 if (vp.posSamples >= raw.size + vp.tail()) {

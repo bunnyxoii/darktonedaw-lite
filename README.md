@@ -32,6 +32,17 @@ Tiny (about 1.4 MB), fast, offline, no account, no subscription, no ads. If your
 
 Nobody made a music maker for our music. So we did — and the lite edition is free for everybody.
 
+## New in v3.26 — Voice Clip Editing: cut, copy a part, paste, take out
+
+- **✂ Voice Clip Editing** (big plain controls in the **Vocals tab** and the **grid vocal panel**, and in a vocal block's menu): pick a voice clip, put in the part numbers (from square to square inside the clip), then do exactly what you want with that part.
+- **Cut clips:** cut a clip at the part start, **at the playhead** while the song plays, or in the middle — two clips, same sound. **Trim** the start/end a square at a time and put squares back; the audio that stays keeps its place.
+- **Copy just a certain part and paste it** at any song square on any vocal row, three plain ways: **push later clips along** to make room, **paste over** a part so that part is replaced (the clips underneath are cut at the edges, the rest stays), or **paste over and hear BOTH together** — on the same row or a brand-new row. Paste again and again; the copied part is kept.
+- **Take a certain part out:** leave a silent gap, or **close the gap** so the rest of that row pulls earlier and the song joins up. Other rows and your music pattern never move.
+- **Edit just a small part:** give only that part its own voice effects — pick a preset (Voice Pitcher included), use the current voice boxes on just that part, then shape it with its own pitch/formant/pitch-fix sliders. The rest of the clip keeps the row sound exactly, and row changes afterwards leave your edited part alone.
+- **Fades and volume per clip:** fade in/out sliders for smooth crossfades when a part drops over another part, plus its own volume — heard live and in export.
+- **Nothing is ever destroyed:** your recording file is never changed, every edit is Undo-able, a mistake in the numbers changes nothing and says so in plain words, and old songs load exactly as before.
+- Installs over the old version and keeps your songs.
+
 ## New in v3.25 — Vocal Music Match
 
 - **Vocal Music Match** (big plain button in the Vocals tab, the grid vocal panel and Adjust Voice): one tap makes your vocal fit the music already in the song. Your vocal blocks snap to the beat, the row lines up exactly with the bar (and the speed is nudged, pitch kept, when a block is close to whole bars so it lands on the tempo), **Pitch Fix tunes your voice to the song key and scale** read from your music notes, and the **tone/EQ, reverb, delay, chorus and level are matched to your music** so the voice sits with it.
@@ -219,7 +230,7 @@ Playable WAV/M4A, and editable MIDI / stems ZIP / project file for other music m
 
 ## Download — newest version only
 
-**[⬇ Download DarkToneDAW Lite v3.25 (APK, about 1.4 MB)](https://github.com/bunnyxoii/darktonedaw-lite/releases/download/v3.25/DarkToneDAW-Lite-3.25.apk)**
+**[⬇ Download DarkToneDAW Lite v3.26 (APK, about 1.4 MB)](https://github.com/bunnyxoii/darktonedaw-lite/releases/download/v3.26/DarkToneDAW-Lite-3.26.apk)**
 
 v2.3.4: **Add as many channels/rows as you want — no limit** (＋ Add Channel and ⧉ Duplicate Chosen Row on the Pattern screen, ✕ Remove on every row; save/load/WAV/MIDI/stems keep every row). v2.3.3: **MIDI keyboard/controller support** — plug in USB or pair Bluetooth, tap **🎹 MIDI Keyboard** on Keys or Project → Information, tap Connect, then play/record the chosen row. v2.3.2 fix: grid always full size (all 64 squares shown, scroll sideways); 16/32/64 chooses where the music starts over. v2.3.1 fix: big **■ Stop Vocals** button everywhere vocals play (music keeps playing, vocals stop right away), and your **pattern/song only changes when you change it by hand** — recording, naming, playing or stopping vocals, switching tabs and rotating no longer touch it, with stronger autosave so work is not lost.
 
@@ -230,7 +241,7 @@ v2.2.1 fix: **Record Vocals Alone (NO music)** is now a big obvious button right
 v2.2: **Record My Keys** — pick a row, tap Record, play the keys, tap Done and that row of the chart fills in as blocks (no need to press Play first; Add on top or Replace the row, optional count-in, Light timing help by default, Undo Last Take). **Separate music + vocal tracks** — Play Both / Just Music / Just Vocals, any number of named vocal tracks layered over the music (each with volume, pan, effects, Mute/Solo, Play/Stop, timing nudge and speed % with pitch kept), big **● Record Vocals Alone (NO music)** / **● Record Over Music** and **Make Music Over Vocal**, Sync, and Export Mix / Export Stems right where you work. Everything from v2.1 stays: Keys piano always shows, pop-up Close/Size first, dismissible status, per-sound volume everywhere, and the screen stays exactly where you are working.
 
 1. Tap the download link above.
-2. Open the downloaded `DarkToneDAW-Lite-3.25.apk` file and tap **Install** (Android may ask you to allow installing from your browser/files app — that is normal for APK downloads).
+2. Open the downloaded `DarkToneDAW-Lite-3.26.apk` file and tap **Install** (Android may ask you to allow installing from your browser/files app — that is normal for APK downloads).
 3. Open **DarkToneDAW Lite** and make something dark. 🦇
 
 Android 7.0 (API 24) or newer. It installs alongside other music apps, keeps your songs when you update, and asks only for microphone permission when you record vocals or beatbox; MIDI keyboard support is optional and needs no extra permission for a USB keyboard or an already-paired Bluetooth MIDI keyboard. Older versions are removed on purpose — always download the newest one above. All versions: [Releases](https://github.com/bunnyxoii/darktonedaw-lite/releases).

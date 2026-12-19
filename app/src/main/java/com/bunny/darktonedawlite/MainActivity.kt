@@ -70,6 +70,7 @@ import com.bunny.darktonedawlite.engine.HeldTonePresets
 import com.bunny.darktonedawlite.engine.GridSelection
 import com.bunny.darktonedawlite.engine.TouchSelect
 import com.bunny.darktonedawlite.engine.VocalGridRows
+import com.bunny.darktonedawlite.engine.VocalClipEdit
 import com.bunny.darktonedawlite.engine.DistortionType
 import com.bunny.darktonedawlite.engine.InstrumentCategory
 import com.bunny.darktonedawlite.engine.InstrumentId
@@ -351,7 +352,7 @@ class ExportFileProvider : ContentProvider() {
 class MainActivity : Activity() {
 
     companion object {
-        private const val VERSION = "3.25"
+        private const val VERSION = "3.26"
         private const val REQUEST_RECORD_AUDIO = 41
         private const val REQUEST_IMPORT_FILE = 42
         private const val REQUEST_CHOOSE_FOLDER = 43
@@ -509,6 +510,12 @@ class MainActivity : Activity() {
     private var manualFirstRow = ""
     private var manualLastRow = ""
     private var selectedVocalBlock: VocalClip? = null
+    // Voice clip editing (3.26): part numbers inside the chosen
+    // clip, paste square, and the copied part (kept for re-paste).
+    private var clipEditFromSquare = ""
+    private var clipEditToSquare = ""
+    private var clipEditPasteSquare = ""
+    private var copiedVoicePart: VocalClip? = null
     private var autoAddVocalTake = false
     private var vocalCountInPending = false
     private var vocalCountInToken = 0
@@ -2666,6 +2673,10 @@ class MainActivity : Activity() {
                 showVocalBlockMenu(clip)
             })
         }
+        // Voice clip editing (3.26), same controls as Vocals tab.
+        for (view in vocalClipEditViews(clip) {
+            dialog.dismiss(); showVocalRowAdjust(track, selectedVocalBlock)
+        }) sliders.addView(view)
 
         // ---- Presets: all 36 + My presets, same as Vocals page ----
         sliders.addView(label("Voice preset", 18f, bold = true))
@@ -3120,6 +3131,404 @@ class MainActivity : Activity() {
         dialog.show()
     }
 
+    // ---- Voice clip editing (3.26) ----
+    // Cut a clip, trim it, copy just a part, paste it pushing
+    // later clips / over a part / layered over, take a part out,
+    // and give one small part its own effects. Same big plain
+    // controls in the Vocals tab and the grid vocal panel.
+    // Non-destructive: the recording file is never changed and
+    // Undo (snapshot before every edit) puts everything back.
+
+    private fun clipEditAudioSeconds(clip: VocalClip): Double =
+        (vocalAudio[clip.fileName]?.size ?: 0).toDouble() /
+            AudioPlayer.SAMPLE_RATE
+
+    /** Run one clip edit with Undo snapshot; no partial edits. */
+    private fun runClipEdit(
+        reopen: () -> Unit,
+        op: () -> VocalClipEdit.Result,
+        doneWords: (VocalClipEdit.Result) -> String
+    ) {
+        val before = undoStack.size
+        pushGridUndoSnapshot()
+        val result = op()
+        if (!result.ok) {
+            if (undoStack.size > before) undoStack.removeAt(undoStack.lastIndex)
+            setStatus(result.problem ?: "That did not work. Nothing was changed.")
+            return
+        }
+        result.clip?.let { selectedVocalBlock = it }
+        finishGridOp(doneWords(result) + " Undo puts it back.")
+        reopen()
+    }
+
+    private fun vocalClipEditViews(
+        clipIn: VocalClip?, reopen: () -> Unit
+    ): List<View> {
+        val views = mutableListOf<View>()
+        views.add(label(
+            "✂ Voice Clip Editing — cut, copy a part, paste, take out",
+            19f, bold = true))
+        val clip = clipIn?.takeIf { it in project.vocalClips }
+            ?: selectedVocalBlock?.takeIf { it in project.vocalClips }
+            ?: VocalGridRows.blocksOnRow(project, selectedVocalTrack().id)
+                .firstOrNull()
+            ?: project.vocalClips.firstOrNull()
+        if (clip == null) {
+            views.add(hint(
+                "Record or load a voice first. Then here you can cut " +
+                    "it into clips, copy just a certain part, paste " +
+                    "that part somewhere else, take a part out, drop " +
+                    "a part over another part, and change the effects " +
+                    "on just one small part. Your recording itself " +
+                    "is never changed."))
+            return views
+        }
+        selectedVocalBlock = clip
+        val track = project.vocalTracks.firstOrNull { it.id == clip.trackId }
+        val audioSec = clipEditAudioSeconds(clip)
+        val dur = VocalClipEdit.durationSteps(project, clip, audioSec)
+        val start = VocalClipEdit.startStep(project, clip)
+        val spb = project.stepsPerBar.coerceIn(4, 32)
+        views.add(hint(
+            "Clip: \"${clip.fileName.removeSuffix(".wav")}\" on " +
+                "\"${track?.name ?: "Vocals"}\", bar " +
+                "${floor(start / spb).toInt() + 1}, song square " +
+                "${start.roundToInt() + 1}, ${dur.roundToInt()} squares " +
+                "long" +
+                (if (clip.ownEffects) ", with its OWN effects" else "") +
+                ". Pick a part with the two numbers (squares inside " +
+                "this clip, 1 = its first square), then tap what to " +
+                "do with that part. Nothing here changes your " +
+                "recording file."))
+        views.add(btn("Choose a different voice clip ▾", 17f) {
+            val clips = project.vocalClips.sortedWith(
+                compareBy({ it.trackId },
+                    { VocalClipEdit.startStep(project, it) }))
+            showChoice(
+                "Edit which voice clip?",
+                clips.map { c ->
+                    val t = project.vocalTracks
+                        .firstOrNull { it.id == c.trackId }
+                    "\"${c.fileName.removeSuffix(".wav")}\" — " +
+                        "\"${t?.name ?: "Vocals"}\", song square " +
+                        "${VocalClipEdit.startStep(project, c).roundToInt() + 1}" +
+                        if (c.ownEffects) " (own effects)" else ""
+                }
+            ) { index ->
+                selectedVocalBlock = clips[index]
+                selectVocalTrack(
+                    project.vocalTracks.firstOrNull {
+                        it.id == clips[index].trackId
+                    } ?: selectedVocalTrack(), announce = false)
+                reopen()
+            }
+        })
+        if (clipEditFromSquare.isBlank()) clipEditFromSquare = "1"
+        if (clipEditToSquare.isBlank()) {
+            clipEditToSquare = minOf(16, maxOf(1, dur.roundToInt())).toString()
+        }
+        if (clipEditPasteSquare.isBlank()) {
+            clipEditPasteSquare = (start.roundToInt() + 1).toString()
+        }
+        views.add(weightedButtonRow(
+            72,
+            label("Part from square", 16f) to 1f,
+            manualNumberInput("from", clipEditFromSquare) {
+                clipEditFromSquare = it
+            } to 0.7f,
+            label("to square", 16f) to 0.8f,
+            manualNumberInput("to", clipEditToSquare) {
+                clipEditToSquare = it
+            } to 0.7f
+        ))
+        fun part(): Pair<Double, Double>? {
+            val from = clipEditFromSquare.toIntOrNull()
+            val to = clipEditToSquare.toIntOrNull()
+            if (from == null || to == null || from < 1 || to < from) {
+                setStatus(
+                    "Put in the part numbers first: from square " +
+                        "and to square inside this clip (1 is its " +
+                        "first square). Nothing was changed.")
+                return null
+            }
+            return (from - 1).toDouble() to to.toDouble()
+        }
+        views.add(label("Cut this clip", 17f, bold = true))
+        views.add(weightedButtonRow(
+            64,
+            btn("✂ Cut at part start", 16f) {
+                val p = part() ?: return@btn
+                runClipEdit(reopen, {
+                    VocalClipEdit.splitAtStep(
+                        project, clip, start + p.first, audioSec)
+                }) { "Clip cut into two clips at square " +
+                    "$clipEditFromSquare inside it. Same sound." }
+            } to 1f,
+            btn("✂ Cut at playhead", 16f) {
+                if (!player.playing || !player.modeSong) {
+                    setStatus(
+                        "Play the song (Song mode) and tap this " +
+                            "while the playhead is inside the clip — " +
+                            "or use Cut at part start. " +
+                            "Nothing was changed.")
+                    return@btn
+                }
+                runClipEdit(reopen, {
+                    VocalClipEdit.splitAtPlayhead(
+                        project, clip, player.currentStep, audioSec)
+                }) { "Clip cut at the playhead into two clips. Same sound." }
+            } to 1f,
+            btn("✂ Cut in middle", 16f) {
+                runClipEdit(reopen, {
+                    VocalClipEdit.splitAtStep(
+                        project, clip, start + dur / 2.0, audioSec)
+                }) { "Clip cut in the middle into two clips. Same sound." }
+            } to 1f
+        ))
+        views.add(label("Trim this clip (adjustable, recording safe)", 17f, bold = true))
+        views.add(weightedButtonRow(
+            64,
+            btn("Crop 1 square off start", 16f) {
+                runClipEdit(reopen, {
+                    VocalClipEdit.trimClipSteps(
+                        project, clip, 1.0, 0.0, audioSec)
+                }) { "Start cropped by 1 square. The rest stays in place." }
+            } to 1f,
+            btn("Put 1 square back at start", 16f) {
+                runClipEdit(reopen, {
+                    VocalClipEdit.trimClipSteps(
+                        project, clip, -1.0, 0.0, audioSec)
+                }) { "One square put back at the start." }
+            } to 1f
+        ))
+        views.add(weightedButtonRow(
+            64,
+            btn("Crop 1 square off end", 16f) {
+                runClipEdit(reopen, {
+                    VocalClipEdit.trimClipSteps(
+                        project, clip, 0.0, 1.0, audioSec)
+                }) { "End cropped by 1 square." }
+            } to 1f,
+            btn("Put 1 square back at end", 16f) {
+                runClipEdit(reopen, {
+                    VocalClipEdit.trimClipSteps(
+                        project, clip, 0.0, -1.0, audioSec)
+                }) { "One square put back at the end." }
+            } to 1f
+        ))
+        views.add(label("Copy just this part, then paste it", 17f, bold = true))
+        val copied = copiedVoicePart
+        views.add(btn(
+            if (copied == null) "⧉ Copy this part"
+            else "⧉ Copy this part (copied part kept: " +
+                "${copied.durationSteps.roundToInt()} squares)",
+            17f
+        ) {
+            val p = part() ?: return@btn
+            val result = VocalClipEdit.copyPart(
+                project, clip, p.first, p.second, audioSec)
+            if (!result.ok) {
+                setStatus(result.problem ?: "Nothing was copied.")
+            } else {
+                copiedVoicePart = result.clip
+                setStatus(
+                    "Copied squares $clipEditFromSquare to " +
+                        "$clipEditToSquare of this clip. Now pick a " +
+                        "paste square and row, then tap a Paste button.")
+                reopen()
+            }
+        })
+        views.add(weightedButtonRow(
+            72,
+            label("Paste at song square", 16f) to 1.2f,
+            manualNumberInput("square", clipEditPasteSquare) {
+                clipEditPasteSquare = it
+            } to 0.8f,
+            btn("Row: \"${selectedVocalTrack().name}\" ▾", 16f) {
+                val rows = VocalGridRows.ensureDefaultRows(project)
+                showChoice(
+                    "Paste onto which vocal row?",
+                    rows.map { it.name }
+                ) { index ->
+                    selectVocalTrack(rows[index], announce = false)
+                    reopen()
+                }
+            } to 1.2f
+        ))
+        fun paste(mode: VocalClipEdit.PasteMode, newRow: Boolean, words: String) {
+            val partClip = copiedVoicePart
+            if (partClip == null) {
+                setStatus("Copy a part first, then paste it. " +
+                    "Nothing was pasted.")
+                return
+            }
+            val square = clipEditPasteSquare.toIntOrNull()
+            if (square == null || square < 1) {
+                setStatus("Put in a paste square first (1 is the " +
+                    "first song square). Nothing was pasted.")
+                return
+            }
+            runClipEdit(reopen, {
+                val destTrack = if (newRow) {
+                    VocalGridRows.addVocalRow(project)
+                } else selectedVocalTrack()
+                if (newRow) selectVocalTrack(destTrack, announce = false)
+                VocalClipEdit.pastePart(
+                    project, partClip, destTrack.id,
+                    (square - 1).toDouble(), mode)
+            }) { words }
+        }
+        views.add(weightedButtonRow(
+            68,
+            btn("Paste: push later clips along", 16f) {
+                paste(VocalClipEdit.PasteMode.INSERT, false,
+                    "Part pasted in, pushing later clips on that " +
+                        "row along to make room.")
+            } to 1f,
+            btn("Paste over: replace that part", 16f) {
+                paste(VocalClipEdit.PasteMode.OVERWRITE, false,
+                    "Part dropped over that place, replacing what " +
+                        "was under it on that row.")
+            } to 1f
+        ))
+        views.add(weightedButtonRow(
+            68,
+            btn("Paste over: hear BOTH together", 16f) {
+                paste(VocalClipEdit.PasteMode.OVERLAY, false,
+                    "Part dropped over that place and layered — " +
+                        "both play together. Use the fade sliders " +
+                        "for a crossfade.")
+            } to 1f,
+            btn("Paste over on a NEW row (both play)", 16f) {
+                paste(VocalClipEdit.PasteMode.OVERLAY, true,
+                    "Part pasted on a new vocal row over that " +
+                        "place — both play together, each row with " +
+                        "its own volume and effects.")
+            } to 1f
+        ))
+        views.add(label("Take this part out", 17f, bold = true))
+        views.add(weightedButtonRow(
+            68,
+            btn("Take part out, leave a gap", 16f) {
+                val p = part() ?: return@btn
+                runClipEdit(reopen, {
+                    VocalClipEdit.deletePart(
+                        project, clip, p.first, p.second,
+                        closeGap = false, audioSec)
+                }) { "That part is taken out. A silent gap is left " +
+                    "where it was." }
+            } to 1f,
+            btn("Take part out, close the gap", 16f) {
+                val p = part() ?: return@btn
+                runClipEdit(reopen, {
+                    VocalClipEdit.deletePart(
+                        project, clip, p.first, p.second,
+                        closeGap = true, audioSec)
+                }) { "That part is taken out and the rest of this " +
+                    "row pulled earlier to close the gap." }
+            } to 1f
+        ))
+        views.add(label("Edit just this small part", 17f, bold = true))
+        views.add(hint(
+            "Give only this part its own voice effects — a preset, " +
+                "Voice Pitcher, pitch correction, effect layers. " +
+                "The rest of the clip keeps the row sound exactly."))
+        views.add(weightedButtonRow(
+            68,
+            btn("🎤 Pick effects for just this part ▾", 16f) {
+                val p = part() ?: return@btn
+                showVocalPresetChoice { preset, params, userName ->
+                    runClipEdit(reopen, {
+                        VocalClipEdit.editPartOwnEffects(
+                            project, clip, p.first, p.second,
+                            preset, params,
+                            stack = emptyList(), audioSec)
+                    }) { "Just that part now sounds like " +
+                        "${userName ?: Names.vocalPreset(preset)}. " +
+                        "The rest is unchanged." }
+                }
+            } to 1f,
+            btn("Use current voice boxes on just this part", 16f) {
+                val p = part() ?: return@btn
+                runClipEdit(reopen, {
+                    VocalClipEdit.editPartOwnEffects(
+                        project, clip, p.first, p.second,
+                        vocalPreset, vocalParams,
+                        stack = VocalStack.copyOf(
+                            selectedVocalTrack().effectStack),
+                        audioSec)
+                }) { "Just that part now has its own copy of the " +
+                    "current voice boxes. The rest is unchanged." }
+            } to 1f
+        ))
+        if (clip.ownEffects) {
+            views.add(hint(
+                "This clip has its own effects. These sliders shape " +
+                    "ONLY this clip, heard live:"))
+            views.add(sliderRow(
+                "Part pitch",
+                ((clip.params.pitchShift + 12.0) / 24.0 * 100)
+                    .roundToInt(),
+                { "${(it / 100.0 * 24.0 - 12.0).roundToInt()} st" }
+            ) {
+                clip.params.pitchShift = it / 100.0 * 24.0 - 12.0
+                scheduleAutosave()
+            })
+            views.add(sliderRow(
+                "Part formant",
+                ((clip.params.formantShift + 12.0) / 24.0 * 100)
+                    .roundToInt(),
+                { "${(it / 100.0 * 24.0 - 12.0).roundToInt()} st" }
+            ) {
+                clip.params.formantShift = it / 100.0 * 24.0 - 12.0
+                scheduleAutosave()
+            })
+            views.add(sliderRow(
+                "Part pitch fix",
+                (clip.params.correctionStrength * 100).roundToInt(),
+                { "$it%" }
+            ) {
+                clip.params.correctionStrength = it / 100f
+                scheduleAutosave()
+            })
+            views.add(btn("Hand this clip back to the row sound", 16f) {
+                runClipEdit(reopen, {
+                    VocalClipEdit.setOwnEffects(project, clip, false)
+                }) { "This clip uses the row sound again." }
+            })
+        }
+        views.add(label("This clip's fades and volume", 17f, bold = true))
+        views.add(hint(
+            "Fade one clip out while the next or overlaid clip " +
+                "fades in for a crossfade. Heard live and in export."))
+        views.add(sliderRow(
+            "Fade in",
+            (clip.fadeInSec / 2.0 * 100).roundToInt(),
+            { String.format("%.1f s", it / 50.0) }
+        ) {
+            clip.fadeInSec = it / 50.0
+            scheduleAutosave()
+        })
+        views.add(sliderRow(
+            "Fade out",
+            (clip.fadeOutSec / 2.0 * 100).roundToInt(),
+            { String.format("%.1f s", it / 50.0) }
+        ) {
+            clip.fadeOutSec = it / 50.0
+            scheduleAutosave()
+        })
+        views.add(sliderRow(
+            "Clip volume",
+            (clip.volume / 1.5f * 100).roundToInt(),
+            { "${(it * 1.5).roundToInt()}%" }
+        ) {
+            clip.volume = it / 100f * 1.5f
+            scheduleAutosave()
+        })
+        return views
+    }
+
     /** Tap a vocal block: move / copy / remove / split / trim it. */
     private fun showVocalBlockMenu(clip: VocalClip) {
         val track = project.vocalTracks.firstOrNull { it.id == clip.trackId }
@@ -3142,6 +3551,7 @@ class MainActivity : Activity() {
             "Trim: start half a second later",
             "Trim: end half a second sooner",
             "Trim: whole recording again",
+            "✂ Clip editing: cut / copy a part / paste / take out",
             "🎤 Voice adjustments — full panel (all effects)",
             "✕ Remove block (recording stays in My Vocals)"
         )
@@ -3249,7 +3659,8 @@ class MainActivity : Activity() {
                     }
                 }
                 11 -> if (track != null) showVocalRowAdjust(track, clip)
-                12 -> showConfirm(
+                12 -> if (track != null) showVocalRowAdjust(track, clip)
+                13 -> showConfirm(
                     "Remove vocal block?",
                     "Take this block off the grid? The recording stays " +
                         "safe in My Vocals, and Undo can put the block back.",
@@ -11029,6 +11440,10 @@ class MainActivity : Activity() {
         views.add(presetButton)
         views.add(vocalMusicMatchButton { refreshContent() })
         views.add(voicePitcherButton())
+        // Voice clip editing (3.26), same controls as grid panel.
+        for (view in vocalClipEditViews(selectedVocalBlock) {
+            refreshContent()
+        }) views.add(view)
         val adjustButton = btn("Adjust Voice Sliders", 18f) { showVocalAdjustPanel() }
         views.add(btn("Vocal Rack — Pitch Correction, cleanup, all effects ▾", 18f) {
             showVocalRackDialog()
