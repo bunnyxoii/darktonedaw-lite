@@ -4,7 +4,7 @@ android {
     compileSdk = 34
     defaultConfig {
         applicationId = "com.bunny.darktonedawlite"
-        minSdk = 24; targetSdk = 34; versionCode = 20; versionName = "3.23"
+        minSdk = 24; targetSdk = 34; versionCode = 21; versionName = "3.24"
     }
     buildTypes { debug { isMinifyEnabled = false }; release { isMinifyEnabled = false } }
     compileOptions { sourceCompatibility = JavaVersion.VERSION_17; targetCompatibility = JavaVersion.VERSION_17 }

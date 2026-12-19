@@ -244,6 +244,32 @@ object Names {
         "DARK_ELECTRO_SCREAM" ->
             "Dark electro scream: tube-screamed shriek in a huge dark " +
                 "hall, long echo, air on top."
+        "VOICE_PITCHER_FEMININE" ->
+            "Voice Pitcher: pitch and voice size moved up together, with soft air. " +
+                "Move Pitch, Formant, Breathiness and Mix while it plays."
+        "VOICE_PITCHER_SOFT_FEMININE" ->
+            "Voice Pitcher: a gentler move up, breathier and softer. " +
+                "Every slider stays movable, live."
+        "VOICE_PITCHER_MASCULINE" ->
+            "Voice Pitcher: pitch and voice size moved down together. " +
+                "Move Pitch, Formant, Breathiness and Mix while it plays."
+        "VOICE_PITCHER_DEEP_MASCULINE" ->
+            "Voice Pitcher: deeper and bigger, with a little low weight underneath."
+        "VOICE_PITCHER_CHILDLIKE" ->
+            "Voice Pitcher: pitch and voice size moved up a lot — small and bright."
+        "VOICE_PITCHER_MONSTER" ->
+            "Voice Pitcher: pitch and voice size dropped hard, with growl and fuzz — huge and dark."
+        "VOICE_PITCHER_ROBOT" ->
+            "Voice Pitcher: tuned hard with ring-mod metal and bitcrush — a robot voice."
+        "VOICE_PITCHER_AGGROTECH" ->
+            "Voice Pitcher Aggrotech: pitched-up voice through fuzz, cluster, ring and " +
+                "bitcrush. The whole chain is in the Voice Pitcher panel."
+        "VOICE_PITCHER_HELLEKTRO" ->
+            "Voice Pitcher Hellektro: pitched-up cluster voice with crunch, chorus, " +
+                "echo and reverb. Every knob in the Voice Pitcher panel."
+        "VOICE_PITCHER_HARSH" ->
+            "Voice Pitcher Harsh Industrial: pitched voice, hard-clipped and crushed. " +
+                "Distortion kind and drive are in the Voice Pitcher panel."
         else ->
             "A vocal effect preset. Use the adjustment sliders to shape it: " +
                 "Pitch and Tone at the top, then Cluster, Monster, Grit, " +

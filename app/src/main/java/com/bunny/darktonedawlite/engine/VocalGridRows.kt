@@ -888,6 +888,10 @@ object GridVocalPanel {
         "record-whole-mix", "loop-preview", "hear-original",
         // Preset + shape (voice-changing)
         "vocal-preset", "delete-saved-preset", "preset-description",
+        // Voice Pitcher panel (3.24): presets + full chain in one place
+        "voice-pitcher", "voice-pitcher-presets", "voice-pitcher-pitch",
+        "voice-pitcher-formant", "breathiness", "pitcher-mix",
+        "scream-shriek-amount", "eq-tone",
         "pitch", "tone", "cluster", "monster", "grit", "metal",
         "space", "chorus", "reverb", "delay-echo", "ring-mod", "bitcrush",
         "words", "distortion", "distortion-kind",
@@ -913,6 +917,7 @@ object GridVocalPanel {
         "hear-all-takes",
         // Save / library / safety / timing
         "effect-stack-add", "effect-stack-layer", "effect-stack-bake",
+        "effect-stack-voice-pitcher",
         "save-vocals-this-way", "save-my-version", "my-vocals",
         "load-voice-file", "vocal-starts-at-bar", "add-vocal-to-song",
         "latency-calibration", "voice-safety", "close-panel"
@@ -955,7 +960,9 @@ object GridVocalPanel {
         "delay-echo" to "delayAmount",
         "ring-mod" to "ringModAmount",
         "bitcrush" to "bitcrushAmount",
-        "pitch-fix-keep-formant" to "correctionKeepFormant"
+        "pitch-fix-keep-formant" to "correctionKeepFormant",
+        "breathiness" to "breathiness",
+        "pitcher-mix" to "pitcherMix"
     )
 }
 

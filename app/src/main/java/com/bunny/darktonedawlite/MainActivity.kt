@@ -111,6 +111,7 @@ import com.bunny.darktonedawlite.engine.LiveVocalProcessor
 import com.bunny.darktonedawlite.engine.LiveVocalStackProcessor
 import com.bunny.darktonedawlite.engine.VocalEffectLayer
 import com.bunny.darktonedawlite.engine.VocalStack
+import com.bunny.darktonedawlite.engine.VoicePitcher
 import com.bunny.darktonedawlite.engine.bakeAdjustedVocal
 import com.bunny.darktonedawlite.engine.ProjectIO
 import com.bunny.darktonedawlite.engine.UserVocalPreset
@@ -349,7 +350,7 @@ class ExportFileProvider : ContentProvider() {
 class MainActivity : Activity() {
 
     companion object {
-        private const val VERSION = "3.23"
+        private const val VERSION = "3.24"
         private const val REQUEST_RECORD_AUDIO = 41
         private const val REQUEST_IMPORT_FILE = 42
         private const val REQUEST_CHOOSE_FOLDER = 43
@@ -2689,6 +2690,7 @@ class MainActivity : Activity() {
             }
         })
         sliders.addView(hint(Names.vocalPresetDescription(track.preset)))
+        sliders.addView(voicePitcherButton())
         sliders.addView(row(
             btn("Save My Version", 17f) { saveMyVocalVersion() },
             btn("Reset Voice To Preset", 17f) {
@@ -6541,6 +6543,12 @@ class MainActivity : Activity() {
                 applyVocalTweaksToClip()
             })
             views.add(hint("Formant is approximated with tone shaping in this version."))
+            pct("Breathiness (air)", { params.breathiness }) {
+                params.breathiness = it
+            }
+            pct("Voice Pitcher Mix (effect / original)", { params.pitcherMix }) {
+                params.pitcherMix = it
+            }
             views.add(sliderRow(
                 "Tone (darker / brighter)",
                 ((params.toneEq + 1) * 50).roundToInt(),
@@ -6621,6 +6629,296 @@ class MainActivity : Activity() {
                 }
             })
         return views
+    }
+
+
+    /** Big plain Voice Pitcher button, same everywhere it appears. */
+    private fun voicePitcherButton(): Button {
+        val button = btn(
+            "🎤 Voice Pitcher — Feminine / Masculine / Childlike / " +
+                "Monster + full chain ▾", 19f
+        ) { showVoicePitcherPanel() }
+        button.minHeight = dp(64)
+        return button
+    }
+
+    /**
+     * Voice Pitcher panel (3.24): pitch + formant moved together
+     * (Feminine, Masculine, Childlike, Monster, Robot and harsh
+     * aggrotech / hellektro / industrial variants), with ALL the
+     * other adjustments in this one place — Pitch, Formant,
+     * Breathiness, Mix, scream/shriek amount, distortion kind and
+     * drive, cluster, monster, grit, metal, chorus, reverb, delay,
+     * ring-mod, bitcrush, EQ/tone, gate, Pitch Fix and the rest of
+     * the Vocal Rack. Every knob is its own live control: play the
+     * vocal and move sliders, heard right away. The sound can be
+     * added as an Effect Layer on top and baked into a new take,
+     * original kept, and it saves with the song.
+     */
+    private fun showVoicePitcherPanel() {
+        captureVoiceUndo()
+        simpleDialog(
+            "🎤 Voice Pitcher",
+            "Pick a starting sound, then move any slider while the " +
+                "vocal plays — every change is heard right away. " +
+                "Pitch moves the note higher/lower. Formant changes " +
+                "the size of the voice. Breathiness adds air. Mix " +
+                "blends your original voice back in. The full chain " +
+                "is here too: scream/shriek, distortion kind and " +
+                "drive, chorus, reverb, delay, ring-mod, bitcrush, " +
+                "EQ/tone, gate and Pitch Fix. Add it as a layer on " +
+                "top of other effects, or bake it into a new take — " +
+                "your original recording is never changed."
+        ) { controls, dialog ->
+            controls.addView(label(
+                "Now: ${currentUserPresetName ?: Names.vocalPreset(vocalPreset)}",
+                18f, bold = true))
+            controls.addView(hint(Names.vocalPresetDescription(vocalPreset)))
+            controls.addView(label("Voice Pitcher sounds", 18f, bold = true))
+            val pitcherPresets = VoicePitcher.presets
+            var i = 0
+            while (i < pitcherPresets.size) {
+                val first = pitcherPresets[i]
+                val second = pitcherPresets.getOrNull(i + 1)
+                fun presetButton(preset: VocalPreset): Button {
+                    val b = btn(VoicePitcher.shortName(preset), 18f) {
+                        captureVoiceUndo()
+                        vocalPreset = preset
+                        vocalParams = VocalChain.paramsFor(preset)
+                        currentUserPresetName = null
+                        applyVocalTweaksToClip()
+                        savePreferences()
+                        scheduleAutosave()
+                        dialog.dismiss()
+                        showVoicePitcherPanel()
+                        setStatus(
+                            "${Names.vocalPreset(preset)} — play the " +
+                                "vocal and move any slider, heard live. " +
+                                "Presets are starting points only.")
+                    }
+                    b.minHeight = dp(60)
+                    return b
+                }
+                if (second != null) {
+                    controls.addView(row(
+                        presetButton(first), presetButton(second)))
+                } else {
+                    controls.addView(presetButton(first))
+                }
+                i += 2
+            }
+            controls.addView(btn("▶ Play Vocal With Effect", 18f) {
+                val fileName = lastVocalFile
+                if (fileName == null) {
+                    setStatus(
+                        "Record your voice first, then you can hear " +
+                            "it with the Voice Pitcher.")
+                } else {
+                    playVocalWithChain(
+                        fileName, { vocalPreset }, { vocalParams })
+                }
+            })
+            controls.addView(stopVocalsButton())
+            controls.addView(label(
+                "Voice Pitcher sliders", 18f, bold = true))
+            controls.addView(sliderRow(
+                "Voice Pitcher Pitch (higher / lower)",
+                ((vocalParams.pitchShift + 12) / 24 * 100).roundToInt(),
+                { percent ->
+                    val semis = (percent / 100.0 * 24 - 12).roundToInt()
+                    when {
+                        semis > 0 -> "+$semis higher"
+                        semis < 0 -> "$semis lower"
+                        else -> "Normal"
+                    }
+                }
+            ) { percent ->
+                vocalParams.pitchShift =
+                    (percent / 100.0 * 24 - 12).roundToInt().toDouble()
+                applyVocalTweaksToClip()
+            })
+            controls.addView(sliderRow(
+                "Voice Pitcher Formant (voice size)",
+                ((vocalParams.formantShift + 6) / 12 * 100).roundToInt(),
+                { percent ->
+                    val semis = (percent / 100.0 * 12 - 6).roundToInt()
+                    when {
+                        semis > 0 -> "+$semis smaller / sharper"
+                        semis < 0 -> "$semis bigger / deeper"
+                        else -> "Normal size"
+                    }
+                }
+            ) { percent ->
+                vocalParams.formantShift =
+                    (percent / 100.0 * 12 - 6).roundToInt().toDouble()
+                applyVocalTweaksToClip()
+            })
+            controls.addView(hint(
+                "Formant is approximated with tone shaping in this " +
+                    "version. Pitch and Formant together are what " +
+                    "make a voice sound higher and smaller, or " +
+                    "lower and bigger."))
+            controls.addView(sliderRow(
+                "Breathiness (air)",
+                (vocalParams.breathiness * 100).roundToInt(),
+                { "$it%" }
+            ) { percent ->
+                vocalParams.breathiness = percent / 100f
+                applyVocalTweaksToClip()
+            })
+            controls.addView(hint(
+                "Breathiness: adds soft air around the voice, " +
+                    "following your singing. 0 = none."))
+            controls.addView(sliderRow(
+                "Voice Pitcher Mix (effect / original)",
+                (vocalParams.pitcherMix * 100).roundToInt(),
+                { percent ->
+                    when {
+                        percent >= 100 -> "Full effect"
+                        percent <= 0 -> "Original voice"
+                        else -> "$percent% effect"
+                    }
+                }
+            ) { percent ->
+                vocalParams.pitcherMix = percent / 100f
+                applyVocalTweaksToClip()
+            })
+            controls.addView(sliderRow(
+                "Scream / Shriek amount",
+                (vocalParams.distortionAmount * 100).roundToInt(),
+                { "$it%" }
+            ) { percent ->
+                // One big scream knob: distortion drive + grit
+                // together. Both still have their own sliders
+                // below for fine shaping.
+                vocalParams.distortionAmount = percent / 100f
+                vocalParams.grit = (percent / 100f * 0.9f)
+                    .coerceIn(0f, 1f)
+                applyVocalTweaksToClip()
+            })
+            controls.addView(hint(
+                "Scream / Shriek amount: how torn and harsh the " +
+                    "voice gets. Distortion kind and drive, Grit, " +
+                    "Cluster and Metal below shape it further."))
+            controls.addView(sliderRow(
+                "EQ / Tone (darker / brighter)",
+                ((vocalParams.toneEq + 1) * 50).roundToInt(),
+                { percent ->
+                    when {
+                        percent < 45 -> "Darker"
+                        percent > 55 -> "Brighter"
+                        else -> "Original"
+                    }
+                }
+            ) { percent ->
+                vocalParams.toneEq =
+                    (percent / 50f - 1f).coerceIn(-1f, 1f)
+                applyVocalTweaksToClip()
+            })
+            controls.addView(label(
+                "Full chain — every effect its own knob, heard live",
+                18f, bold = true))
+            controls.addView(hint(
+                "Cluster, Monster, Grit, Metal, Distortion amount " +
+                    "and kind, Space, Chorus, Reverb, Delay/Echo, " +
+                    "Ring Mod, Bitcrush, Pitch Fix and Words:"))
+            for (view in vocalMacroViews(includeDistortion = true)) {
+                controls.addView(view)
+            }
+            controls.addView(label(
+                "More chain — Pitch Fix, cleanup, gate and effects",
+                18f, bold = true))
+            controls.addView(hint(
+                "Pitch Fix strength/speed/key, noise gate, " +
+                    "de-esser, breath and hum cleanup, Pitch, " +
+                    "Formant, Tone, harmonizer, vocoder, flanger, " +
+                    "phaser, telephone, megaphone, whisper, growl, " +
+                    "stutter and reverse — all here, all live. " +
+                    "Compression is built into each sound's chain."))
+            for (view in vocalRackControlViews()) controls.addView(view)
+            controls.addView(label(
+                "Layer it and bake it", 18f, bold = true))
+            controls.addView(btn(
+                "＋ Add This Voice Pitcher Sound As A Layer On Top",
+                18f
+            ) {
+                val track = selectedVocalTrack()
+                val name = currentUserPresetName
+                    ?: Names.vocalPreset(vocalPreset)
+                if (VocalStack.addLayer(
+                        track.effectStack, name,
+                        vocalPreset, vocalParams)) {
+                    stackEditIndex = track.effectStack.lastIndex
+                    applyVocalTweaksToClip()
+                    scheduleAutosave()
+                    setStatus(
+                        "$name added as Layer " +
+                            "${track.effectStack.size}, on top. " +
+                            "Move, bypass or remove it in Effect " +
+                            "Layers, add more on top, or bake.")
+                } else {
+                    setStatus(
+                        "That is ${VocalStack.MAX_LAYERS} layers — " +
+                            "bake them into a new take, then add " +
+                            "more on the baked take.")
+                }
+            })
+            controls.addView(btn(
+                "✔ Apply / Bake Into A New Vocal Take", 18f
+            ) {
+                bakeStackAsNewTake(selectedVocalTrack()) {
+                    dialog.dismiss()
+                    showVoicePitcherPanel()
+                }
+            })
+            controls.addView(hint(
+                "Bake cooks the whole stack into a NEW take; the " +
+                    "original stays in the song, muted. Settings " +
+                    "save with the song; old songs load as before."))
+        }
+    }
+
+    /** Add a Voice Pitcher preset as a new layer on top of a track. */
+    private fun addVoicePitcherLayerOnTop(
+        track: VocalTrack, reopen: () -> Unit
+    ) {
+        if (track.effectStack.size >= VocalStack.MAX_LAYERS) {
+            setStatus("That is ${VocalStack.MAX_LAYERS} layers — " +
+                "bake them into a new take, then add more.")
+            return
+        }
+        showChoice(
+            "Add Voice Pitcher layer on top",
+            VoicePitcher.presets.map { Names.vocalPreset(it) }
+        ) { index ->
+            val preset = VoicePitcher.presets[index]
+            val params = VocalChain.paramsFor(preset)
+            if (track.effectStack.isEmpty()) {
+                VocalStack.addLayer(
+                    track.effectStack,
+                    currentUserPresetName
+                        ?: Names.vocalPreset(vocalPreset),
+                    vocalPreset, vocalParams)
+            }
+            val name = Names.vocalPreset(preset)
+            if (!VocalStack.addLayer(
+                    track.effectStack, name, preset, params)) {
+                setStatus("Layer list is full — bake first.")
+                return@showChoice
+            }
+            stackEditIndex = track.effectStack.lastIndex
+            vocalPreset = preset
+            vocalParams = params.copy()
+            currentUserPresetName = null
+            applyVocalTweaksToClip()
+            scheduleAutosave()
+            reopen()
+            setStatus(
+                "$name added on top as Layer " +
+                    "${track.effectStack.size}. The sliders shape " +
+                    "this layer — open Voice Pitcher to tweak it " +
+                    "with the full chain, heard live.")
+        }
     }
 
     private fun showVocalRackDialog() {
@@ -10654,6 +10952,7 @@ class MainActivity : Activity() {
             }
         }
         views.add(presetButton)
+        views.add(voicePitcherButton())
         val adjustButton = btn("Adjust Voice Sliders", 18f) { showVocalAdjustPanel() }
         views.add(btn("Vocal Rack — Pitch Correction, cleanup, all effects ▾", 18f) {
             showVocalRackDialog()
@@ -11243,6 +11542,13 @@ class MainActivity : Activity() {
         }
         addButton.minHeight = dp(64)
         views.add(addButton)
+        val pitcherLayerButton = btn(
+            "＋ Add Voice Pitcher Layer On Top ▾", 18f) {
+            addVoicePitcherLayerOnTop(track, reopen)
+        }
+        pitcherLayerButton.minHeight = dp(60)
+        views.add(pitcherLayerButton)
+        views.add(voicePitcherButton())
         views.add(btn("＋ Add Current Sound As A Layer", 17f) {
             val name = currentUserPresetName
                 ?: Names.vocalPreset(vocalPreset)
@@ -11878,6 +12184,7 @@ class MainActivity : Activity() {
 
         val sliders = LinearLayout(this)
         sliders.orientation = LinearLayout.VERTICAL
+        sliders.addView(voicePitcherButton())
         for (view in pitchToneSliderViews()) sliders.addView(view)
         for (view in vocalMacroViews(includeDistortion = true)) {
             sliders.addView(view)

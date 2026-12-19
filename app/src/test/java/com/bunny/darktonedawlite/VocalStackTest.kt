@@ -233,7 +233,7 @@ class VocalStackTest {
             VocalPreset.HARPY_SCREAM, VocalPreset.WITCH_SHRIEK,
             VocalPreset.DEMON_SHRIEK, VocalPreset.MONSTER_SHRIEK,
             VocalPreset.TORN_THROAT_SCREAM, VocalPreset.AIR_RAID_SCREAM)
-        assertEquals(48, VocalPreset.values().size)
+        assertEquals(58, VocalPreset.values().size) // 48 + 10 Voice Pitcher (3.24)
         for (preset in screams) {
             val p = VocalChain.paramsFor(preset)
             assertTrue("$preset pitched up", p.pitchShift >= 4.0)

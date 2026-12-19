@@ -57,7 +57,7 @@ class MidHighScreamTest {
             ),
             (mid + high).map { it.displayName }
         )
-        assertEquals(48, VocalPreset.values().size)
+        assertEquals(58, VocalPreset.values().size) // 48 + 10 Voice Pitcher (3.24)
     }
 
     @Test

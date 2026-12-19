@@ -280,6 +280,75 @@ object VocalChain {
             ringModAmount = 0.30f, bitcrushAmount = 0.25f,
             whisperEnhance = 0.3f, deEss = 0.6f, gateAmount = 0.3f)
 
+        // ---- Voice Pitcher (3.24): clean base, pitch + formant
+        // moved together in musically sensible ratios, breathiness
+        // and mix on their own sliders. Starting points only. ----
+        VocalPreset.VOICE_PITCHER_FEMININE -> VocalParams(
+            cluster = 0.08f, grit = 0.03f, metal = 0.0f, space = 0.28f,
+            monster = 0.0f, words = 0.85f, pitchShift = 4.0,
+            formantShift = 6.0, toneEq = 0.20f, breathiness = 0.35f,
+            pitcherMix = 1f, deEss = 0.35f)
+        VocalPreset.VOICE_PITCHER_SOFT_FEMININE -> VocalParams(
+            cluster = 0.06f, grit = 0.02f, metal = 0.0f, space = 0.35f,
+            monster = 0.0f, words = 0.88f, pitchShift = 3.0,
+            formantShift = 4.0, toneEq = 0.15f, breathiness = 0.50f,
+            pitcherMix = 0.92f, deEss = 0.4f)
+        VocalPreset.VOICE_PITCHER_MASCULINE -> VocalParams(
+            cluster = 0.08f, grit = 0.05f, metal = 0.0f, space = 0.25f,
+            monster = 0.05f, words = 0.85f, pitchShift = -4.0,
+            formantShift = -5.0, toneEq = -0.10f, breathiness = 0.10f,
+            pitcherMix = 1f, deEss = 0.3f)
+        VocalPreset.VOICE_PITCHER_DEEP_MASCULINE -> VocalParams(
+            cluster = 0.10f, grit = 0.08f, metal = 0.0f, space = 0.30f,
+            monster = 0.18f, words = 0.82f, pitchShift = -6.0,
+            formantShift = -6.0, toneEq = -0.20f, breathiness = 0.05f,
+            pitcherMix = 1f, growlEnhance = 0.15f, deEss = 0.3f)
+        VocalPreset.VOICE_PITCHER_CHILDLIKE -> VocalParams(
+            cluster = 0.06f, grit = 0.02f, metal = 0.0f, space = 0.30f,
+            monster = 0.0f, words = 0.85f, pitchShift = 7.0,
+            formantShift = 6.0, toneEq = 0.30f, breathiness = 0.30f,
+            pitcherMix = 1f, deEss = 0.45f)
+        VocalPreset.VOICE_PITCHER_MONSTER -> VocalParams(
+            cluster = 0.35f, grit = 0.40f, metal = 0.15f, space = 0.40f,
+            monster = 0.55f, words = 0.55f, pitchShift = -8.0,
+            formantShift = -6.0, toneEq = -0.25f, breathiness = 0.05f,
+            pitcherMix = 1f, growlEnhance = 0.35f,
+            distortionAmount = 0.35f, distortionType = DistortionType.FUZZ)
+        VocalPreset.VOICE_PITCHER_ROBOT -> VocalParams(
+            cluster = 0.15f, grit = 0.25f, metal = 0.70f, space = 0.20f,
+            monster = 0.10f, words = 0.65f, pitchShift = -2.0,
+            formantShift = -1.0, toneEq = 0.0f, breathiness = 0.0f,
+            pitcherMix = 1f, correctionStrength = 0.85f,
+            correctionSpeed = 0.95f, vocoderAmount = 0.25f,
+            ringModAmount = 0.60f, bitcrushAmount = 0.40f)
+        // Harsh variants: pitched voice + full distortion chain.
+        VocalPreset.VOICE_PITCHER_AGGROTECH -> VocalParams(
+            cluster = 0.90f, grit = 0.85f, metal = 0.50f, space = 0.45f,
+            monster = 0.15f, words = 0.35f, pitchShift = 5.0,
+            formantShift = 3.0, toneEq = 0.35f, breathiness = 0.15f,
+            pitcherMix = 1f, distortionAmount = 0.80f,
+            distortionType = DistortionType.FUZZ,
+            chorusAmount = 0.40f, reverbAmount = 0.50f, delayAmount = 0.45f,
+            ringModAmount = 0.50f, bitcrushAmount = 0.45f,
+            vocoderAmount = 0.20f, deEss = 0.6f, gateAmount = 0.4f)
+        VocalPreset.VOICE_PITCHER_HELLEKTRO -> VocalParams(
+            cluster = 1.0f, grit = 0.60f, metal = 0.35f, space = 0.50f,
+            monster = 0.10f, words = 0.40f, pitchShift = 4.0,
+            formantShift = 2.0, toneEq = 0.40f, breathiness = 0.20f,
+            pitcherMix = 1f, distortionAmount = 0.55f,
+            distortionType = DistortionType.CRUNCH,
+            chorusAmount = 0.50f, reverbAmount = 0.55f, delayAmount = 0.50f,
+            ringModAmount = 0.40f, bitcrushAmount = 0.30f,
+            deEss = 0.65f, gateAmount = 0.35f)
+        VocalPreset.VOICE_PITCHER_HARSH -> VocalParams(
+            cluster = 0.75f, grit = 0.85f, metal = 0.45f, space = 0.35f,
+            monster = 0.20f, words = 0.45f, pitchShift = 3.0,
+            formantShift = 1.0, toneEq = 0.30f, breathiness = 0.10f,
+            pitcherMix = 1f, distortionAmount = 0.75f,
+            distortionType = DistortionType.HARSH_CLIP,
+            chorusAmount = 0.30f, reverbAmount = 0.40f, delayAmount = 0.35f,
+            ringModAmount = 0.45f, bitcrushAmount = 0.45f,
+            deEss = 0.55f, gateAmount = 0.45f)
     }
 
     internal class Config(
@@ -391,6 +460,30 @@ object VocalChain {
             ringHz = 180.0, metalScale = 0.8f, crushBits = 6, crushHold = 4)
         VocalPreset.DARK_ELECTRO_SCREAM -> Config(130.0, 9.0, -21.0, 1.0, 0.0, 12.0, 0.15f, 0.35f, 10000.0, 1.0, 0.38f, 0.94f, 0.22f,
             ringHz = 200.0, metalScale = 0.5f, crushBits = 9, crushHold = 2)
+        // Voice Pitcher: clean, bright, words clear; the pitch /
+        // formant / breathiness / mix sliders do the changing.
+        VocalPreset.VOICE_PITCHER_FEMININE,
+        VocalPreset.VOICE_PITCHER_SOFT_FEMININE,
+        VocalPreset.VOICE_PITCHER_CHILDLIKE ->
+            Config(95.0, 5.0, -18.0, 0.07, 0.0, 0.0, 0f, 0.18f, 12500.0, 0.75, 0.28f, 0.82f, 0.55f)
+        VocalPreset.VOICE_PITCHER_MASCULINE,
+        VocalPreset.VOICE_PITCHER_DEEP_MASCULINE ->
+            Config(80.0, 5.0, -18.0, 0.07, 0.0, 0.0, 0f, 0.15f, 11000.0, 0.75, 0.26f, 0.80f, 0.55f)
+        VocalPreset.VOICE_PITCHER_MONSTER ->
+            Config(75.0, 8.0, -20.0, 0.8, 0.0, -12.0, 0.30f, 0.20f, 9000.0, 0.75, 0.32f, 0.88f, 0.25f,
+                ringHz = 80.0, metalScale = 0.4f, crushBits = 8, crushHold = 2)
+        VocalPreset.VOICE_PITCHER_ROBOT ->
+            Config(150.0, 8.0, -20.0, 0.4, 0.0, 0.0, 0f, 0.10f, 7000.0, 0.5, 0.20f, 0.62f, 0.35f,
+                ringHz = 180.0, metalScale = 0.9f, crushBits = 7, crushHold = 3)
+        VocalPreset.VOICE_PITCHER_AGGROTECH ->
+            Config(150.0, 10.0, -21.0, 1.4, 0.0, 12.0, 0.16f, 0.30f, 10500.0, 0.75, 0.32f, 0.82f, 0.22f,
+                ringHz = 220.0, metalScale = 0.65f, crushBits = 7, crushHold = 3)
+        VocalPreset.VOICE_PITCHER_HELLEKTRO ->
+            Config(160.0, 9.0, -20.0, 1.2, 0.0, 12.0, 0.18f, 0.38f, 11500.0, 0.75, 0.34f, 0.85f, 0.24f,
+                ringHz = 300.0, metalScale = 0.55f, crushBits = 8, crushHold = 2)
+        VocalPreset.VOICE_PITCHER_HARSH ->
+            Config(150.0, 9.0, -20.0, 0.9, 0.0, 0.0, 0f, 0.20f, 10500.0, 0.5, 0.26f, 0.75f, 0.28f,
+                ringHz = 240.0, metalScale = 0.6f, crushBits = 8, crushHold = 2)
     }
 
     fun process(input: FloatArray, sampleRate: Int, preset: VocalPreset): FloatArray =
@@ -439,6 +532,7 @@ object VocalChain {
         }
         var stereo = processBase(mono, sampleRate, preset, params, bpm)
         stereo = applyRackEffects(stereo, mono, sampleRate, params, bpm)
+        stereo = applyVoicePitcherFinish(stereo, input, sampleRate, params)
         if (params.normalize) {
             val peak = stereo.maxOfOrNull { kotlin.math.abs(it) } ?: 0f
             if (peak > 0.001f) {
@@ -592,6 +686,57 @@ object VocalChain {
                 i += slice
             }
             stereo = out
+        }
+        return stereo
+    }
+
+    /**
+     * Voice Pitcher finish (3.24), offline: breathiness adds air —
+     * gated noise following the voice plus a gentle high shelf —
+     * and Mix blends the original voice back under the effect.
+     * Breathiness 0 + Mix 1 (every old song/preset) = untouched.
+     */
+    internal fun applyVoicePitcherFinish(
+        stereo: FloatArray, dryInput: FloatArray,
+        sampleRate: Int, params: VocalParams
+    ): FloatArray {
+        val breath = params.breathiness.coerceIn(0f, 1f)
+        val mix = params.pitcherMix.coerceIn(0f, 1f)
+        if (breath <= 0.001f && mix >= 0.999f) return stereo
+        val frames = stereo.size / 2
+        if (breath > 0.001f) {
+            val shelfL = Biquad(sampleRate).apply {
+                setHighShelf(6500.0, breath * 5.0) }
+            val shelfR = Biquad(sampleRate).apply {
+                setHighShelf(6500.0, breath * 5.0) }
+            var env = 0f
+            var noiseState = 22222
+            var prevNoise = 0f
+            val attack = kotlin.math.exp(-1.0 / (0.004 * sampleRate)).toFloat()
+            val release = kotlin.math.exp(-1.0 / (0.09 * sampleRate)).toFloat()
+            for (i in 0 until frames) {
+                val mono = (stereo[i * 2] + stereo[i * 2 + 1]) * 0.5f
+                val level = abs(mono)
+                env = (if (level > env) attack else release) * env +
+                    (1f - if (level > env) attack else release) * level
+                noiseState = noiseState * 1664525 + 1013904223
+                val noise = ((noiseState ushr 9) / 8388608f) - 1f
+                val airNoise = (noise - prevNoise) * 0.5f
+                prevNoise = noise
+                val air = airNoise * env * breath * 0.55f
+                stereo[i * 2] = shelfL.process(stereo[i * 2]) + air
+                stereo[i * 2 + 1] = shelfR.process(stereo[i * 2 + 1]) + air
+            }
+        }
+        if (mix < 0.999f) {
+            for (i in 0 until frames) {
+                val dry = if (i < dryInput.size) {
+                    if (params.reverse) dryInput[dryInput.size - 1 - i]
+                    else dryInput[i]
+                } else 0f
+                stereo[i * 2] = dry * (1f - mix) + stereo[i * 2] * mix
+                stereo[i * 2 + 1] = dry * (1f - mix) + stereo[i * 2 + 1] * mix
+            }
         }
         return stereo
     }

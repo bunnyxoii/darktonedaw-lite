@@ -307,7 +307,9 @@ object ProjectIO {
             "\"delayAmount\": ${p.delayAmount}, " +
             "\"ringModAmount\": ${p.ringModAmount}, " +
             "\"bitcrushAmount\": ${p.bitcrushAmount}, " +
-            "\"correctionKeepFormant\": ${p.correctionKeepFormant}}"
+            "\"correctionKeepFormant\": ${p.correctionKeepFormant}, " +
+            "\"breathiness\": ${p.breathiness}, " +
+            "\"pitcherMix\": ${p.pitcherMix}}"
 
     private fun shapeJson(sh: SoundShape): String =
         "{\"distortion\": ${sh.distortion}, \"distortionType\": " +
@@ -404,6 +406,12 @@ object ProjectIO {
         p.bitcrushAmount = map.dbl("bitcrushAmount", p.bitcrushAmount.toDouble()).toFloat()
         p.correctionKeepFormant = map.bool(
             "correctionKeepFormant", p.correctionKeepFormant)
+        // Voice Pitcher (3.24): old songs have none, so they keep
+        // no added air and full effect mix, sounding as before.
+        p.breathiness = map.dbl("breathiness", p.breathiness.toDouble())
+            .toFloat().coerceIn(0f, 1f)
+        p.pitcherMix = map.dbl("pitcherMix", p.pitcherMix.toDouble())
+            .toFloat().coerceIn(0f, 1f)
         return p
     }
 

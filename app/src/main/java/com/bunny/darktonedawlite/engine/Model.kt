@@ -777,7 +777,22 @@ enum class VocalPreset(val displayName: String) {
     HARSH_EBM_SCREAM("Harsh EBM Scream"),
     TERROR_EBM_SHRIEK("Terror EBM Shriek"),
     INDUSTRIAL_SHRIEK("Industrial Shriek"),
-    DARK_ELECTRO_SCREAM("Dark Electro Scream")
+    DARK_ELECTRO_SCREAM("Dark Electro Scream"),
+    // 3.24 Voice Pitcher: pitch + formant moved together, with
+    // breathiness and mix. Presets are starting points only —
+    // every slider stays movable, live, stackable and bakeable.
+    VOICE_PITCHER_FEMININE("Voice Pitcher: Feminine"),
+    VOICE_PITCHER_SOFT_FEMININE("Voice Pitcher: Soft Feminine"),
+    VOICE_PITCHER_MASCULINE("Voice Pitcher: Masculine"),
+    VOICE_PITCHER_DEEP_MASCULINE("Voice Pitcher: Deep Masculine"),
+    VOICE_PITCHER_CHILDLIKE("Voice Pitcher: Childlike"),
+    VOICE_PITCHER_MONSTER("Voice Pitcher: Monster"),
+    VOICE_PITCHER_ROBOT("Voice Pitcher: Robot"),
+    // Harsh Voice Pitcher variants: pitch + formant + distortion
+    // for aggrotech / hellektro / harsh industrial vocals.
+    VOICE_PITCHER_AGGROTECH("Voice Pitcher: Aggrotech"),
+    VOICE_PITCHER_HELLEKTRO("Voice Pitcher: Hellektro"),
+    VOICE_PITCHER_HARSH("Voice Pitcher: Harsh Industrial")
 }
 
 class VocalClip(
@@ -894,7 +909,13 @@ class VocalParams(
     var ringModAmount: Float = -1f,
     var bitcrushAmount: Float = -1f,
     /** Pitch Fix: keep the voice size (formant) while tuning. */
-    var correctionKeepFormant: Boolean = false
+    var correctionKeepFormant: Boolean = false,
+    // ---- Voice Pitcher (3.24). Defaults keep every old song and
+    // preset sounding exactly as before: no added air, full wet. ----
+    /** Breathiness 0..1: air/noise blend + gentle high shelf. */
+    var breathiness: Float = 0f,
+    /** Voice Pitcher mix 0..1: 1 = full effect, 0 = original voice. */
+    var pitcherMix: Float = 1f
 ) {
     fun copy(): VocalParams = VocalParams(
         cluster, grit, metal, space, monster, words, pitchShift, formantShift,
@@ -903,7 +924,8 @@ class VocalParams(
         phaser, gateAmount, deEss, breathReduce, humRemove, clickReduce,
         telephone, megaphone, whisperEnhance, growlEnhance, reverse, stutter,
         vocoderAmount, normalize, chorusAmount, reverbAmount,
-        delayAmount, ringModAmount, bitcrushAmount, correctionKeepFormant
+        delayAmount, ringModAmount, bitcrushAmount, correctionKeepFormant,
+        breathiness, pitcherMix
     )
 
     override fun equals(other: Any?): Boolean {
@@ -912,7 +934,9 @@ class VocalParams(
         return cluster == other.cluster && grit == other.grit && metal == other.metal &&
             space == other.space && monster == other.monster && words == other.words &&
             pitchShift == other.pitchShift && correctionStrength == other.correctionStrength &&
-            distortionAmount == other.distortionAmount && reverse == other.reverse
+            distortionAmount == other.distortionAmount && reverse == other.reverse &&
+            formantShift == other.formantShift && breathiness == other.breathiness &&
+            pitcherMix == other.pitcherMix
     }
 
     override fun hashCode(): Int {

@@ -129,6 +129,14 @@ class LiveVocalProcessor(
     private val toneShelfR = Biquad(sampleRate)
     private var lastToneEq = Float.NaN
 
+    // Voice Pitcher finish (3.24): breathiness air + mix.
+    private val breathShelfL = Biquad(sampleRate)
+    private val breathShelfR = Biquad(sampleRate)
+    private var lastBreathiness = Float.NaN
+    private var breathEnv = 0f
+    private var breathNoiseState = 22222
+    private var breathPrevNoise = 0f
+
     // Stutter: ping-pong slice buffers (stereo interleaved).
     private var stutterPrev = FloatArray(0)
     private var stutterCurr = FloatArray(0)
@@ -165,12 +173,15 @@ class LiveVocalProcessor(
     private var sPitchShift = Double.NaN
     private var sFormantShift = Double.NaN
     private var sToneEq = Float.NaN
+    private var sBreathiness = -1f
+    private var sPitcherMix = -1f
 
     // Reused send buffers, grown as needed.
     private var chorusBus = FloatArray(0)
     private var delayBus = FloatArray(0)
     private var reverbBus = FloatArray(0)
     private var monoDry = FloatArray(0)
+    private var dryOriginal = FloatArray(0)
 
     init {
         applyConfig()
@@ -242,6 +253,7 @@ class LiveVocalProcessor(
             delayBus = FloatArray(count * 2)
             reverbBus = FloatArray(count * 2)
             monoDry = FloatArray(count)
+            dryOriginal = FloatArray(count)
         }
         if (bypass) {
             for (i in 0 until count) {
@@ -266,6 +278,8 @@ class LiveVocalProcessor(
             sChorus = params.chorusAmount; sReverb = params.reverbAmount
             sDelay = params.delayAmount; sRing = params.ringModAmount
             sCrush = params.bitcrushAmount
+            sBreathiness = params.breathiness.coerceIn(0f, 1f)
+            sPitcherMix = params.pitcherMix.coerceIn(0f, 1f)
         } else {
             sCluster = smooth(sCluster, params.cluster.coerceIn(0f, 1f))
             sGrit = smooth(sGrit, params.grit.coerceIn(0f, 1f))
@@ -296,6 +310,10 @@ class LiveVocalProcessor(
                 else smooth(sRing, params.ringModAmount)
             sCrush = if (sCrush < -1.5f) params.bitcrushAmount
                 else smooth(sCrush, params.bitcrushAmount)
+            sBreathiness = smooth(
+                sBreathiness, params.breathiness.coerceIn(0f, 1f))
+            sPitcherMix = smooth(
+                sPitcherMix, params.pitcherMix.coerceIn(0f, 1f))
         }
         val chorusMix = if (sChorus >= 0f) sChorus.coerceIn(0f, 1f)
             else cfg.chorusMix
@@ -373,6 +391,7 @@ class LiveVocalProcessor(
 
         for (i in 0 until count) {
             var x = input[inputOffset + i]
+            dryOriginal[i] = x
 
             // ---- cleanup (streaming versions of the offline recipes) ----
             if (params.humRemove > 0.001f) {
@@ -521,6 +540,7 @@ class LiveVocalProcessor(
         comp2.process(out, outOffset, count)
 
         applyRack(out, outOffset, count, params, bpm, vocoderCoeff)
+        applyVoicePitcherFinish(out, outOffset, count)
 
         // Normalize toward the raw peak, gliding so toggling doesn't jump.
         val targetGain = if (params.normalize && rawPeak > 0.001f) {
@@ -531,6 +551,53 @@ class LiveVocalProcessor(
             for (i in 0 until count * 2) out[outOffset * 2 + i] *= sNormalizeGain
         }
         limiter.process(out, outOffset, count)
+    }
+
+    /**
+     * Voice Pitcher finish (3.24), live: breathiness adds air —
+     * noise gated by the voice itself plus a gentle high shelf —
+     * and Mix blends the original voice back under the effect.
+     * Breathiness 0 + Mix 1 (every old song/preset) = untouched.
+     * Both glide with their sliders, heard on the next block.
+     */
+    private fun applyVoicePitcherFinish(
+        out: FloatArray, outOffset: Int, count: Int
+    ) {
+        val breath = sBreathiness.coerceIn(0f, 1f)
+        val mix = sPitcherMix.coerceIn(0f, 1f)
+        if (breath <= 0.001f && mix >= 0.999f) return
+        if (breath > 0.001f) {
+            if (lastBreathiness.isNaN() ||
+                abs(breath - lastBreathiness) > 0.01f) {
+                breathShelfL.setHighShelf(6500.0, breath * 5.0)
+                breathShelfR.setHighShelf(6500.0, breath * 5.0)
+                lastBreathiness = breath
+            }
+            val attack = exp(-1.0 / (0.004 * sampleRate)).toFloat()
+            val release = exp(-1.0 / (0.09 * sampleRate)).toFloat()
+            for (i in 0 until count) {
+                val idx = (outOffset + i) * 2
+                val mono = (out[idx] + out[idx + 1]) * 0.5f
+                val level = abs(mono)
+                val coeff = if (level > breathEnv) attack else release
+                breathEnv = coeff * breathEnv + (1f - coeff) * level
+                breathNoiseState = breathNoiseState * 1664525 + 1013904223
+                val noise = ((breathNoiseState ushr 9) / 8388608f) - 1f
+                val airNoise = (noise - breathPrevNoise) * 0.5f
+                breathPrevNoise = noise
+                val air = airNoise * breathEnv * breath * 0.55f
+                out[idx] = breathShelfL.process(out[idx]) + air
+                out[idx + 1] = breathShelfR.process(out[idx + 1]) + air
+            }
+        }
+        if (mix < 0.999f) {
+            for (i in 0 until count) {
+                val idx = (outOffset + i) * 2
+                val dry = dryOriginal[i]
+                out[idx] = dry * (1f - mix) + out[idx] * mix
+                out[idx + 1] = dry * (1f - mix) + out[idx + 1] * mix
+            }
+        }
     }
 
     /** Post-chain rack effects, streaming. Reads params fresh each block. */
