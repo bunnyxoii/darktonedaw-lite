@@ -83,7 +83,11 @@ object TouchSelect {
         visibleRight: Float, visibleBottom: Float,
         edgeZonePx: Float, maxStepPx: Float
     ): EdgeScroll {
-        if (edgeZonePx <= 0f || maxStepPx <= 0f) return EdgeScroll(0, 0)
+        if (!fingerX.isFinite() || !fingerY.isFinite() ||
+            !visibleLeft.isFinite() || !visibleTop.isFinite() ||
+            !visibleRight.isFinite() || !visibleBottom.isFinite() ||
+            !edgeZonePx.isFinite() || !maxStepPx.isFinite() ||
+            edgeZonePx <= 0f || maxStepPx <= 0f) return EdgeScroll(0, 0)
         fun axis(finger: Float, low: Float, high: Float): Int {
             // A visible span narrower than two edge zones would
             // fight itself; shrink the zone to fit.
@@ -129,10 +133,19 @@ object TouchSelect {
         startMidX: Float, startMidY: Float,
         midX: Float, midY: Float,
         maxScrollX: Int, maxScrollY: Int
-    ): Pair<Int, Int> = Pair(
-        clampScroll(startScrollX - (midX - startMidX).toInt(), maxScrollX),
-        clampScroll(startScrollY - (midY - startMidY).toInt(), maxScrollY)
-    )
+    ): Pair<Int, Int> {
+        fun axis(start: Int, from: Float, to: Float, maxScroll: Int): Int {
+            val delta = if (from.isFinite() && to.isFinite()) {
+                (to - from).toDouble()
+            } else 0.0
+            return (start - delta).toLong()
+                .coerceIn(0L, max(0, maxScroll).toLong()).toInt()
+        }
+        return Pair(
+            axis(startScrollX, startMidX, midX, maxScrollX),
+            axis(startScrollY, startMidY, midY, maxScrollY)
+        )
+    }
 
     /**
      * The square under a finger, clamped onto the grid so a finger
@@ -145,7 +158,9 @@ object TouchSelect {
         cellPx: Float, headerPx: Float,
         shownSteps: Int, totalRows: Int
     ): Pair<Int, Int>? {
-        if (shownSteps <= 0 || totalRows <= 0 || cellPx <= 0f) return null
+        if (shownSteps <= 0 || totalRows <= 0 || !cellPx.isFinite() ||
+            cellPx <= 0f || !x.isFinite() || !y.isFinite() ||
+            !headerPx.isFinite()) return null
         val step = floor((x / cellPx).toDouble()).toInt()
             .coerceIn(0, shownSteps - 1)
         val row = floor(((y - headerPx) / cellPx).toDouble()).toInt()
@@ -188,7 +203,7 @@ object TouchSelect {
                 "Type an end square number too — the last square " +
                     "you want highlighted."
             )
-        return manualRange(start, end, firstRowText, lastRowText,
+        return manualRange(start.toLong(), end.toLong(), firstRowText, lastRowText,
             totalRows, shownSteps, "square")
     }
 
@@ -216,8 +231,10 @@ object TouchSelect {
                     "you want highlighted."
             )
         val spb = stepsPerBar.coerceIn(4, 32)
-        val firstBar = min(startBar, endBar)
-        val lastBar = max(startBar, endBar)
+        val firstBar = min(startBar, endBar).toLong()
+        val lastBar = max(startBar, endBar).toLong()
+        // Long maths: bar 200,000,000 must clamp to the grid,
+        // never wrap Int back inside it (cross-share, Dec 20).
         val startSquare = (firstBar - 1) * spb + 1
         val endSquare = lastBar * spb
         return manualRange(startSquare, endSquare, firstRowText,
@@ -225,7 +242,7 @@ object TouchSelect {
     }
 
     private fun manualRange(
-        startSquare: Int, endSquare: Int,
+        startSquare: Long, endSquare: Long,
         firstRowText: String, lastRowText: String,
         totalRows: Int, shownSteps: Int, unit: String
     ): ManualResult {
@@ -242,11 +259,15 @@ object TouchSelect {
         if (lastStep > shownSteps) {
             notes.add("end pulled back to square $shownSteps, " +
                 "the last square on the grid")
-            lastStep = shownSteps
+            lastStep = shownSteps.toLong()
         }
         if (firstStep > shownSteps) {
             notes.add("start pulled back to square $shownSteps")
-            firstStep = shownSteps
+            firstStep = shownSteps.toLong()
+        }
+        if (lastStep < 1) {
+            notes.add("end pulled up to square 1")
+            lastStep = 1
         }
         // Rows: blank means all rows; typed rows either way round,
         // clamped to the real rows.
@@ -279,8 +300,13 @@ object TouchSelect {
             notes.add("first row pulled back to row $totalRows")
             firstRow = totalRows
         }
+        if (lastRow < 1) {
+            notes.add("last row pulled up to row 1")
+            lastRow = 1
+        }
         val selection = GridSelection(
-            firstRow - 1, lastRow - 1, firstStep - 1, lastStep - 1
+            firstRow - 1, lastRow - 1,
+            (firstStep - 1).toInt(), (lastStep - 1).toInt()
         )
         val note = if (notes.isEmpty()) null else
             "($unit numbers fixed to fit the grid: " +

@@ -75,7 +75,9 @@ object Beatbox {
      * Analyse a mono 48 kHz mouth recording. Never throws on quiet/noisy
      * input — it returns guidance in plain words instead.
      */
-    fun analyse(mono48k: FloatArray): BeatboxResult {
+    fun analyse(mono48kIn: FloatArray): BeatboxResult {
+        // NaN/Inf samples are silence, never a poisoned analysis.
+        val mono48k = FloatArray(mono48kIn.size) { cleanSample(mono48kIn[it]) }
         if (mono48k.size < SAMPLE_RATE / 4) {
             return BeatboxResult(
                 emptyList(),
@@ -328,19 +330,25 @@ object Beatbox {
         layerId: Int = 0,
         rowInstruments: Map<BeatboxKind, InstrumentId> = emptyMap()
     ): Map<InstrumentId, List<NoteEvent>> {
-        val stepsPerSecond = bpm.coerceIn(30.0, 300.0) / 60.0 * 4.0
+        val safeBpm = if (bpm.isFinite()) bpm else 140.0
+        val stepsPerSecond = safeBpm.coerceIn(30.0, 300.0) / 60.0 * 4.0
         val totalSteps = bars.coerceIn(1, 4) * STEPS_PER_BAR
         val out = LinkedHashMap<InstrumentId, MutableList<NoteEvent>>()
+        val safeStrength = finiteOr(strength, 1f).coerceIn(0f, 1f)
+        val safeSwing = finiteOr(swing, 0f).coerceIn(0f, 0.6f)
         for (hit in hits) {
+            if (!hit.timeSec.isFinite()) continue
             val rawStep = hit.timeSec * stepsPerSecond
+            // A hit far outside the take is skipped, never rounded
+            // into an overflow.
+            if (!rawStep.isFinite() || rawStep < -1.0 ||
+                rawStep > totalSteps + 1.0) continue
             var step = rawStep + (rawStep.roundToInt() - rawStep) *
-                strength.coerceIn(0f, 1f)
+                safeStrength
             // Swing: odd 16ths sit late.
             val nearest = step.roundToInt()
-            if (nearest % 2 == 1) step += swing.coerceIn(0f, 0.6f).toDouble()
-            if (step < -0.5 || step >= totalSteps - 0.5 + 0.5) {
-                if (step >= totalSteps) continue
-            }
+            if (nearest % 2 == 1) step += safeSwing.toDouble()
+            if (step >= totalSteps) continue
             step = step.coerceIn(0.0, totalSteps - 0.01)
             // Two hits of the same kind on the same snapped step: keep louder.
             val instrument = rowInstruments[hit.kind] ?: hit.kind.instrument
@@ -354,10 +362,14 @@ object Beatbox {
                 else -> 36
             }
             val existing = list.firstOrNull {
-                abs(it.startStep - step) < 0.26 && strength > 0.5f
+                abs(it.startStep - step) < 0.26 && safeStrength > 0.5f
             }
+            val safeVelocity = (if (hit.velocity.isFinite()) hit.velocity
+                else 0.8f).coerceIn(0.05f, 1.5f)
             if (existing != null) {
-                if (hit.velocity > existing.velocity) existing.velocity = hit.velocity
+                if (safeVelocity > existing.velocity) {
+                    existing.velocity = safeVelocity
+                }
                 continue
             }
             list.add(
@@ -365,7 +377,7 @@ object Beatbox {
                     startStep = step,
                     lengthSteps = 1.0,
                     midi = midi,
-                    velocity = hit.velocity,
+                    velocity = safeVelocity,
                     layerId = layerId
                 )
             )
@@ -388,7 +400,8 @@ object Beatbox {
         rowInstruments: Map<BeatboxKind, InstrumentId> = emptyMap(),
         layerName: String? = null
     ): BeatboxLayer {
-        val nextId = (project.beatboxLayers.maxOfOrNull { it.id } ?: 0) + 1
+        val maxId = project.beatboxLayers.maxOfOrNull { it.id } ?: 0
+        val nextId = if (maxId >= Int.MAX_VALUE - 1) 1 else maxId + 1
         val layer = BeatboxLayer(
             nextId,
             layerName ?: "Beatbox take ${project.beatboxLayers.size + 1}"

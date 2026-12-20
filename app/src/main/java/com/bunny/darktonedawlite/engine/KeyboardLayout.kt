@@ -63,10 +63,13 @@ object KeyboardLayout {
     fun panelTargetHeightDp(rootHeightDp: Int, fraction: Double, landscape: Boolean): Int {
         val minHeight = panelMinHeightDp(landscape)
         val root = rootHeightDp.coerceAtLeast(minHeight)
-        val raw = if (fraction >= 0.99) {
+        val safeFraction = if (fraction.isFinite()) {
+            fraction.coerceIn(0.0, 1.0)
+        } else 0.5
+        val raw = if (safeFraction >= 0.99) {
             root - PANEL_FULL_RESERVE_DP
         } else {
-            (root * fraction.coerceIn(0.0, 1.0)).roundToInt()
+            (root * safeFraction).roundToInt()
         }
         return maxOf(raw.coerceAtMost(root), minHeight)
     }

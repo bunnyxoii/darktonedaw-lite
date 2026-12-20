@@ -10,9 +10,18 @@ package com.bunny.darktonedawlite.engine
  * stops by itself and the UI saves what it has.
  */
 class MixCapture(
-    val sampleRate: Int = SAMPLE_RATE,
-    val maxFrames: Int = SAMPLE_RATE * 300 // 5 minutes
+    sampleRate: Int = SAMPLE_RATE,
+    maxFrames: Int = SAMPLE_RATE * 300 // 5 minutes
 ) {
+    val sampleRate: Int
+    /** Capped so frame maths can never overflow (cross-share). */
+    val maxFrames: Int
+
+    init {
+        this.sampleRate =
+            if (sampleRate in 1..384000) sampleRate else SAMPLE_RATE
+        this.maxFrames = maxFrames.coerceIn(1, 100_000_000)
+    }
     private val chunks = ArrayList<ShortArray>()
 
     /** Stereo frames captured so far. */
@@ -22,14 +31,30 @@ class MixCapture(
     var capturing: Boolean = false
         private set
 
+    /**
+     * True when this recording was started on the DJ Decks.
+     * A DJ mix must only ever contain the decks, and a project
+     * whole-mix only the project: leaving the decks (or entering
+     * them) pauses capture instead of silently recording the
+     * other thing into the same file.
+     */
+    var forDjDecks: Boolean = false
+        private set
+
+    /** Should the audio loop tap this block into the recording? */
+    fun accepts(djActive: Boolean, projectPlaying: Boolean): Boolean =
+        capturing && if (forDjDecks) djActive
+            else projectPlaying && !djActive
+
     val seconds: Int get() = if (sampleRate > 0) frames / sampleRate else 0
     val isFull: Boolean get() = frames >= maxFrames
 
-    fun start() {
+    fun start(forDjDecks: Boolean = false) {
         synchronized(chunks) {
             chunks.clear()
             frames = 0
             capturing = true
+            this.forDjDecks = forDjDecks
         }
     }
 

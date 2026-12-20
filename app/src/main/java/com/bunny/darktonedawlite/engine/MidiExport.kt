@@ -74,17 +74,19 @@ object MidiExport {
     /** Full song: every block, in place, one track per channel row. */
     fun exportSong(project: Project): ByteArray {
         val rows = LinkedHashMap<Int, RowTrack>()
-        for (block in project.blocks) {
+        for (block in project.blocks.take(8192)) {
             val pattern = project.patterns.getOrNull(block.patternIndex) ?: continue
-            val blockTick = block.startBar.toLong() * STEPS_PER_BAR * TICKS_PER_STEP
+            val blockTick = block.startBar.coerceIn(0, 1023).toLong() *
+                STEPS_PER_BAR * TICKS_PER_STEP
             for ((rowIndex, channel) in pattern.channels.withIndex()) {
                 if (channel.notes.isEmpty()) continue
                 val row = rows.getOrPut(rowIndex) { RowTrack(rowIndex, channel) }
                 for (note in channel.notes) {
                     // Kept-but-past-the-grid notes do not play, so
                     // they do not export either (see Engine).
-                    if (note.startStep < 0 ||
-                        note.startStep >= pattern.lengthSteps) continue
+                    if (!note.startStep.isFinite() || note.startStep < 0 ||
+                        note.startStep >= pattern.lengthSteps.coerceIn(1, 4096)) continue
+                    if (row.notes.size >= 200000) continue
                     row.notes.add(
                         (blockTick + (note.startStep * TICKS_PER_STEP).roundToLong()) to note)
                 }
@@ -102,8 +104,9 @@ object MidiExport {
             if (channel.notes.isEmpty()) continue
             val row = RowTrack(rowIndex, channel)
             for (note in channel.notes) {
-                if (note.startStep < 0 ||
-                    note.startStep >= pattern.lengthSteps) continue
+                if (!note.startStep.isFinite() || note.startStep < 0 ||
+                    note.startStep >= pattern.lengthSteps.coerceIn(1, 4096)) continue
+                if (row.notes.size >= 200000) continue
                 row.notes.add(((note.startStep * TICKS_PER_STEP).roundToLong()) to note)
             }
             rows.add(row)
@@ -121,7 +124,8 @@ object MidiExport {
 
         val conductor = ArrayList<Event>()
         conductor.add(Event(0, 0, metaText(0x03, title)))
-        val microsPerQuarter = (60_000_000.0 / bpm.coerceIn(20.0, 400.0)).roundToInt()
+        val safeBpm = if (bpm.isFinite()) bpm else 140.0
+        val microsPerQuarter = (60_000_000.0 / safeBpm.coerceIn(20.0, 400.0)).roundToInt()
         conductor.add(Event(0, 1, byteArrayOf(
             0xFF.toByte(), 0x51, 0x03,
             ((microsPerQuarter shr 16) and 0xFF).toByte(),
@@ -151,31 +155,34 @@ object MidiExport {
                 events.add(Event(0, 1, byteArrayOf(
                     (0xC0 or ch).toByte(), program(inst).toByte())))
             }
-            val vol = (channel.volume.coerceIn(0f, 1f) * 127).roundToInt()
-            val pan = ((channel.pan.coerceIn(-1f, 1f) + 1f) * 63.5f).roundToInt()
+            val vol = (finiteOr(channel.volume, 0.8f).coerceIn(0f, 1f) * 127).roundToInt()
+            val pan = ((finiteOr(channel.pan, 0f).coerceIn(-1f, 1f) + 1f) * 63.5f).roundToInt()
             events.add(Event(0, 2, byteArrayOf((0xB0 or ch).toByte(), 7, vol.toByte())))
             events.add(Event(0, 3, byteArrayOf((0xB0 or ch).toByte(), 10, pan.toByte())))
             // Brightness (CC74) from cutoff+tone, resonance (CC71).
-            val bright = ((channel.cutoff + channel.shape.tone * 0.4f)
+            val bright = ((finiteOr(channel.cutoff, 1f) +
+                finiteOr(channel.shape.tone, 0f) * 0.4f)
                 .coerceIn(0f, 1f) * 127).roundToInt()
             events.add(Event(0, 4, byteArrayOf((0xB0 or ch).toByte(), 74, bright.toByte())))
-            val reso = (channel.shape.resonance.coerceIn(0f, 1f) * 127).roundToInt()
+            val reso = (finiteOr(channel.shape.resonance, 0f).coerceIn(0f, 1f) * 127).roundToInt()
             events.add(Event(0, 4, byteArrayOf((0xB0 or ch).toByte(), 71, reso.toByte())))
-            val reverb = (channel.reverbSend.coerceIn(0f, 1f) * 127).roundToInt()
+            val reverb = (finiteOr(channel.reverbSend, 0f).coerceIn(0f, 1f) * 127).roundToInt()
             events.add(Event(0, 4, byteArrayOf((0xB0 or ch).toByte(), 91, reverb.toByte())))
-            val chorus = (channel.chorusSend.coerceIn(0f, 1f) * 127).roundToInt()
+            val chorus = (finiteOr(channel.chorusSend, 0f).coerceIn(0f, 1f) * 127).roundToInt()
             events.add(Event(0, 4, byteArrayOf((0xB0 or ch).toByte(), 93, chorus.toByte())))
 
-            val pitchShift = (channel.shape.pitchOffset()).roundToInt()
+            val pitchShift = finiteOr(channel.shape.pitchOffset(), 0.0).roundToInt()
             val sorted = row.notes.sortedBy { it.first }
             val nextOnSamePitch = HashMap<Int, Long>()
             val prepared = ArrayList<Triple<Long, Long, NoteEvent>>()
             for (i in sorted.indices.reversed()) {
                 val (tick, note) = sorted[i]
                 val pitch = if (inst.isDrum) drumNote(inst, note.midi)
-                    else (note.midi + pitchShift + note.blockPitch.roundToInt())
+                    else (note.midi.coerceIn(0, 127) + pitchShift +
+                        finiteOr(note.blockPitch, 0.0).roundToInt())
                         .coerceIn(0, 127)
-                var dur = (note.lengthSteps * note.blockLength.coerceIn(0.05, 8.0) *
+                var dur = (finiteOr(note.lengthSteps, 1.0).coerceIn(0.01, 4096.0) *
+                    finiteOr(note.blockLength, 1.0).coerceIn(0.05, 8.0) *
                     TICKS_PER_STEP).roundToLong().coerceAtLeast(30)
                 // Held Tone exports at its full chosen length, drums too.
                 if (inst.isDrum && !note.held) dur = minOf(dur, TICKS_PER_STEP.toLong())
@@ -186,17 +193,20 @@ object MidiExport {
             }
             for ((tick, dur, note) in prepared) {
                 val pitch = if (inst.isDrum) drumNote(inst, note.midi)
-                    else (note.midi + pitchShift + note.blockPitch.roundToInt())
+                    else (note.midi.coerceIn(0, 127) + pitchShift +
+                        finiteOr(note.blockPitch, 0.0).roundToInt())
                         .coerceIn(0, 127)
                 if (note.blockPan != 0f) {
-                    val blockPan = (((channel.pan + note.blockPan)
+                    val blockPan = (((finiteOr(channel.pan, 0f) +
+                        finiteOr(note.blockPan, 0f))
                         .coerceIn(-1f, 1f) + 1f) * 63.5f).roundToInt()
                     events.add(Event(tick, 8, byteArrayOf(
                         (0xB0 or ch).toByte(), 10, blockPan.toByte())))
                 }
-                val vel = (note.velocity.coerceIn(0.01f, 1f) * 127)
+                val vel = (finiteOr(note.velocity, 0.8f).coerceIn(0.01f, 1f) * 127)
                     .roundToInt().coerceIn(1, 127)
-                if (note.held && note.heldBendSemitones != 0.0) {
+                if (note.held && note.heldBendSemitones.isFinite() &&
+                    note.heldBendSemitones != 0.0) {
                     // Held Tone bend as MIDI pitch bend: range set
                     // to 36 semitones (RPN 0), bend points every
                     // square following the chosen shape, reset after.
@@ -212,7 +222,8 @@ object MidiExport {
                         (0xB0 or ch).toByte(), 6, 36)))
                     events.add(Event(tick, 6, byteArrayOf(
                         (0xB0 or ch).toByte(), 38, 0)))
-                    val steps = maxOf(1, note.lengthSteps.toInt())
+                    val steps = finiteOr(note.lengthSteps, 1.0)
+                        .coerceIn(1.0, 4096.0).toInt()
                     for (k in 0..steps) {
                         val bend = HeldTone.bendSemitonesAt(
                             note, k.toDouble() / steps)
@@ -238,7 +249,7 @@ object MidiExport {
     }
 
     private fun metaText(type: Int, text: String): ByteArray {
-        val bytes = text.toByteArray(Charsets.UTF_8)
+        val bytes = text.take(1000).toByteArray(Charsets.UTF_8)
         val sink = ByteSink()
         sink.byte(0xFF); sink.byte(type); sink.vlq(bytes.size.toLong()); sink.bytes(bytes)
         return sink.toByteArray()
@@ -313,6 +324,7 @@ object MidiExport {
         val format = u16(8)
         val trackCount = u16(10)
         val ppq = u16(12)
+        require(u32(4) in 6..1048576) { "Bad MIDI header size" }
         var pos = 8 + u32(4)
         var noteOns = 0
         var tempoBpm = 0.0
@@ -321,8 +333,9 @@ object MidiExport {
         while (pos + 8 <= bytes.size && tracksSeen < trackCount) {
             require(asciiAt(pos, 4) == "MTrk") { "Missing MTrk at $pos" }
             val len = u32(pos + 4)
+            require(len >= 0) { "Bad MIDI track size" }
             var p = pos + 8
-            val end = minOf(bytes.size, p + len)
+            val end = minOf(bytes.size.toLong(), p.toLong() + len).toInt()
             var runningStatus = 0
             while (p < end) {
                 // delta time VLQ
@@ -338,32 +351,37 @@ object MidiExport {
                 }
                 when {
                     status == 0xFF -> {
+                        require(p < end) { "Truncated MIDI meta event" }
                         val type = bytes[p].toInt() and 0xFF; p++
-                        var metaLen = 0
+                        var metaLen = 0L
                         while (true) {
+                            require(p < end) { "Truncated MIDI meta length" }
                             val b = bytes[p].toInt() and 0xFF; p++
-                            metaLen = (metaLen shl 7) or (b and 0x7F)
+                            metaLen = (metaLen shl 7) or (b and 0x7F).toLong()
+                            require(metaLen <= 1048576) { "MIDI meta event too big" }
                             if (b and 0x80 == 0) break
                         }
-                        if (type == 0x51 && metaLen == 3) {
+                        if (type == 0x51 && metaLen == 3L && p + 2 < end) {
                             val micros = ((bytes[p].toInt() and 0xFF) shl 16) or
                                 ((bytes[p + 1].toInt() and 0xFF) shl 8) or
                                 (bytes[p + 2].toInt() and 0xFF)
                             if (micros > 0) tempoBpm = 60_000_000.0 / micros
                         }
-                        if (type == 0x03) {
-                            names.add(String(bytes, p, metaLen, Charsets.UTF_8))
+                        if (type == 0x03 && p + metaLen <= end) {
+                            names.add(String(bytes, p, metaLen.toInt(), Charsets.UTF_8))
                         }
-                        p += metaLen
+                        p = minOf(end.toLong(), p + metaLen).toInt()
                     }
                     status == 0xF0 || status == 0xF7 -> {
-                        var sysexLen = 0
+                        var sysexLen = 0L
                         while (true) {
+                            require(p < end) { "Truncated MIDI SysEx length" }
                             val b = bytes[p].toInt() and 0xFF; p++
-                            sysexLen = (sysexLen shl 7) or (b and 0x7F)
+                            sysexLen = (sysexLen shl 7) or (b and 0x7F).toLong()
+                            require(sysexLen <= 1048576) { "MIDI SysEx too big" }
                             if (b and 0x80 == 0) break
                         }
-                        p += sysexLen
+                        p = minOf(end.toLong(), p + sysexLen).toInt()
                     }
                     else -> {
                         val kind = status and 0xF0

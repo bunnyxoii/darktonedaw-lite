@@ -101,18 +101,29 @@ class DjDeck(val label: String) {
     private var filterStateL = 0.0; private var filterStateR = 0.0
 
     val effectiveRate: Double
-        get() = tempoRate.coerceIn(0.5, 1.5) *
-            2.0.pow(pitchSemitones.coerceIn(-12.0, 12.0) / 12.0)
+        get() {
+            val tempo = if (tempoRate.isFinite()) tempoRate else 1.0
+            val pitch = if (pitchSemitones.isFinite()) pitchSemitones else 0.0
+            return tempo.coerceIn(0.5, 1.5) *
+                2.0.pow(pitch.coerceIn(-12.0, 12.0) / 12.0)
+        }
 
-    val effectiveBpm: Double get() = if (bpm > 0) bpm * effectiveRate else 0.0
-    val positionSec: Double get() = positionFrames / SAMPLE_RATE
+    val effectiveBpm: Double
+        get() = if (bpm.isFinite() && bpm > 0) bpm * effectiveRate else 0.0
+    val positionSec: Double get() = finiteOr(positionFrames, 0.0) / SAMPLE_RATE
 
     /** Load stereo audio (copied: the caller's array/project media
      *  can never be changed by the deck). Returns plain problem or null. */
     fun load(name: String, kind: DjSourceKind, stereo: FloatArray,
         knownBpm: Double = 0.0): String? {
         if (stereo.size < 2) return "That sound is empty — nothing was loaded on Deck $label."
-        audio = stereo.copyOf()
+        // Private copy, cleaned: a NaN/Infinity sample (corrupt
+        // file, odd export) must never poison the EQ/filter state
+        // and silence the deck for the rest of the track.
+        audio = FloatArray(stereo.size) { i ->
+            val v = stereo[i]
+            if (v.isFinite()) v.coerceIn(-8f, 8f) else 0f
+        }
         trackName = name.ifBlank { "Untitled" }
         sourceKind = kind
         positionFrames = 0.0
@@ -148,9 +159,25 @@ class DjDeck(val label: String) {
         filterStateL = 0.0; filterStateR = 0.0
     }
 
+    /** A loop that can really wrap (corrupt fields cannot). */
+    private fun validLoop(): Boolean =
+        loopOn && loopStartFrames.isFinite() && loopEndFrames.isFinite() &&
+            loopEndFrames > loopStartFrames + 1 &&
+            loopStartFrames >= 0.0 && loopStartFrames < frames - 1
+
     fun play(): Boolean {
         if (!loaded) return false
-        if (positionFrames >= frames - 1) positionFrames = cueFrames
+        if (!positionFrames.isFinite() || positionFrames >= frames - 1) {
+            // Cue-at-the-very-end + Play must restart audibly, not
+            // sit silent at the end (cross-share, Dec 20): loop
+            // start if looping, else cue, else the beginning.
+            val cue = finiteOr(cueFrames, 0.0)
+            positionFrames = when {
+                validLoop() -> loopStartFrames
+                cue >= 0.0 && cue < frames - 1 -> cue
+                else -> 0.0
+            }
+        }
         playing = true
         return true
     }
@@ -164,10 +191,12 @@ class DjDeck(val label: String) {
     fun cue() {
         if (!loaded) return
         if (playing) {
-            positionFrames = cueFrames
+            positionFrames = finiteOr(cueFrames, 0.0)
+                .coerceIn(0.0, max(0.0, frames - 1.0))
             playing = false
         } else {
-            cueFrames = positionFrames.coerceIn(0.0, max(0.0, frames - 1.0))
+            cueFrames = finiteOr(positionFrames, 0.0)
+                .coerceIn(0.0, max(0.0, frames - 1.0))
         }
     }
 
@@ -190,11 +219,13 @@ class DjDeck(val label: String) {
     /** Set hot cue [index] here, or jump to it if already set. */
     fun hotCue(index: Int): Boolean {
         if (!loaded || index !in hotCues.indices) return false
-        return if (hotCues[index] < 0) {
-            hotCues[index] = positionFrames
+        return if (!hotCues[index].isFinite() || hotCues[index] < 0) {
+            hotCues[index] = finiteOr(positionFrames, 0.0)
+                .coerceIn(0.0, max(0.0, frames - 1.0))
             true
         } else {
             positionFrames = hotCues[index]
+                .coerceIn(0.0, max(0.0, frames - 1.0))
             true
         }
     }
@@ -208,10 +239,20 @@ class DjDeck(val label: String) {
     fun loopBeats(beats: Double) {
         if (!loaded) return
         if (loopOn) { loopOn = false; return }
-        val useBpm = if (bpm > 0) bpm else 120.0
+        if (!beats.isFinite()) return
+        val useBpm = if (bpm.isFinite() && bpm > 0) bpm else 120.0
         val length = beats.coerceIn(0.25, 64.0) * 60.0 / useBpm * SAMPLE_RATE
-        loopStartFrames = positionFrames
-        loopEndFrames = min(frames.toDouble(), positionFrames + length)
+        val pos = finiteOr(positionFrames, 0.0)
+            .coerceIn(0.0, max(0.0, frames - 1.0))
+        loopStartFrames = pos
+        loopEndFrames = min(frames.toDouble(), pos + length)
+        if (loopEndFrames <= loopStartFrames + 1) {
+            // Asked for a loop at the very end: loop the last
+            // stretch instead of a silent one-frame loop.
+            loopEndFrames = frames.toDouble()
+            loopStartFrames = max(0.0, frames - length)
+            if (pos >= frames - 1) positionFrames = loopStartFrames
+        }
         loopOn = loopEndFrames > loopStartFrames + 1
     }
 
@@ -229,7 +270,10 @@ class DjDeck(val label: String) {
     /** Nudge tempo briefly (pitch bend buttons): returns new rate. */
     fun nudge(amount: Double): Double {
         if (amount.isFinite()) {
-            tempoRate = (tempoRate + amount).coerceIn(0.5, 1.5)
+            tempoRate = (finiteOr(tempoRate, 1.0) + amount)
+                .coerceIn(0.5, 1.5)
+        } else if (!tempoRate.isFinite()) {
+            tempoRate = 1.0
         }
         return tempoRate
     }
@@ -239,16 +283,19 @@ class DjDeck(val label: String) {
     fun syncTo(other: DjDeck): String {
         if (!loaded) return "Load a track on Deck $label first — nothing was synced."
         if (!other.loaded) return "The other deck is empty — nothing was synced."
-        if (bpm <= 0 || other.effectiveBpm <= 0) {
+        if (!bpm.isFinite() || bpm <= 0 || other.effectiveBpm <= 0) {
             return "BPM is not known for both decks — set BPM first, nothing was synced."
         }
-        val pitchFactor = 2.0.pow(pitchSemitones.coerceIn(-12.0, 12.0) / 12.0)
+        val pitch = if (pitchSemitones.isFinite()) pitchSemitones else 0.0
+        val pitchFactor = 2.0.pow(pitch.coerceIn(-12.0, 12.0) / 12.0)
         tempoRate = (other.effectiveBpm / bpm / pitchFactor).coerceIn(0.5, 1.5)
         // Align beat phase: move to the same place inside the beat.
         val beatFrames = 60.0 / bpm * SAMPLE_RATE
         val otherBeat = 60.0 / other.bpm * SAMPLE_RATE
-        val otherPhase = (other.positionFrames % otherBeat) / otherBeat
-        val myBeatStart = positionFrames - (positionFrames % beatFrames)
+        val otherPos = finiteOr(other.positionFrames, 0.0)
+        val myPos = finiteOr(positionFrames, 0.0)
+        val otherPhase = (otherPos % otherBeat) / otherBeat
+        val myBeatStart = myPos - (myPos % beatFrames)
         positionFrames = (myBeatStart + otherPhase * beatFrames)
             .coerceIn(0.0, max(0.0, frames - 1.0))
         return "Deck $label synced to ${"%.1f".format(effectiveBpm)} BPM."
@@ -265,22 +312,32 @@ class DjDeck(val label: String) {
      * scaled by [gain] (crossfader/volume already worked out by
      * the mixer). Adds into out. Always finite and bounded.
      */
-    fun renderInto(out: FloatArray, outOffset: Int, frameCount: Int, gain: Float) {
-        if (!loaded || gain == 0f) {
-            // Still advance a playing deck under a closed fader.
+    fun renderInto(out: FloatArray, outOffset: Int, frameCountIn: Int, gain: Float) {
+        // Bounded like renderBlock: one call never runs for hours.
+        val frameCount = frameCountIn.coerceIn(0, SAMPLE_RATE * 60)
+        if (frameCount <= 0) return
+        if (!positionFrames.isFinite()) positionFrames =
+            finiteOr(cueFrames, 0.0).coerceIn(0.0, max(0.0, frames - 1.0))
+        val safeGain = if (gain.isFinite()) gain.coerceIn(0f, 2f) else 0f
+        if (!loaded || safeGain == 0f || outOffset < 0 || outOffset >= out.size) {
+            // Still advance a playing deck under a closed fader
+            // (or with nowhere safe to write), so timing is kept.
             if (loaded && (playing || scratchRate != null)) advance(frameCount)
             return
         }
         val rate = scratchRate ?: if (playing) effectiveRate else 0.0
-        if (rate == 0.0) return
-        val vol = volume.coerceIn(0f, 1.5f) * gain
+        if (rate == 0.0 || !rate.isFinite()) return
+        val safeVolume = if (volume.isFinite()) volume else 0.9f
+        val vol = safeVolume.coerceIn(0f, 1.5f) * safeGain
         // One-pole coefficients: low ~200 Hz, high ~4 kHz.
         val lowCoef = 1.0 - kotlin.math.exp(-2.0 * PI * 200.0 / SAMPLE_RATE)
         val highCoef = 1.0 - kotlin.math.exp(-2.0 * PI * 4000.0 / SAMPLE_RATE)
-        val gLow = 1.0 + eqLow.coerceIn(-1f, 1f)
-        val gHigh = 1.0 + eqHigh.coerceIn(-1f, 1f)
-        val gMid = 1.0 + eqMid.coerceIn(-1f, 1f)
-        val filterAmt = filter.coerceIn(-1f, 1f).toDouble()
+        fun eqGain(v: Float) = 1.0 + (if (v.isFinite()) v else 0f).coerceIn(-1f, 1f)
+        val gLow = eqGain(eqLow)
+        val gHigh = eqGain(eqHigh)
+        val gMid = eqGain(eqMid)
+        val filterAmt = (if (filter.isFinite()) filter else 0f)
+            .coerceIn(-1f, 1f).toDouble()
         val filterCoef = when {
             filterAmt < -0.01 -> // lowpass, darker as it goes left
                 1.0 - kotlin.math.exp(-2.0 * PI * (18000.0 * (1.0 + filterAmt) + 120.0) / SAMPLE_RATE)
@@ -292,7 +349,7 @@ class DjDeck(val label: String) {
             val pos = positionFrames
             if (pos < 0.0 || pos >= frames - 1) {
                 if (rate > 0 && pos >= frames - 1) {
-                    if (loopOn) {
+                    if (validLoop()) {
                         positionFrames = loopStartFrames
                     } else {
                         playing = false
@@ -304,7 +361,7 @@ class DjDeck(val label: String) {
                     return
                 }
             }
-            if (loopOn && rate > 0 && positionFrames >= loopEndFrames) {
+            if (validLoop() && rate > 0 && positionFrames >= loopEndFrames) {
                 positionFrames = loopStartFrames +
                     (positionFrames - loopEndFrames) % max(1.0, loopEndFrames - loopStartFrames)
             }
@@ -331,7 +388,7 @@ class DjDeck(val label: String) {
                 }
             }
             val o = outOffset + i * 2
-            if (o + 1 < out.size) {
+            if (o >= 0 && o + 1 < out.size) {
                 out[o] += (left * vol).toFloat()
                 out[o + 1] += (right * vol).toFloat()
             }
@@ -339,17 +396,21 @@ class DjDeck(val label: String) {
         }
     }
 
-    private fun advance(frameCount: Int) {
+    private fun advance(frameCountIn: Int) {
+        val frameCount = frameCountIn.coerceIn(0, SAMPLE_RATE * 60)
+        if (frameCount <= 0) return
+        if (!positionFrames.isFinite()) positionFrames =
+            finiteOr(cueFrames, 0.0).coerceIn(0.0, max(0.0, frames - 1.0))
         val rate = scratchRate ?: if (playing) effectiveRate else 0.0
-        if (rate == 0.0) return
+        if (rate == 0.0 || !rate.isFinite()) return
         positionFrames += rate * frameCount
-        if (loopOn && rate > 0 && positionFrames >= loopEndFrames) {
+        if (validLoop() && rate > 0 && positionFrames >= loopEndFrames) {
             val len = max(1.0, loopEndFrames - loopStartFrames)
             positionFrames = loopStartFrames +
                 (positionFrames - loopEndFrames) % len
         }
         if (positionFrames >= frames - 1) {
-            if (loopOn) positionFrames = loopStartFrames
+            if (validLoop()) positionFrames = loopStartFrames
             else { positionFrames = max(0.0, frames - 1.0); playing = false }
         }
         if (positionFrames < 0.0) positionFrames = 0.0
@@ -373,7 +434,10 @@ class DjDeck(val label: String) {
                 val base = i * hop * 2
                 var j = 0
                 while (j < hop && base + j * 2 + 1 < stereo.size) {
-                    val v = (stereo[base + j * 2] + stereo[base + j * 2 + 1]) * 0.5
+                    // NaN samples read as silence, not "no BPM".
+                    val raw = (cleanSample(stereo[base + j * 2]) +
+                        cleanSample(stereo[base + j * 2 + 1])) * 0.5
+                    val v = raw
                     sum += v * v
                     j += 8
                 }
@@ -423,7 +487,8 @@ class DjDecks {
     fun deck(index: Int): DjDeck = if (index == 0) deckA else deckB
 
     fun crossfadeGains(): Pair<Float, Float> {
-        val x = crossfader.coerceIn(-1f, 1f).toDouble()
+        val safe = if (crossfader.isFinite()) crossfader else 0f
+        val x = safe.coerceIn(-1f, 1f).toDouble()
         val angle = (x + 1.0) / 2.0 * PI / 2.0
         return cos(angle).toFloat() to sin(angle).toFloat()
     }
@@ -435,12 +500,16 @@ class DjDecks {
 
     /** One stereo block, finite and bounded, like the main engine. */
     fun renderBlock(frameCount: Int): FloatArray {
-        val out = FloatArray(frameCount.coerceAtLeast(0) * 2)
-        if (frameCount <= 0) return out
+        // Bounded block: a nonsense frame count must never try to
+        // allocate gigabytes on the audio thread.
+        val frames = frameCount.coerceIn(0, SAMPLE_RATE * 60)
+        val out = FloatArray(frames * 2)
+        if (frames <= 0) return out
         val (gainA, gainB) = crossfadeGains()
-        deckA.renderInto(out, 0, frameCount, gainA)
-        deckB.renderInto(out, 0, frameCount, gainB)
-        val master = masterVolume.coerceIn(0f, 1.5f)
+        deckA.renderInto(out, 0, frames, gainA)
+        deckB.renderInto(out, 0, frames, gainB)
+        val master = (if (masterVolume.isFinite()) masterVolume else 0.9f)
+            .coerceIn(0f, 1.5f)
         for (i in out.indices) {
             val v = out[i] * master
             out[i] = if (v.isFinite()) tanh(v.toDouble()).toFloat() else 0f

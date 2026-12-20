@@ -88,9 +88,9 @@ object VocalMusicMatch {
             else -> 1.0
         }
         if (categoryWeight <= 0.0) return 0.0
-        val length = note.lengthSteps.coerceIn(0.25, 16.0)
+        val length = finiteOr(note.lengthSteps, 1.0).coerceIn(0.25, 16.0)
         return categoryWeight * length *
-            note.velocity.coerceIn(0.05f, 1f).toDouble()
+            finiteOr(note.velocity, 0.8f).coerceIn(0.05f, 1f).toDouble()
     }
 
     /**
@@ -130,14 +130,14 @@ object VocalMusicMatch {
                 }
                 if (channelWeight > 0.0) {
                     weightSum += channelWeight
-                    brightness += channel.cutoff * channelWeight
-                    tone += channel.shape.tone * channelWeight
-                    eqTilt += (channel.eqHigh - channel.eqLow) *
-                        channelWeight
-                    reverb += channel.reverbSend * channelWeight
-                    delay += channel.delaySend * channelWeight
-                    chorus += channel.chorusSend * channelWeight
-                    volume += channel.volume * channelWeight
+                    brightness += finiteOr(channel.cutoff, 0.65f) * channelWeight
+                    tone += finiteOr(channel.shape.tone, 0f) * channelWeight
+                    eqTilt += (finiteOr(channel.eqHigh, 0f) -
+                        finiteOr(channel.eqLow, 0f)) * channelWeight
+                    reverb += finiteOr(channel.reverbSend, 0f) * channelWeight
+                    delay += finiteOr(channel.delaySend, 0f) * channelWeight
+                    chorus += finiteOr(channel.chorusSend, 0f) * channelWeight
+                    volume += finiteOr(channel.volume, 0.7f) * channelWeight
                 }
             }
         }
@@ -174,8 +174,9 @@ object VocalMusicMatch {
             }
         }
         fun avg(value: Double, fallback: Float): Float =
-            if (weightSum > 0.0) (value / weightSum).toFloat()
-            else fallback
+            if (weightSum > 0.0 && value.isFinite()) {
+                finiteOr((value / weightSum).toFloat(), fallback)
+            } else fallback
         return MusicProfile(
             keyRoot = keyRoot,
             minor = minor,
@@ -197,7 +198,10 @@ object VocalMusicMatch {
     /** Nearest beat step at or after step 0. */
     fun snapStepToBeat(step: Double, stepsPerBar: Int): Double {
         val beat = beatSteps(stepsPerBar)
-        return maxOf(0.0, (step / beat).roundToInt() * beat)
+        if (!step.isFinite()) return 0.0
+        val snapped = (step.coerceIn(0.0, 4096.0) / beat)
+            .roundToInt() * beat
+        return snapped.coerceIn(0.0, 4096.0)
     }
 
     /**
@@ -210,18 +214,20 @@ object VocalMusicMatch {
         val params = VocalChain.paramsFor(VocalPreset.CLEAN)
         params.correctionStrength = 0.75f
         params.correctionSpeed = 0.45f
-        params.correctionKey = profile.keyRoot
+        params.correctionKey = profile.keyRoot.coerceIn(0, 11)
         params.correctionMinor = profile.minor
         params.correctionKeepFormant = true
-        params.toneEq = ((profile.brightness - 0.65f) * 1.4f +
-            profile.tone * 0.6f + profile.eqTilt * 0.35f)
+        params.toneEq = finiteOr(
+            (finiteOr(profile.brightness, 0.65f) - 0.65f) * 1.4f +
+                finiteOr(profile.tone, 0f) * 0.6f +
+                finiteOr(profile.eqTilt, 0f) * 0.35f, 0f)
             .coerceIn(-0.8f, 0.8f)
         params.reverbAmount =
-            (profile.reverbSend * 1.6f).coerceIn(0.08f, 0.8f)
+            (finiteOr(profile.reverbSend, 0.15f) * 1.6f).coerceIn(0.08f, 0.8f)
         params.delayAmount =
-            (profile.delaySend * 1.4f).coerceIn(0f, 0.7f)
+            (finiteOr(profile.delaySend, 0.08f) * 1.4f).coerceIn(0f, 0.7f)
         params.chorusAmount =
-            (profile.chorusSend * 1.2f).coerceIn(0f, 0.7f)
+            (finiteOr(profile.chorusSend, 0.08f) * 1.2f).coerceIn(0f, 0.7f)
         params.space = maxOf(params.reverbAmount, params.delayAmount)
         params.normalize = true
         params.words = 0.65f
@@ -289,9 +295,14 @@ object VocalMusicMatch {
         // nudge the row speed (pitch kept) so it lands exactly on
         // whole bars. Far-off lengths are left alone — the user
         // can still move the speed slider themselves.
+        track.speed = finiteOr(track.speed, 1.0).coerceIn(0.5, 1.5)
+        track.volume = finiteOr(track.volume, 0.9f).coerceIn(0f, 10f)
         val speedBefore = track.speed
-        val longest = clips.maxByOrNull { it.durationSteps }
-        if (longest != null && longest.durationSteps > 0) {
+        val longest = clips
+            .filter { it.durationSteps.isFinite() }
+            .maxByOrNull { it.durationSteps }
+        if (longest != null && longest.durationSteps > 0 &&
+            longest.durationSteps <= 4096.0) {
             val targetBars = maxOf(
                 1, (longest.durationSteps / spb).roundToInt())
             val target = targetBars * spb.toDouble()
@@ -313,8 +324,10 @@ object VocalMusicMatch {
                 } else ratio
                 if (effectiveRatio > 0.0 && effectiveRatio != 1.0) {
                     for (clip in clips) {
-                        if (clip.durationSteps > 0) {
-                            clip.durationSteps /= effectiveRatio
+                        if (clip.durationSteps.isFinite() &&
+                            clip.durationSteps > 0) {
+                            clip.durationSteps = (clip.durationSteps /
+                                effectiveRatio).coerceIn(0.0, 4096.0)
                         }
                     }
                 }
@@ -324,7 +337,7 @@ object VocalMusicMatch {
         // Level: move the row level most of the way toward sitting
         // just over the music level. Still the plain volume slider.
         val volumeBefore = track.volume
-        val targetVolume = (profile.volume * 1.15f)
+        val targetVolume = (finiteOr(profile.volume, 0.7f) * 1.15f)
             .coerceIn(0.55f, 1.0f)
         track.volume = (track.volume +
             (targetVolume - track.volume) * 0.7f)

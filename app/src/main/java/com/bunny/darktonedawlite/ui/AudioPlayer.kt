@@ -134,9 +134,12 @@ class AudioPlayer(
     /** Record Whole Mix (bounce) capture of what is playing. */
     private val mixCapture = MixCapture(SAMPLE_RATE)
     val mixCapturing: Boolean get() = mixCapture.capturing
+
+    /** True when the running mix recording belongs to the DJ Decks. */
+    val mixCaptureForDjDecks: Boolean get() = mixCapture.forDjDecks
     val mixCaptureSeconds: Int get() = mixCapture.seconds
 
-    fun startMixCapture() = mixCapture.start()
+    fun startMixCapture() = mixCapture.start(forDjDecks = djActive)
 
     /** Stop capturing; returns the mix as interleaved stereo floats. */
     fun stopMixCapture(): FloatArray = mixCapture.stopToStereoFloat()
@@ -570,7 +573,7 @@ class AudioPlayer(
                 }
                 // Record Whole Mix: tap exactly what is heard,
                 // only while the transport is playing.
-                if ((playing || djActive) && mixCapture.capturing) {
+                if (mixCapture.accepts(djActive, playing)) {
                     mixCapture.addBlock(shorts)
                 }
                 // Blocking write paces the loop to real time.

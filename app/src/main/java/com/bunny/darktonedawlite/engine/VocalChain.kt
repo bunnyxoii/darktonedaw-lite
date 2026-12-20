@@ -500,8 +500,15 @@ object VocalChain {
         params: VocalParams,
         bpm: Double = 140.0
     ): FloatArray {
+        val params = params.sanitizedCopy()
+        val sampleRate = safeSampleRate(sampleRate)
+        val bpm = if (bpm.isFinite()) bpm.coerceIn(10.0, 1000.0) else 140.0
         // ---- Vocal rack: cleanup + correction before, effects after ----
-        var mono = input
+        // A vocal take is capped at 30 minutes so a corrupt length
+        // can never ask for an impossible buffer.
+        val inSize = minOf(input.size, sampleRate * 1800)
+        var mono = FloatArray(inSize) { cleanSample(input[it]) }
+        val cleanInput = mono.copyOf()
         if (params.reverse) mono = mono.reversedArray()
         mono = StudioTools.vocalCleanup(
             mono, sampleRate, params.gateAmount, params.deEss,
@@ -532,7 +539,8 @@ object VocalChain {
         }
         var stereo = processBase(mono, sampleRate, preset, params, bpm)
         stereo = applyRackEffects(stereo, mono, sampleRate, params, bpm)
-        stereo = applyVoicePitcherFinish(stereo, input, sampleRate, params)
+        stereo = applyVoicePitcherFinish(stereo, cleanInput, sampleRate, params)
+        for (i in stereo.indices) stereo[i] = cleanSample(stereo[i])
         if (params.normalize) {
             val peak = stereo.maxOfOrNull { kotlin.math.abs(it) } ?: 0f
             if (peak > 0.001f) {
@@ -542,6 +550,7 @@ object VocalChain {
         }
         Limiter(sampleRate).apply { ceiling = 0.97f }
             .process(stereo, 0, stereo.size / 2)
+        for (i in stereo.indices) stereo[i] = cleanSample(stereo[i])
         return stereo
     }
 

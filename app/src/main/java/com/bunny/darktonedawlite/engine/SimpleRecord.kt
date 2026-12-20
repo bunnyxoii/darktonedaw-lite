@@ -197,15 +197,17 @@ object SimpleRecord {
 
     /** Milliseconds one 16th-note step lasts at [bpm]. */
     fun stepDurationMs(bpm: Double): Double =
-        15000.0 / bpm.coerceIn(40.0, 240.0)
+        15000.0 / (if (bpm.isFinite()) bpm else 120.0).coerceIn(40.0, 240.0)
 
     /** Elapsed milliseconds -> elapsed steps (16ths) at [bpm]. */
     fun msToSteps(elapsedMs: Long, bpm: Double): Double =
-        elapsedMs * bpm.coerceIn(40.0, 240.0) / 15000.0
+        elapsedMs * (if (bpm.isFinite()) bpm else 120.0)
+            .coerceIn(40.0, 240.0) / 15000.0
 
     /** One bar (4 beats) of count-in clicks at [bpm], in milliseconds. */
     fun countInMs(bpm: Double): Long =
-        (240000.0 / bpm.coerceIn(40.0, 240.0)).toLong()
+        (240000.0 / (if (bpm.isFinite()) bpm else 120.0)
+            .coerceIn(40.0, 240.0)).toLong()
 
     /** The chart block a note starting at [startStep] shows in. */
     fun blockForStep(startStep: Double): Int = floor(startStep).toInt()

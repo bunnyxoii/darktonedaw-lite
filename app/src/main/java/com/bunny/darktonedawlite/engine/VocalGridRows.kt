@@ -34,7 +34,18 @@ object VocalGridRows {
 
     /** Seconds one grid step lasts at the song tempo. */
     fun secondsPerStep(project: Project): Double =
-        60.0 / project.bpm.coerceIn(30.0, 300.0) / 4.0
+        60.0 / finiteOr(project.bpm, 140.0).coerceIn(30.0, 300.0) / 4.0
+
+    /** Next free row id; never wraps past Int.MAX_VALUE into a
+     *  duplicate/negative id (cross-share, Dec 20). */
+    private fun nextRowId(project: Project): Int {
+        val used = project.vocalTracks.map { it.id }.toHashSet()
+        val maxId = used.maxOrNull() ?: 0
+        if (maxId < Int.MAX_VALUE) return maxId + 1
+        var id = 1
+        while (id in used) id++
+        return id
+    }
 
     /**
      * Make sure the song has at least [DEFAULT_ROWS] vocal rows.
@@ -87,7 +98,7 @@ object VocalGridRows {
     /** Add one more vocal row under the others. No limit. */
     fun addVocalRow(project: Project, name: String? = null): VocalTrack {
         TrackMix.ensureTracks(project)
-        val id = (project.vocalTracks.maxOfOrNull { it.id } ?: 0) + 1
+        val id = nextRowId(project)
         val track = defaultRow(project, id, project.vocalTracks.size + 1)
         if (!name.isNullOrBlank()) track.name = name.trim()
         project.vocalTracks.add(track)
@@ -106,7 +117,10 @@ object VocalGridRows {
         ensureDefaultRows(project)
         val source = project.vocalTracks.firstOrNull { it.id == trackId }
             ?: return null
-        val id = (project.vocalTracks.maxOfOrNull { it.id } ?: 0) + 1
+        if (copyBlocks && project.vocalClips.size +
+            blocksOnRow(project, trackId).size >
+            GridClipboard.MAX_VOCAL_BLOCKS) return null
+        val id = nextRowId(project)
         val copy = source.copy()
         copy.id = id
         val names = project.vocalTracks.map { it.name }.toSet()
@@ -168,29 +182,32 @@ object VocalGridRows {
     fun blockDurationSteps(
         project: Project, clip: VocalClip, audioSeconds: Double = 0.0
     ): Double {
-        if (clip.durationSteps > 0) return clip.durationSteps
+        val saved = finiteOr(clip.durationSteps, 0.0)
+        if (saved > 0) return saved.coerceAtMost(GridLength.MAX_STEPS.toDouble())
         val kept = keptSeconds(clip, audioSeconds)
         if (kept > 0) return max(1.0, kept / secondsPerStep(project))
+            .coerceAtMost(GridLength.MAX_STEPS.toDouble())
         return FALLBACK_DURATION_STEPS
     }
 
     /** Seconds of the recording that play (trim honoured). */
     fun keptSeconds(clip: VocalClip, audioSeconds: Double): Double {
-        if (audioSeconds <= 0) {
-            return if (clip.trimEndSec > clip.trimStartSec) {
-                clip.trimEndSec - clip.trimStartSec
-            } else 0.0
+        val start = finiteOr(clip.trimStartSec, 0.0).coerceIn(0.0, 86400.0)
+        val trimEnd = finiteOr(clip.trimEndSec, 0.0).coerceIn(0.0, 86400.0)
+        val audio = finiteOr(audioSeconds, 0.0).coerceIn(0.0, 86400.0)
+        if (audio <= 0) {
+            return if (trimEnd > start) trimEnd - start else 0.0
         }
-        val end = if (clip.trimEndSec > clip.trimStartSec) {
-            min(clip.trimEndSec, audioSeconds)
-        } else audioSeconds
-        return max(0.0, end - clip.trimStartSec)
+        val end = if (trimEnd > start) min(trimEnd, audio) else audio
+        return max(0.0, end - start)
     }
 
-    /** Put a block's start on an exact song step (never before 0). */
+    /** Put a block's start on an exact song step (never before 0,
+     *  never past the grid; NaN lands at the start). */
     fun setBlockStartStep(project: Project, clip: VocalClip, step: Double) {
         val spb = stepsPerBar(project)
-        val at = max(0.0, step)
+        val at = finiteOr(step, 0.0)
+            .coerceIn(0.0, GridLength.MAX_STEPS.toDouble())
         clip.startBar = floor(at / spb).toInt()
         clip.startStepOffset = at - clip.startBar * spb
     }
@@ -209,14 +226,14 @@ object VocalGridRows {
         preset: VocalPreset, params: VocalParams
     ): Int {
         track.preset = preset
-        track.params = params.copy()
+        track.params = params.sanitizedCopy()
         var synced = 0
         for (clip in project.vocalClips) {
             // A small part given its own effects (3.26) keeps
             // them; the row boxes shape the rest of the row.
             if (clip.trackId == track.id && !clip.ownEffects) {
                 clip.preset = preset
-                clip.params = params.copy()
+                clip.params = params.sanitizedCopy()
                 // The row's effect stack rides along, so preview,
                 // song, save/load and export all hear the same layers.
                 clip.effectStack.clear()
@@ -240,7 +257,7 @@ object VocalGridRows {
         val track = project.vocalTracks.firstOrNull { it.id == clip.trackId }
             ?: return false
         clip.preset = track.preset
-        clip.params = track.params.copy()
+        clip.params = track.params.sanitizedCopy()
         clip.effectStack.clear()
         clip.effectStack.addAll(VocalStack.copyOf(track.effectStack))
         return true
@@ -252,6 +269,8 @@ object VocalGridRows {
         newTrackId: Int, newStartStep: Double
     ): Boolean {
         if (project.vocalTracks.none { it.id == newTrackId }) return false
+        if (!newStartStep.isFinite() || newStartStep < 0.0 ||
+            newStartStep > GridLength.MAX_STEPS) return false
         clip.trackId = newTrackId
         setBlockStartStep(project, clip, newStartStep)
         syncBlockToRow(project, clip)
@@ -265,6 +284,11 @@ object VocalGridRows {
         newStartStep: Double = blockStartStep(project, clip)
     ): VocalClip? {
         if (project.vocalTracks.none { it.id == newTrackId }) return null
+        if (!newStartStep.isFinite() || newStartStep < 0.0 ||
+            newStartStep > GridLength.MAX_STEPS) return null
+        if (project.vocalClips.size >= GridClipboard.MAX_VOCAL_BLOCKS) {
+            return null
+        }
         val copy = clip.copy()
         copy.trackId = newTrackId
         setBlockStartStep(project, copy, newStartStep)
@@ -288,6 +312,10 @@ object VocalGridRows {
         project: Project, clip: VocalClip, atStep: Double,
         audioSeconds: Double = 0.0
     ): VocalClip? {
+        if (!atStep.isFinite()) return null
+        if (project.vocalClips.size >= GridClipboard.MAX_VOCAL_BLOCKS) {
+            return null
+        }
         val start = blockStartStep(project, clip)
         val duration = blockDurationSteps(project, clip, audioSeconds)
         if (atStep <= start || atStep >= start + duration) return null
@@ -295,12 +323,14 @@ object VocalGridRows {
         val intoSec = intoSteps * secondsPerStep(project)
         val second = clip.copy()
         setBlockStartStep(project, second, atStep)
-        second.trimStartSec = clip.trimStartSec + intoSec
+        second.trimStartSec = finiteOr(clip.trimStartSec, 0.0)
+            .coerceIn(0.0, 86400.0) + intoSec
         second.durationSteps = duration - intoSteps
         // Fades stay with the edge they belonged to (3.26).
         second.fadeInSec = 0.0
         // First piece now ends where the split is.
-        clip.trimEndSec = clip.trimStartSec + intoSec
+        clip.trimEndSec = finiteOr(clip.trimStartSec, 0.0)
+            .coerceIn(0.0, 86400.0) + intoSec
         clip.durationSteps = intoSteps
         clip.fadeOutSec = 0.0
         project.vocalClips.add(second)
@@ -317,14 +347,18 @@ object VocalGridRows {
         trimStartSec: Double, trimEndSec: Double,
         audioSeconds: Double = 0.0
     ): Boolean {
-        val start = max(0.0, trimStartSec)
-        if (trimEndSec > 0 && trimEndSec <= start) return false
-        if (audioSeconds > 0 && start >= audioSeconds) return false
+        if (!trimStartSec.isFinite() || !trimEndSec.isFinite()) return false
+        val start = trimStartSec.coerceIn(0.0, 86400.0)
+        val end = if (trimEndSec > 0) trimEndSec.coerceAtMost(86400.0) else -1.0
+        if (end > 0 && end <= start) return false
+        val audio = finiteOr(audioSeconds, 0.0)
+        if (audio > 0 && start >= audio) return false
         clip.trimStartSec = start
-        clip.trimEndSec = trimEndSec
-        val kept = keptSeconds(clip, audioSeconds)
+        clip.trimEndSec = end
+        val kept = keptSeconds(clip, audio)
         if (kept > 0) {
             clip.durationSteps = max(1.0, kept / secondsPerStep(project))
+                .coerceAtMost(GridLength.MAX_STEPS.toDouble())
         }
         return true
     }
@@ -334,10 +368,10 @@ object VocalGridRows {
         val spb = stepsPerBar(project)
         var end = 0.0
         for (clip in project.vocalClips) {
-            end = max(end, blockStartStep(project, clip) +
-                blockDurationSteps(project, clip))
+            end = max(end, finiteOr(blockStartStep(project, clip), 0.0) +
+                finiteOr(blockDurationSteps(project, clip), 0.0))
         }
-        if (end <= 0) return 0
+        if (!end.isFinite() || end <= 0) return 0
         return (ceil(end / spb) * spb).toInt().coerceAtMost(GridLength.MAX_STEPS)
     }
 }
@@ -349,8 +383,12 @@ data class GridSelection(
     val firstStep: Int,
     val lastStep: Int
 ) {
-    val rowCount: Int get() = lastRow - firstRow + 1
-    val stepCount: Int get() = lastStep - firstStep + 1
+    val rowCount: Int
+        get() = (lastRow.toLong() - firstRow + 1)
+            .coerceIn(0L, Int.MAX_VALUE.toLong()).toInt()
+    val stepCount: Int
+        get() = (lastStep.toLong() - firstStep + 1)
+            .coerceIn(0L, Int.MAX_VALUE.toLong()).toInt()
 
     companion object {
         /** Rectangle between two touched squares, either way round. */
@@ -373,6 +411,13 @@ data class GridSelection(
  * with nothing pasted at all, never a half-paste.
  */
 object GridClipboard {
+
+    /** Paste/drag landing squares never pass the grid end. */
+    const val MAX_PASTE_STEP = GridLength.MAX_STEPS
+    /** Whole-song vocal block ceiling (paste/copy/duplicate). */
+    const val MAX_VOCAL_BLOCKS = 1000
+    /** Notes in one pattern ceiling for paste. */
+    const val MAX_PATTERN_NOTES = 50000
 
     /** Music rows in the unified grid (the pattern's channels). */
     fun musicRowCount(pattern: Pattern): Int = pattern.channels.size
@@ -433,10 +478,17 @@ object GridClipboard {
     ): GridSelection? {
         val rows = totalRows(project, pattern)
         if (rows <= 0) return null
+        // A rectangle entirely off the grid misses entirely; it
+        // must not clamp onto row 0 / square 4096 and copy that.
+        if (selection.lastRow < 0 || selection.firstRow >= rows) return null
+        if (selection.lastStep < 0 ||
+            selection.firstStep > GridLength.MAX_STEPS) return null
         val firstRow = selection.firstRow.coerceIn(0, rows - 1)
         val lastRow = selection.lastRow.coerceIn(0, rows - 1)
-        val firstStep = max(0, selection.firstStep)
-        val lastStep = max(firstStep, selection.lastStep)
+        val firstStep = selection.firstStep
+            .coerceIn(0, GridLength.MAX_STEPS)
+        val lastStep = selection.lastStep
+            .coerceIn(firstStep, GridLength.MAX_STEPS)
         if (lastRow < firstRow) return null
         return GridSelection(firstRow, lastRow, firstStep, lastStep)
     }
@@ -465,6 +517,7 @@ object GridClipboard {
                 hasMusic = true
                 val channel = pattern.channels.getOrNull(row) ?: continue
                 for (note in channel.notes) {
+                    if (!note.startStep.isFinite()) continue
                     val at = floor(note.startStep).toInt()
                     if (at in sel.firstStep..sel.lastStep) {
                         val copy = note.copy()
@@ -500,10 +553,48 @@ object GridClipboard {
      */
     fun pasteProblem(
         project: Project, pattern: Pattern,
-        clipboard: Clipboard, destRow: Int
+        clipboard: Clipboard, destRow: Int, destStep: Int = 0
     ): String? {
         if (clipboard.isEmpty) {
             return "Nothing to paste yet. Highlight some squares and tap Copy first."
+        }
+        if (destStep < 0 || destStep > MAX_PASTE_STEP) {
+            return "That square is past the end of the grid. " +
+                "Tap a square inside the song first. Nothing was pasted."
+        }
+        if (clipboard.rowCount < 0 || clipboard.rowCount > 10000 ||
+            clipboard.notes.size > MAX_PATTERN_NOTES ||
+            clipboard.blocks.size > MAX_VOCAL_BLOCKS) {
+            return "That is too much to paste at once. " +
+                "Highlight a smaller part first. Nothing was pasted."
+        }
+        if (project.vocalClips.size + clipboard.blocks.size >
+            MAX_VOCAL_BLOCKS) {
+            return "This song already has $MAX_VOCAL_BLOCKS vocal " +
+                "blocks, which is the most it can hold. Nothing was pasted."
+        }
+        val patternNotes = pattern.channels.sumOf { it.notes.size }
+        if (patternNotes + clipboard.notes.size > MAX_PATTERN_NOTES) {
+            return "This pattern already has too many notes to paste " +
+                "more in. Nothing was pasted."
+        }
+        // Every landing square checked before anything changes.
+        for ((_, note) in clipboard.notes) {
+            val landing = note.startStep + destStep
+            if (!landing.isFinite() || landing < 0.0 ||
+                landing > MAX_PASTE_STEP) {
+                return "Some of those notes would land past the end " +
+                    "of the grid. Tap an earlier square. Nothing was pasted."
+            }
+        }
+        for ((_, block) in clipboard.blocks) {
+            val landing = block.startStepOffset + destStep
+            if (!landing.isFinite() || landing < 0.0 ||
+                landing > MAX_PASTE_STEP) {
+                return "Some of those vocal blocks would land past " +
+                    "the end of the grid. Tap an earlier square. " +
+                    "Nothing was pasted."
+            }
         }
         val rows = totalRows(project, pattern)
         if (destRow < 0 || destRow >= rows) {
@@ -548,9 +639,10 @@ object GridClipboard {
         project: Project, pattern: Pattern,
         clipboard: Clipboard, destRow: Int, destStep: Int
     ): PasteResult {
-        val problem = pasteProblem(project, pattern, clipboard, destRow)
+        val problem = pasteProblem(
+            project, pattern, clipboard, destRow, destStep)
         if (problem != null) return PasteResult(problem, 0, 0)
-        val atStep = max(0, destStep)
+        val atStep = destStep
         var notesPasted = 0
         var blocksPasted = 0
         for ((offset, note) in clipboard.notes) {
@@ -558,6 +650,11 @@ object GridClipboard {
                 ?: continue
             val copy = note.copy()
             copy.startStep = note.startStep + atStep
+            copy.midi = copy.midi.coerceIn(0, 127)
+            copy.velocity = finiteOr(copy.velocity, 0.9f)
+                .coerceIn(0f, 2f)
+            copy.lengthSteps = finiteOr(copy.lengthSteps, 1.0)
+                .coerceIn(0.01, 256.0)
             val already = channel.notes.any {
                 it.startStep == copy.startStep && it.midi == copy.midi
             }
@@ -595,7 +692,9 @@ object GridClipboard {
                 val channel = pattern.channels.getOrNull(row) ?: continue
                 val before = channel.notes.size
                 channel.notes.removeAll {
-                    floor(it.startStep).toInt() in sel.firstStep..sel.lastStep
+                    it.startStep.isFinite() &&
+                        floor(it.startStep).toInt() in
+                        sel.firstStep..sel.lastStep
                 }
                 notesRemoved += before - channel.notes.size
             } else {
@@ -730,7 +829,18 @@ object GridDrag {
         grabOffsetSteps: Int, fingerRow: Int, fingerStep: Int,
         audioSeconds: Double = 0.0, copy: Boolean = false
     ): VocalTarget {
-        val start = max(0, fingerStep - grabOffsetSteps.coerceAtLeast(0))
+        val startLong = fingerStep.toLong() -
+            grabOffsetSteps.coerceAtLeast(0)
+        val start = startLong.coerceIn(
+            0L, GridClipboard.MAX_PASTE_STEP.toLong()).toInt()
+        if (startLong > GridClipboard.MAX_PASTE_STEP) {
+            return VocalTarget(
+                clip.trackId, start, valid = false,
+                problem = "That square is past the end of the grid. " +
+                    "Slide back inside the song.",
+                overlaps = emptyList()
+            )
+        }
         val track = GridClipboard.vocalTrackAt(project, pattern, fingerRow)
         if (track == null) {
             val musicRows = pattern.channels.size
@@ -790,6 +900,8 @@ object GridDrag {
         target: VocalTarget, copy: Boolean
     ): VocalClip? {
         if (!target.valid) return null
+        if (target.startStep < 0 ||
+            target.startStep > GridClipboard.MAX_PASTE_STEP) return null
         return if (copy) {
             VocalGridRows.copyBlock(
                 project, clip, target.trackId, target.startStep.toDouble())
@@ -810,7 +922,12 @@ object GridDrag {
         project: Project, pattern: Pattern,
         fingerRow: Int, fingerStep: Int
     ): NoteTarget {
-        val step = max(0, fingerStep)
+        val step = fingerStep.coerceIn(0, GridClipboard.MAX_PASTE_STEP)
+        if (fingerStep > GridClipboard.MAX_PASTE_STEP) {
+            return NoteTarget(fingerRow, step, valid = false,
+                problem = "That square is past the end of the grid. " +
+                    "Slide back inside the song.")
+        }
         return if (fingerRow in pattern.channels.indices) {
             NoteTarget(fingerRow, step, valid = true, problem = null)
         } else {
@@ -830,6 +947,8 @@ object GridDrag {
         target: NoteTarget, copy: Boolean
     ): NoteEvent? {
         if (!target.valid) return null
+        if (target.step < 0 ||
+            target.step > GridClipboard.MAX_PASTE_STEP) return null
         val dest = pattern.channels.getOrNull(target.row) ?: return null
         val already = dest.notes.any {
             it !== note && floor(it.startStep).toInt() == target.step &&
@@ -864,14 +983,16 @@ object GridDrag {
                 "Those squares are empty, so there is nothing to drag.",
                 0, 0)
         }
+        // Full landing check BEFORE the original is deleted, so a
+        // refused drop never loses the selection (cross-share).
         val problem = GridClipboard.pasteProblem(
-            project, pattern, clipboard, destRow)
+            project, pattern, clipboard, destRow, destStep)
         if (problem != null) {
             return GridClipboard.PasteResult(problem, 0, 0)
         }
         if (!copy) GridClipboard.delete(project, pattern, selection)
         return GridClipboard.paste(
-            project, pattern, clipboard, destRow, max(0, destStep))
+            project, pattern, clipboard, destRow, destStep)
     }
 }
 

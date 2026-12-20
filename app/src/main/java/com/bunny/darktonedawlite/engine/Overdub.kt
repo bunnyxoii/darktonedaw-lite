@@ -17,12 +17,15 @@ enum class QuantizeStrength(val displayName: String) {
 
 object Overdub {
     /** Quantize a fractional step position. */
-    fun quantize(step: Double, strength: QuantizeStrength): Double = when (strength) {
-        QuantizeStrength.OFF -> step
-        QuantizeStrength.FULL -> step.roundToInt().toDouble()
-        QuantizeStrength.LIGHT -> {
-            val nearest = step.roundToInt().toDouble()
-            step + (nearest - step) * 0.5
+    fun quantize(step: Double, strength: QuantizeStrength): Double {
+        val safe = if (step.isFinite()) step else 0.0
+        return when (strength) {
+            QuantizeStrength.OFF -> safe
+            QuantizeStrength.FULL -> safe.roundToInt().toDouble()
+            QuantizeStrength.LIGHT -> {
+                val nearest = safe.roundToInt().toDouble()
+                safe + (nearest - safe) * 0.5
+            }
         }
     }
 
@@ -46,6 +49,10 @@ object Overdub {
         strength: QuantizeStrength
     ): NoteEvent? {
         val channel = pattern.channels.getOrNull(channelIndex) ?: return null
+        if (!stepFloat.isFinite()) return null
+        val safeMidi = midi.coerceIn(0, 127)
+        val safeVelocity = if (velocity.isFinite()) velocity else 0.9f
+        val safeHeld = if (heldSteps.isFinite()) heldSteps else 1.0
         val length = maxOf(1, pattern.lengthSteps)
         var wrapped = stepFloat % length
         if (wrapped < 0) wrapped += length
@@ -53,14 +60,14 @@ object Overdub {
         if (start >= length) start -= length
         if (start < 0) start += length
         channel.notes.removeAll {
-            it.layerId == layerId && it.midi == midi &&
+            it.layerId == layerId && it.midi == safeMidi &&
                 floor(it.startStep).toInt() == floor(start).toInt()
         }
         val note = NoteEvent(
             start,
-            heldSteps.coerceIn(0.25, length.toDouble()),
-            midi,
-            velocity.coerceIn(0.05f, 1.5f),
+            safeHeld.coerceIn(0.25, length.toDouble()),
+            safeMidi,
+            safeVelocity.coerceIn(0.05f, 1.5f),
             layerId = layerId
         )
         channel.notes.add(note)

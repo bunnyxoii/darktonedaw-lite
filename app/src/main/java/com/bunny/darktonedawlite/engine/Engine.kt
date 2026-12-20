@@ -173,8 +173,13 @@ class RenderSession(
      */
     fun loopRegion(): Pair<Int, Int>? {
         if (!loopSong || !project.loopRegionOn) return null
-        val start = project.loopRegionStartStep.coerceAtLeast(0)
-        val end = project.loopRegionEndStep
+        // An empty/inverted region is off, never clamped into a
+        // one-square loop the user never asked for.
+        if (project.loopRegionEndStep <= project.loopRegionStartStep) {
+            return null
+        }
+        val start = project.loopRegionStartStep.coerceIn(0, 4095)
+        val end = project.loopRegionEndStep.coerceIn(1, 4096)
         if (end <= start) return null
         return start to end
     }
@@ -188,7 +193,7 @@ class RenderSession(
      */
     fun previewHeld(channel: Channel, note: NoteEvent) {
         stopHeldPreviews()
-        val gate = (note.lengthSteps.coerceIn(1.0, 256.0) *
+        val gate = (finiteOr(note.lengthSteps, 16.0).coerceIn(1.0, 256.0) *
             samplesPerStep()).roundToLong().coerceAtLeast(1)
         val voice = Voice.fromChannel(
             channel, note.midi, note.velocity, gate,
@@ -228,17 +233,21 @@ class RenderSession(
         // Trim (v2.3.5): only the kept piece of the recording plays.
         // The file itself is never changed; split/trim just move
         // these two numbers, so nothing is ever lost.
-        val raw = if (clip.trimStartSec > 0.0 || clip.trimEndSec > 0.0) {
-            val from = (clip.trimStartSec * SAMPLE_RATE).roundToInt()
-                .coerceIn(0, full.size)
-            val to = if (clip.trimEndSec > clip.trimStartSec) {
-                (clip.trimEndSec * SAMPLE_RATE).roundToInt()
-                    .coerceIn(from, full.size)
+        val trimStart = finiteOr(clip.trimStartSec, 0.0)
+            .coerceIn(0.0, 86400.0)
+        val trimEnd = finiteOr(clip.trimEndSec, 0.0)
+            .coerceIn(0.0, 86400.0)
+        val raw = if (trimStart > 0.0 || trimEnd > 0.0) {
+            val from = (trimStart * SAMPLE_RATE).roundToLong()
+                .coerceIn(0L, full.size.toLong()).toInt()
+            val to = if (trimEnd > trimStart) {
+                (trimEnd * SAMPLE_RATE).roundToLong()
+                    .coerceIn(from.toLong(), full.size.toLong()).toInt()
             } else full.size
             if (from == 0 && to == full.size) full
             else full.copyOfRange(from, to)
         } else full
-        val speed = (track?.speed ?: 1.0).coerceIn(0.5, 1.5)
+        val speed = finiteOr(track?.speed ?: 1.0, 1.0).coerceIn(0.5, 1.5)
         if (kotlin.math.abs(speed - 1.0) < 0.001) return raw
         val key = clip.fileName + "|" + speed + "|" +
             clip.trimStartSec + "|" + clip.trimEndSec + "|" +
@@ -419,13 +428,18 @@ class RenderSession(
         clipPlaybacks.add(ClipPlayback(audio, posSamples, clip))
     }
 
-    fun samplesPerStep(): Double = SAMPLE_RATE * 60.0 / project.bpm.coerceIn(30.0, 300.0) / 4.0
+    fun samplesPerStep(): Double {
+        val bpm = if (project.bpm.isFinite()) project.bpm else 140.0
+        return SAMPLE_RATE * 60.0 / bpm.coerceIn(30.0, 300.0) / 4.0
+    }
 
     fun currentPattern(): Pattern? = project.patterns.getOrNull(patternIndex)
 
     fun seekStep(step: Double) {
         patternFinished = false
-        playheadStep = step.coerceAtLeast(0.0)
+        playheadStep = if (step.isFinite()) {
+            step.coerceIn(0.0, 1_000_000.0)
+        } else 0.0
         voices.clear()
         liveVoices.clear()
         vocalPlaybacks.clear()
@@ -443,9 +457,11 @@ class RenderSession(
                 val offsetSteps = playheadStep -
                     patternVocalOffsetSteps(clip, track, fromBar)
                 if (offsetSteps > 0) {
-                    val offsetSamples = (offsetSteps * samplesPerStep()).roundToInt()
-                    if (offsetSamples < raw.size + SAMPLE_RATE * 2) {
-                        addVocalPlayback(clip, raw, offsetSamples, track)
+                    val offsetSamples = (offsetSteps * samplesPerStep())
+                        .roundToLong()
+                    if (offsetSamples < raw.size + SAMPLE_RATE * 2L) {
+                        addVocalPlayback(clip, raw,
+                            offsetSamples.toInt(), track)
                     }
                 }
             }
@@ -460,12 +476,15 @@ class RenderSession(
             val spsSeek = samplesPerStep()
             fun joinHeld(channel: Channel, channelIndex: Int,
                          note: NoteEvent, noteStep: Double) {
-                val len = note.lengthSteps.coerceIn(1.0, 256.0)
-                if (step > noteStep && step < noteStep + len) {
+                val len = finiteOr(note.lengthSteps, 16.0)
+                    .coerceIn(1.0, 256.0)
+                if (noteStep.isFinite() && step > noteStep &&
+                    step < noteStep + len) {
                     val voice = Voice.fromChannel(
                         automatedChannel(channel, channelIndex, step),
                         note.midi, note.velocity,
-                        (len * note.blockLength.coerceIn(0.05, 8.0) * spsSeek)
+                        (len * finiteOr(note.blockLength, 1.0)
+                            .coerceIn(0.05, 8.0) * spsSeek)
                             .roundToLong().coerceAtLeast(1),
                         sampleData = sampleFor(channel),
                         sampleOffsetSec = note.sampleOffsetSec,
@@ -519,9 +538,11 @@ class RenderSession(
                 val raw = vocalAudioFor(clip, track) ?: continue
                 val offsetSteps = playheadStep - clipStart
                 if (offsetSteps > 0) {
-                    val offsetSamples = (offsetSteps * samplesPerStep()).roundToInt()
-                    if (offsetSamples < raw.size + SAMPLE_RATE * 2) {
-                        addVocalPlayback(clip, raw, offsetSamples, track)
+                    val offsetSamples = (offsetSteps * samplesPerStep())
+                        .roundToLong()
+                    if (offsetSamples < raw.size + SAMPLE_RATE * 2L) {
+                        addVocalPlayback(clip, raw,
+                            offsetSamples.toInt(), track)
                     }
                 }
             }
@@ -532,9 +553,10 @@ class RenderSession(
                 val audio = processedClip(clip) ?: continue
                 val offsetSteps = playheadStep - clipStart
                 if (offsetSteps > 0) {
-                    val offsetSamples = (offsetSteps * samplesPerStep()).roundToInt()
+                    val offsetSamples = (offsetSteps * samplesPerStep())
+                        .roundToLong()
                     if (offsetSamples < audio.size / 2) {
-                        addClipPlayback(audio, offsetSamples, clip)
+                        addClipPlayback(audio, offsetSamples.toInt(), clip)
                     }
                 }
             }
@@ -558,6 +580,8 @@ class RenderSession(
         instrument: InstrumentId, midi: Int, velocity: Float = 0.9f,
         channelIndex: Int = -1
     ) {
+        val midi = midi.coerceIn(0, 127)
+        val velocity = finiteOr(velocity, 0.9f).coerceIn(0f, 2f)
         val key = instrument.ordinal * 1000L + midi
         liveVoices.remove(key)?.noteOff()
         val indexOk = soloChannelIndex == null || channelIndex < 0 ||
@@ -599,14 +623,17 @@ class RenderSession(
         if (channel.sampleFileName != null) channel.sampleRootMidi
         else bundledSamples[channel.instrument]?.second ?: channel.sampleRootMidi
 
-    fun liveNoteOff(instrument: InstrumentId, midi: Int) {
+    fun liveNoteOff(instrument: InstrumentId, midiIn: Int) {
+        val midi = midiIn.coerceIn(0, 127)
         val key = instrument.ordinal * 1000L + midi
         liveVoices.remove(key)?.noteOff()
         liveNoteCallback?.invoke(instrument, midi, 0f, playheadStep, false)
     }
 
     /** Queue a live note to start [LiveNote.startSampleOffset] into the next block. */
-    fun queueLiveNote(note: LiveNote) { pendingLive.add(note) }
+    fun queueLiveNote(note: LiveNote) {
+        if (pendingLive.size < 1024) pendingLive.add(note)
+    }
 
     private fun channelFor(instrument: InstrumentId): Channel {
         val pattern = currentPattern()
@@ -880,7 +907,8 @@ class RenderSession(
                 // Notes past the end of a shortened grid are kept in
                 // the song but do not play (and never spill into the
                 // next loop) until the grid is made longer again.
-                if (note.startStep < 0 || note.startStep >= pattern.lengthSteps) {
+                if (!note.startStep.isFinite() || note.startStep < 0 ||
+                    note.startStep >= pattern.lengthSteps) {
                     continue
                 }
                 if (note.layerId != 0) {
@@ -890,14 +918,18 @@ class RenderSession(
                 var effectiveStart = note.startStep +
                     TrackMix.offsetSteps(project.musicOffsetMs, project.bpm)
                 val wholeStep = kotlin.math.floor(note.startStep).toInt()
-                if (wholeStep % 2 == 1) effectiveStart += project.swing.coerceIn(0f, 0.6f)
-                if (project.humanize > 0.001f) {
+                if (wholeStep % 2 == 1) {
+                    effectiveStart += finiteOr(project.swing, 0f)
+                        .coerceIn(0f, 0.6f)
+                }
+                if (finiteOr(project.humanize, 0f) > 0.001f) {
                     // Deterministic per-note offset (exports match playback).
                     var h = (channelIndex * 1000003L + note.midi * 9176L +
                         (note.startStep * 100).toLong() * 131L)
                     h = h xor (h ushr 33); h *= -49064778989728563L
                     val rnd = ((h ushr 40) % 10000) / 10000.0
-                    effectiveStart += (rnd - 0.5) * 0.24 * project.humanize
+                    effectiveStart += (rnd - 0.5) * 0.24 *
+                        finiteOr(project.humanize, 0f).coerceIn(0f, 1f)
                 }
                 val noteStep = patternStartStep + effectiveStart
                 if (noteStep >= startStep && noteStep < endStep) {
@@ -905,7 +937,8 @@ class RenderSession(
                     scheduled.add(ScheduledNote(offset, channel, channelIndex, note, duckOnly = duckSource))
                 } else if (regionStartSegment && note.held && !duckSource &&
                     noteStep < startStep &&
-                    noteStep + note.lengthSteps.coerceIn(1.0, 256.0) > startStep
+                    noteStep + finiteOr(note.lengthSteps, 16.0)
+                        .coerceIn(1.0, 256.0) > startStep
                 ) {
                     // Held Tone started before the Section Loop's
                     // first number and runs into it: join at the
@@ -924,15 +957,18 @@ class RenderSession(
     /** Channel copy with automation lane + bus level applied at a song step. */
     private fun automatedChannel(channel: Channel, channelIndex: Int, songStep: Double): Channel {
         val busLevel = if (channel.bus.isNotEmpty()) {
-            project.busLevels[channel.bus] ?: 1f
+            finiteOr(project.busLevels[channel.bus] ?: 1f, 1f)
+                .coerceIn(0f, 10f)
         } else 1f
         val lanes = project.automation.filter { it.channelIndex == channelIndex }
         if (lanes.isEmpty() && busLevel == 1f) return channel
         val copy = channel.copy()
         copy.notes.clear()
-        copy.volume *= busLevel
+        copy.volume = finiteOr(copy.volume, 0.85f).coerceIn(0f, 10f) *
+            busLevel
         for (lane in lanes) {
-            val value = lane.valueAt(songStep) ?: continue
+            val rawValue = lane.valueAt(songStep) ?: continue
+            val value = finiteOr(rawValue, 0f)
             when (lane.param) {
                 "volume" -> copy.volume = value.coerceIn(0f, 1.5f)
                 "tone" -> copy.shape.tone = value.coerceIn(-1f, 1f)
@@ -945,8 +981,12 @@ class RenderSession(
     }
 
     /** Render one block of interleaved stereo and advance the playhead. */
-    fun renderBlock(numSamples: Int): FloatArray {
-        require(numSamples > 0) { "numSamples must be positive" }
+    fun renderBlock(numSamplesIn: Int): FloatArray {
+        // Never throw on the audio thread for a nonsense count.
+        // Capped at 60 seconds like the DJ decks (cross-share):
+        // Int.MAX_VALUE used to overflow the buffer maths.
+        val numSamples = numSamplesIn.coerceIn(0, SAMPLE_RATE * 60)
+        if (numSamples <= 0) return FloatArray(0)
         ensureBuffers(numSamples)
         mixBuf.fill(0f, 0, numSamples * 2)
         delayBus.fill(0f, 0, numSamples * 2)
@@ -1028,7 +1068,9 @@ class RenderSession(
         // New voices (sequenced + queued live) start at their sample offset.
         for (s in scheduled) {
             if (s.duckOnly) continue
-            val gate = (s.note.lengthSteps * s.note.blockLength.coerceIn(0.05, 8.0) * sps)
+            val gate = (finiteOr(s.note.lengthSteps, 1.0)
+                .coerceIn(0.01, 4096.0) *
+                finiteOr(s.note.blockLength, 1.0).coerceIn(0.05, 8.0) * sps)
                 .roundToLong().coerceAtLeast(1)
             val glideKey = glideKey(s.channelIndex, s.channel.instrument)
             val voice = Voice.fromChannel(
@@ -1043,7 +1085,7 @@ class RenderSession(
                 startAgeSamples = s.startAgeSamples,
                 heldChannelOverride = s.channel
             )
-            lastPitch[glideKey] = s.note.midi.toDouble()
+            lastPitch[glideKey] = s.note.midi.coerceIn(0, 127).toDouble()
             chokeRetriggers(voice)
             val offset = s.offsetSamples.coerceIn(0, numSamples - 1)
             if (boundaryOffset > offset && voice.isHeldTone) {
@@ -1119,16 +1161,21 @@ class RenderSession(
                         project.bpm, vocalOutBuf, 0
                     )
                 }
-                val volume = vp.clip.volume * (vp.track?.volume ?: 1f)
+                val volume = finiteOr(vp.clip.volume, 0.9f)
+                    .coerceIn(0f, 10f) *
+                    finiteOr(vp.track?.volume ?: 1f, 1f).coerceIn(0f, 10f)
                 val panTmp = FloatArray(2)
-                Dsp.panGains((vp.track?.pan ?: 0f).coerceIn(-1f, 1f), panTmp)
+                Dsp.panGains(finiteOr(vp.track?.pan ?: 0f, 0f)
+                    .coerceIn(-1f, 1f), panTmp)
                 val gainL = volume * panTmp[0] * 1.4142f
                 val gainR = volume * panTmp[1] * 1.4142f
                 // Clip fades (3.26): fade in/out per clip, so an
                 // overlaid part can crossfade over another. Same
                 // code live and in export.
-                val fadeIn = vp.clip.fadeInSec
-                val fadeOut = vp.clip.fadeOutSec
+                val fadeIn = finiteOr(vp.clip.fadeInSec, 0.0)
+                    .coerceIn(0.0, 86400.0)
+                val fadeOut = finiteOr(vp.clip.fadeOutSec, 0.0)
+                    .coerceIn(0.0, 86400.0)
                 if (fadeIn <= 0.0 && fadeOut <= 0.0) {
                     for (i in 0 until numSamples) {
                         mixBuf[i * 2] += vocalOutBuf[i * 2] * gainL
@@ -1165,27 +1212,31 @@ class RenderSession(
             val clip = cp.clip
             val totalSamples = cp.audio.size / 2
             val panTmp = FloatArray(2)
-            Dsp.panGains(clip.pan.coerceIn(-1f, 1f), panTmp)
-            val gainL = clip.volume * panTmp[0] * 1.4142f
-            val gainR = clip.volume * panTmp[1] * 1.4142f
+            Dsp.panGains(finiteOr(clip.pan, 0f).coerceIn(-1f, 1f), panTmp)
+            val clipVolume = finiteOr(clip.volume, 0.9f).coerceIn(0f, 10f)
+            val gainL = clipVolume * panTmp[0] * 1.4142f
+            val gainR = clipVolume * panTmp[1] * 1.4142f
+            val delaySend = finiteOr(clip.delaySend, 0f).coerceIn(0f, 1f)
+            val reverbSend = finiteOr(clip.reverbSend, 0f).coerceIn(0f, 1f)
+            val chorusSend = finiteOr(clip.chorusSend, 0f).coerceIn(0f, 1f)
             for (i in 0 until numSamples) {
                 val pos = cp.posSamples + i
                 if (pos in 0 until totalSamples) {
-                    val l = cp.audio[pos * 2] * gainL
-                    val r = cp.audio[pos * 2 + 1] * gainR
+                    val l = cleanSample(cp.audio[pos * 2]) * gainL
+                    val r = cleanSample(cp.audio[pos * 2 + 1]) * gainR
                     mixBuf[i * 2] += l
                     mixBuf[i * 2 + 1] += r
-                    if (clip.delaySend > 0f) {
-                        delayBus[i * 2] += l * clip.delaySend
-                        delayBus[i * 2 + 1] += r * clip.delaySend
+                    if (delaySend > 0f) {
+                        delayBus[i * 2] += l * delaySend
+                        delayBus[i * 2 + 1] += r * delaySend
                     }
-                    if (clip.reverbSend > 0f) {
-                        reverbBus[i * 2] += l * clip.reverbSend
-                        reverbBus[i * 2 + 1] += r * clip.reverbSend
+                    if (reverbSend > 0f) {
+                        reverbBus[i * 2] += l * reverbSend
+                        reverbBus[i * 2 + 1] += r * reverbSend
                     }
-                    if (clip.chorusSend > 0f) {
-                        chorusBus[i * 2] += l * clip.chorusSend
-                        chorusBus[i * 2 + 1] += r * clip.chorusSend
+                    if (chorusSend > 0f) {
+                        chorusBus[i * 2] += l * chorusSend
+                        chorusBus[i * 2 + 1] += r * chorusSend
                     }
                 }
             }
@@ -1195,16 +1246,29 @@ class RenderSession(
 
         // Send effects with persistent state.
         chorus.processSend(chorusBus, mixBuf, 0, numSamples, 0.55f)
-        delay.bpm = project.bpm
+        delay.bpm = finiteOr(project.bpm, 140.0).coerceIn(30.0, 300.0)
         delay.processSend(delayBus, mixBuf, 0, numSamples, 0.6f)
         reverb.processSend(reverbBus, mixBuf, 0, numSamples, 0.9f)
 
         // Master chain (stems bypass volume+comp so they sum honestly;
         // the limiter always stays as a safety ceiling).
-        val master = project.masterVolume.coerceIn(0f, 1.5f)
+        val master = finiteOr(project.masterVolume, 0.9f)
+            .coerceIn(0f, 1.5f)
         for (i in 0 until numSamples * 2) mixBuf[i] *= master
         if (!bypassMaster) masterComp.process(mixBuf, 0, numSamples)
         limiter.process(mixBuf, 0, numSamples)
+        // Last line of defence: one corrupt sample/knob can never
+        // poison the rest of the song. Sweep finite and reset the
+        // send/master state if anything non-finite slipped through.
+        var poisoned = false
+        for (i in 0 until numSamples * 2) {
+            if (!mixBuf[i].isFinite()) { mixBuf[i] = 0f; poisoned = true }
+        }
+        if (poisoned) {
+            chorus.reset(); delay.reset(); reverb.reset()
+            masterComp.reset(); limiter.reset()
+            if (!duckEnv.isFinite()) duckEnv = 0f
+        }
 
         playheadStep = endStep
         val regionWrap = loopRegion()
@@ -1269,9 +1333,7 @@ object Engine {
         session.mode = PlayMode.SONG
         session.loopSong = false
         session.seekStep(0.0)
-        val songSamples = (project.songLengthBars() * project.stepsPerBar.coerceIn(4, 32) * session.samplesPerStep()).roundToInt()
-        val total = songSamples + SAMPLE_RATE * 2
-        return renderSession(session, total)
+        return renderSession(session, songTotalSamples(project, session))
     }
 
     /**
@@ -1296,8 +1358,7 @@ object Engine {
         session.includeAudioClips = false
         session.bypassMaster = true
         session.seekStep(0.0)
-        val songSamples = (project.songLengthBars() * project.stepsPerBar.coerceIn(4, 32) * session.samplesPerStep()).roundToInt()
-        return renderSession(session, songSamples + SAMPLE_RATE * 2)
+        return renderSession(session, songTotalSamples(project, session))
     }
 
     /** One channel row's stem (same row in every pattern), song + 2 s tail. */
@@ -1318,8 +1379,7 @@ object Engine {
         session.includeAudioClips = false
         session.bypassMaster = true
         session.seekStep(0.0)
-        val songSamples = (project.songLengthBars() * project.stepsPerBar.coerceIn(4, 32) * session.samplesPerStep()).roundToInt()
-        return renderSession(session, songSamples + SAMPLE_RATE * 2)
+        return renderSession(session, songTotalSamples(project, session))
     }
 
     /** Processed vocal clips alone, same length/start as [renderProject]. */
@@ -1338,8 +1398,7 @@ object Engine {
         session.includeAudioClips = false
         session.bypassMaster = true
         session.seekStep(0.0)
-        val songSamples = (project.songLengthBars() * project.stepsPerBar.coerceIn(4, 32) * session.samplesPerStep()).roundToInt()
-        return renderSession(session, songSamples + SAMPLE_RATE * 2)
+        return renderSession(session, songTotalSamples(project, session))
     }
 
     /** All the music together (patterns + loaded audio), no vocals. */
@@ -1358,8 +1417,7 @@ object Engine {
         session.respectTrackMix = false
         session.bypassMaster = true
         session.seekStep(0.0)
-        val songSamples = (project.songLengthBars() * project.stepsPerBar.coerceIn(4, 32) * session.samplesPerStep()).roundToInt()
-        return renderSession(session, songSamples + SAMPLE_RATE * 2)
+        return renderSession(session, songTotalSamples(project, session))
     }
 
     /** One named vocal track alone, with its volume/pan/effects/timing. */
@@ -1380,8 +1438,7 @@ object Engine {
         session.respectTrackMix = false
         session.bypassMaster = true
         session.seekStep(0.0)
-        val songSamples = (project.songLengthBars() * project.stepsPerBar.coerceIn(4, 32) * session.samplesPerStep()).roundToInt()
-        return renderSession(session, songSamples + SAMPLE_RATE * 2)
+        return renderSession(session, songTotalSamples(project, session))
     }
 
     /** Imported audio clips alone, same length/start as [renderProject]. */
@@ -1400,8 +1457,7 @@ object Engine {
         session.includeAudioClips = true
         session.bypassMaster = true
         session.seekStep(0.0)
-        val songSamples = (project.songLengthBars() * project.stepsPerBar.coerceIn(4, 32) * session.samplesPerStep()).roundToInt()
-        return renderSession(session, songSamples + SAMPLE_RATE * 2)
+        return renderSession(session, songTotalSamples(project, session))
     }
 
     /** One pattern looped for [bars] bars, exactly that long (no tail). */
@@ -1416,17 +1472,36 @@ object Engine {
         session.patternIndex = patternIndex
         session.respectTrackMix = false
         session.seekStep(0.0)
-        val total = (bars * STEPS_PER_BAR * session.samplesPerStep()).roundToInt()
+        val safeBars = bars.coerceIn(0, 512)
+        val total = (safeBars.toLong() * STEPS_PER_BAR *
+            session.samplesPerStep()).roundToLong()
+            .coerceIn(0L, SAMPLE_RATE * 3600L).toInt()
         return renderSession(session, total)
+    }
+
+    /**
+     * Song length + 2 s tail in samples, Long maths capped at
+     * 3600 seconds so a corrupt song can never try to allocate
+     * gigabytes (cross-share, Dec 20). Normal songs exact.
+     */
+    private fun songTotalSamples(
+        project: Project, session: RenderSession
+    ): Int {
+        val songSamples = (project.songLengthBars().toLong() *
+            project.stepsPerBar.coerceIn(4, 32) *
+            session.samplesPerStep()).roundToLong()
+        return (songSamples + SAMPLE_RATE * 2L)
+            .coerceIn(0L, SAMPLE_RATE * 3600L).toInt()
     }
 
     private fun renderSession(session: RenderSession, totalSamples: Int): FloatArray {
         Voice.resetSeeds()
-        val out = FloatArray(totalSamples * 2)
+        val safeTotal = totalSamples.coerceIn(0, SAMPLE_RATE * 3600)
+        val out = FloatArray(safeTotal * 2)
         var done = 0
         val block = 4096
-        while (done < totalSamples) {
-            val n = minOf(block, totalSamples - done)
+        while (done < safeTotal) {
+            val n = minOf(block, safeTotal - done)
             val chunk = session.renderBlock(n)
             chunk.copyInto(out, done * 2)
             done += n
@@ -1462,7 +1537,7 @@ object Renderer {
 fun peakOf(audio: FloatArray): Float {
     var peak = 0f
     for (s in audio) {
-        val a = abs(s)
+        val a = abs(cleanSample(s))
         if (a > peak) peak = a
     }
     return peak
@@ -1472,6 +1547,9 @@ fun peakOf(audio: FloatArray): Float {
 fun rmsOf(audio: FloatArray): Double {
     if (audio.isEmpty()) return 0.0
     var sum = 0.0
-    for (s in audio) sum += s.toDouble() * s
+    for (s in audio) {
+        val v = cleanSample(s).toDouble()
+        sum += v * v
+    }
     return kotlin.math.sqrt(sum / audio.size)
 }

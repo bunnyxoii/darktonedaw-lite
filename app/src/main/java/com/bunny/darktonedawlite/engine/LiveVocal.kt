@@ -28,8 +28,9 @@ import kotlin.math.tanh
  */
 class LiveVocalProcessor(
     preset: VocalPreset,
-    private val sampleRate: Int = SAMPLE_RATE
+    sampleRateIn: Int = SAMPLE_RATE
 ) {
+    private val sampleRate: Int = safeSampleRate(sampleRateIn)
     var preset: VocalPreset = preset
         private set
 
@@ -220,19 +221,25 @@ class LiveVocalProcessor(
 
     /** Samples of effect tail after the raw clip ends, at current Space. */
     fun tailSamples(params: VocalParams): Int {
+        val p = params.sanitizedCopy()
         val space = maxOf(
-            params.space.coerceIn(0f, 1f),
-            if (params.delayAmount >= 0f) params.delayAmount.coerceIn(0f, 1f) else 0f,
-            if (params.reverbAmount >= 0f) params.reverbAmount.coerceIn(0f, 1f) else 0f
+            p.space,
+            if (p.delayAmount >= 0f) p.delayAmount else 0f,
+            if (p.reverbAmount >= 0f) p.reverbAmount else 0f
         )
         return (sampleRate * (0.6 + 1.8 * space)).toInt()
+            .coerceIn(0, sampleRate * 10)
     }
 
     // ~30 ms glide, time-based so live (1024) and export (4096) blocks
     // land on the same sound.
     private var smoothAlpha = 0.35f
-    private fun smooth(current: Float, target: Float): Float =
-        current + (target - current) * smoothAlpha
+    private fun smooth(current: Float, target: Float): Float {
+        val safeCurrent = if (current.isFinite()) current else 0f
+        val safeTarget = if (target.isFinite()) target else safeCurrent
+        val next = safeCurrent + (safeTarget - safeCurrent) * smoothAlpha
+        return if (next.isFinite()) next else safeTarget
+    }
 
     /**
      * Process [count] mono input samples (from [input] at [inputOffset];
@@ -241,12 +248,28 @@ class LiveVocalProcessor(
      * slider move lands on this very block. [bypass] = hear the original.
      */
     fun processBlock(
-        input: FloatArray, inputOffset: Int, count: Int,
-        params: VocalParams, bpm: Double,
+        input: FloatArray, inputOffset: Int, countIn: Int,
+        paramsIn: VocalParams, bpmIn: Double,
         out: FloatArray, outOffset: Int = 0,
         bypass: Boolean = false
     ) {
+        // Corrupt knobs/tempo/offsets can never crash or poison the
+        // stream: params are cleaned once, the block is clamped to
+        // what the input and output buffers really hold.
+        val params = paramsIn.sanitizedCopy()
+        val bpm = if (bpmIn.isFinite()) bpmIn.coerceIn(10.0, 1000.0) else 140.0
+        if (!rawPeak.isFinite() || rawPeak < 0f) rawPeak = 0f
+        val inStart = inputOffset.coerceIn(0, input.size)
+        val outStart = outOffset.coerceIn(0, out.size / 2)
+        val count = minOf(
+            countIn.coerceAtLeast(0),
+            input.size - inStart,
+            out.size / 2 - outStart,
+            sampleRate * 60
+        )
         if (count <= 0) return
+        val inputOffset = inStart
+        val outOffset = outStart
         smoothAlpha = (1.0 - exp(-count / (0.030 * sampleRate))).toFloat()
         if (chorusBus.size < count * 2) {
             chorusBus = FloatArray(count * 2)
@@ -257,7 +280,7 @@ class LiveVocalProcessor(
         }
         if (bypass) {
             for (i in 0 until count) {
-                val x = input[inputOffset + i]
+                val x = cleanSample(input[inputOffset + i])
                 out[(outOffset + i) * 2] = x
                 out[(outOffset + i) * 2 + 1] = x
             }
@@ -390,7 +413,7 @@ class LiveVocalProcessor(
         val vocoderCoeff = exp(-1.0 / (0.008 * sampleRate)).toFloat()
 
         for (i in 0 until count) {
-            var x = input[inputOffset + i]
+            var x = cleanSample(input[inputOffset + i])
             dryOriginal[i] = x
 
             // ---- cleanup (streaming versions of the offline recipes) ----
@@ -763,9 +786,18 @@ fun bakeAdjustedVocal(
     bpm: Double = 140.0,
     sampleRate: Int = SAMPLE_RATE
 ): FloatArray {
-    val processor = LiveVocalProcessor(preset, sampleRate)
-    processor.rawPeak = input.maxOfOrNull { abs(it) } ?: 0f
-    val total = input.size + processor.tailSamples(params)
+    val params = params.sanitizedCopy()
+    val rate = safeSampleRate(sampleRate)
+    val safeBpm = if (bpm.isFinite()) bpm.coerceIn(10.0, 1000.0) else 140.0
+    val inSize = minOf(input.size, rate * 1800)
+    val processor = LiveVocalProcessor(preset, rate)
+    var peak = 0f
+    for (i in 0 until inSize) {
+        val v = abs(cleanSample(input[i]))
+        if (v > peak) peak = v
+    }
+    processor.rawPeak = peak
+    val total = inSize + processor.tailSamples(params)
     val out = FloatArray(total * 2)
     val block = 1024
     val inBuf = FloatArray(block)
@@ -775,13 +807,15 @@ fun bakeAdjustedVocal(
         inBuf.fill(0f)
         for (i in 0 until n) {
             val at = pos + i
-            if (at in input.indices) {
-                inBuf[i] = if (params.reverse) input[input.size - 1 - at]
-                else input[at]
+            if (at < inSize) {
+                val v = if (params.reverse) input[inSize - 1 - at]
+                    else input[at]
+                inBuf[i] = cleanSample(v)
             }
         }
-        processor.processBlock(inBuf, 0, n, params, bpm, out, pos)
+        processor.processBlock(inBuf, 0, n, params, safeBpm, out, pos)
         pos += n
     }
+    for (i in out.indices) out[i] = cleanSample(out[i])
     return out
 }

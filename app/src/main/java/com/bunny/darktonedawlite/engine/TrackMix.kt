@@ -91,15 +91,16 @@ object TrackMix {
     /** Add a new named vocal track, starting from the last track's sound. */
     fun addTrack(project: Project, name: String? = null): VocalTrack {
         ensureTracks(project)
-        val id = (project.vocalTracks.maxOfOrNull { it.id } ?: 0) + 1
+        val maxId = project.vocalTracks.maxOfOrNull { it.id } ?: 0
+        val id = if (maxId >= Int.MAX_VALUE - 1) 1 else maxId + 1
         val last = project.vocalTracks.lastOrNull()
         val track = VocalTrack(
             id = id,
             name = name?.takeIf { it.isNotBlank() } ?: "Vocal $id",
-            volume = last?.volume ?: 0.9f,
+            volume = finiteOr(last?.volume ?: 0.9f, 0.9f).coerceIn(0f, 10f),
             pan = 0f,
             preset = last?.preset ?: VocalPreset.CLASSIC_HELLEKTRO,
-            params = last?.params?.copy()
+            params = last?.params?.sanitizedCopy()
                 ?: VocalChain.paramsFor(VocalPreset.CLASSIC_HELLEKTRO)
         )
         project.vocalTracks.add(track)
@@ -124,11 +125,17 @@ object TrackMix {
     }
 
     /** Milliseconds -> steps (16ths) at [bpm], for timing nudges. */
-    fun offsetSteps(offsetMs: Double, bpm: Double): Double =
-        offsetMs * bpm.coerceIn(40.0, 240.0) / 15000.0
+    fun offsetSteps(offsetMs: Double, bpm: Double): Double {
+        val safeOffset = if (offsetMs.isFinite()) {
+            offsetMs.coerceIn(-60000.0, 60000.0)
+        } else 0.0
+        val safeBpm = if (bpm.isFinite()) bpm.coerceIn(40.0, 240.0) else 140.0
+        return safeOffset * safeBpm / 15000.0
+    }
 
     /** One beat in milliseconds at [bpm] (the plain nudge unit). */
-    fun beatMs(bpm: Double): Double = 60000.0 / bpm.coerceIn(40.0, 240.0)
+    fun beatMs(bpm: Double): Double =
+        60000.0 / (if (bpm.isFinite()) bpm.coerceIn(40.0, 240.0) else 140.0)
 
     /**
      * Sync / align everything: music and every vocal track back to

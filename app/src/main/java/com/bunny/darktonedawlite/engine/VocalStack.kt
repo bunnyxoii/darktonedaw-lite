@@ -34,10 +34,10 @@ object VocalStack {
     const val MAX_LAYERS = 12
 
     fun copyOf(layers: List<VocalEffectLayer>): MutableList<VocalEffectLayer> =
-        layers.map { it.copy() }.toMutableList()
+        layers.take(MAX_LAYERS).map { it.copy() }.toMutableList()
 
     fun active(layers: List<VocalEffectLayer>): List<VocalEffectLayer> =
-        layers.filter { !it.bypass }
+        layers.filter { !it.bypass }.take(MAX_LAYERS)
 
     /**
      * Add a layer on top (end of the list = last heard). Returns
@@ -48,7 +48,7 @@ object VocalStack {
         name: String, preset: VocalPreset, params: VocalParams
     ): Boolean {
         if (layers.size >= MAX_LAYERS) return false
-        layers.add(VocalEffectLayer(name, preset, params.copy()))
+        layers.add(VocalEffectLayer(name, preset, params.sanitizedCopy()))
         return true
     }
 
@@ -62,10 +62,13 @@ object VocalStack {
     fun moveLayer(
         layers: MutableList<VocalEffectLayer>, index: Int, direction: Int
     ): Boolean {
-        val to = index + direction
+        // Only one step at a time; anything else refuses plainly
+        // instead of jumping rows (cross-share, Dec 20).
+        if (direction != -1 && direction != 1) return false
+        val to = index.toLong() + direction
         if (index !in layers.indices || to !in layers.indices) return false
         val layer = layers.removeAt(index)
-        layers.add(to, layer)
+        layers.add(to.toInt(), layer)
         return true
     }
 
@@ -79,18 +82,18 @@ object VocalStack {
 
     /** Effect tail after the recording ends, whole stack. */
     fun tailSamples(layers: List<VocalEffectLayer>, sampleRate: Int = SAMPLE_RATE): Int {
-        var tail = 0
+        val rate = safeSampleRate(sampleRate)
+        var tail = 0L
         for (layer in active(layers)) {
+            fun amt(v: Float) = finiteOr(v, 0f).coerceIn(0f, 1f)
             val space = maxOf(
-                layer.params.space.coerceIn(0f, 1f),
-                if (layer.params.delayAmount >= 0f)
-                    layer.params.delayAmount.coerceIn(0f, 1f) else 0f,
-                if (layer.params.reverbAmount >= 0f)
-                    layer.params.reverbAmount.coerceIn(0f, 1f) else 0f
+                amt(layer.params.space),
+                amt(layer.params.delayAmount),
+                amt(layer.params.reverbAmount)
             )
-            tail += (sampleRate * (0.6 + 1.8 * space)).toInt()
+            tail += (rate * (0.6 + 1.8 * space)).toLong()
         }
-        return tail
+        return tail.coerceIn(0L, (rate * 60).toLong()).toInt()
     }
 
     /** True when the first heard layer wants the recording backwards. */
@@ -100,7 +103,10 @@ object VocalStack {
     /** Stereo interleaved -> mono mixdown (what the next layer hears). */
     fun mixDown(stereo: FloatArray): FloatArray {
         val frames = stereo.size / 2
-        return FloatArray(frames) { (stereo[it * 2] + stereo[it * 2 + 1]) * 0.5f }
+        return FloatArray(frames) {
+            (cleanSample(stereo[it * 2]) +
+                cleanSample(stereo[it * 2 + 1])) * 0.5f
+        }
     }
 
     /**
@@ -118,23 +124,29 @@ object VocalStack {
         bpm: Double = 140.0,
         sampleRate: Int = SAMPLE_RATE
     ): FloatArray {
+        val rate = safeSampleRate(sampleRate)
+        val safeBpm = finiteOr(bpm, 140.0).coerceIn(30.0, 300.0)
         val heard = active(layers)
         if (heard.isEmpty()) {
             val out = FloatArray(input.size * 2)
             for (i in input.indices) {
-                out[i * 2] = input[i]
-                out[i * 2 + 1] = input[i]
+                val v = if (input[i].isFinite()) input[i] else 0f
+                out[i * 2] = v
+                out[i * 2 + 1] = v
             }
             return out
         }
-        var mono = input.copyOf()
+        var mono = FloatArray(input.size) {
+            if (input[it].isFinite()) input[it] else 0f
+        }
         var stereo = FloatArray(0)
         for ((index, layer) in heard.withIndex()) {
-            val params = layer.params.copy()
+            val params = layer.params.sanitizedCopy()
             if (index > 0) params.reverse = false
-            stereo = bakeAdjustedVocal(mono, layer.preset, params, bpm, sampleRate)
+            stereo = bakeAdjustedVocal(mono, layer.preset, params, safeBpm, rate)
             mono = mixDown(stereo)
         }
+        for (i in stereo.indices) stereo[i] = cleanSample(stereo[i])
         return stereo
     }
 }
@@ -147,8 +159,9 @@ object VocalStack {
  * changes, so reordering does not restart the sound from silence.
  */
 class LiveVocalStackProcessor(
-    private val sampleRate: Int = SAMPLE_RATE
+    sampleRateIn: Int = SAMPLE_RATE
 ) {
+    private val sampleRate: Int = safeSampleRate(sampleRateIn)
     var rawPeak: Float = 0f
     private val processors = ArrayList<LiveVocalProcessor>()
     private var monoBuf = FloatArray(0)
@@ -170,16 +183,23 @@ class LiveVocalStackProcessor(
         out: FloatArray, outOffset: Int = 0,
         bypassAll: Boolean = false
     ) {
-        if (count <= 0) return
+        // Bounds first: a corrupt offset/count can never read or
+        // write outside the buffers (cross-share, Dec 20).
+        if (count <= 0 || inputOffset < 0 || outOffset < 0) return
+        val frames = minOf(
+            count, input.size - inputOffset, out.size / 2 - outOffset
+        ).coerceAtLeast(0)
+        if (frames <= 0) return
         val heard = if (bypassAll) emptyList() else VocalStack.active(layers)
         if (heard.isEmpty()) {
-            for (i in 0 until count) {
-                val x = input[inputOffset + i]
+            for (i in 0 until frames) {
+                val x = cleanSample(input[inputOffset + i])
                 out[(outOffset + i) * 2] = x
                 out[(outOffset + i) * 2 + 1] = x
             }
             return
         }
+        val count = frames
         if (monoBuf.size < count) {
             monoBuf = FloatArray(count)
             stereoA = FloatArray(count * 2)
@@ -190,7 +210,9 @@ class LiveVocalStackProcessor(
         }
         for (i in heard.indices) {
             processors[i].setPreset(heard[i].preset)
-            processors[i].rawPeak = if (i == 0) rawPeak else 0.9f
+            processors[i].rawPeak = if (i == 0) {
+                finiteOr(rawPeak, 0f).coerceIn(0f, 8f)
+            } else 0.9f
         }
         // Layer 1 hears the recording.
         processors[0].processBlock(
@@ -199,7 +221,8 @@ class LiveVocalStackProcessor(
         var next = stereoB
         for (layerIndex in 1 until heard.size) {
             for (i in 0 until count) {
-                monoBuf[i] = (current[i * 2] + current[i * 2 + 1]) * 0.5f
+                monoBuf[i] = (cleanSample(current[i * 2]) +
+                    cleanSample(current[i * 2 + 1])) * 0.5f
             }
             val params = heard[layerIndex].params
             // Reverse only counts on the first heard layer (the
@@ -212,7 +235,7 @@ class LiveVocalStackProcessor(
             val swap = current; current = next; next = swap
         }
         for (i in 0 until count * 2) {
-            out[outOffset * 2 + i] = current[i]
+            out[outOffset * 2 + i] = cleanSample(current[i])
         }
         // Keep the whole stack from clipping harder than one layer.
         var peak = 0f
@@ -220,7 +243,7 @@ class LiveVocalStackProcessor(
             val a = abs(out[outOffset * 2 + i])
             if (a > peak) peak = a
         }
-        if (peak > 0.98f) {
+        if (peak.isFinite() && peak > 0.98f) {
             val gain = 0.98f / peak
             for (i in 0 until count * 2) out[outOffset * 2 + i] *= gain
         }

@@ -60,8 +60,10 @@ object HeldTone {
      * a constant pitch (a plain long hold).
      */
     fun bendSemitonesAt(note: NoteEvent, progress: Double): Double {
-        val p = progress.coerceIn(0.0, 1.0)
-        val amount = note.heldBendSemitones.coerceIn(
+        // NaN progress/bend reads as the start / no bend, never NaN
+        // pitch (cross-share, Dec 20). Direction: + bends UP.
+        val p = finiteOr(progress, 0.0).coerceIn(0.0, 1.0)
+        val amount = finiteOr(note.heldBendSemitones, 0.0).coerceIn(
             -MAX_BEND_SEMITONES, MAX_BEND_SEMITONES)
         val shaped = when (note.heldBendShape) {
             HeldBendShape.STRAIGHT -> p
@@ -82,18 +84,21 @@ object HeldTone {
 
     /** Pitch (MIDI number, fractional) at a point in the held tone. */
     fun pitchAt(note: NoteEvent, progress: Double): Double =
-        note.midi + bendSemitonesAt(note, progress)
+        note.midi.coerceIn(0, 127) + bendSemitonesAt(note, progress)
 
     /** End pitch the bend lands on. */
     fun endPitch(note: NoteEvent): Double =
-        note.midi + note.heldBendSemitones.coerceIn(
-            -MAX_BEND_SEMITONES, MAX_BEND_SEMITONES)
+        note.midi.coerceIn(0, 127) +
+            finiteOr(note.heldBendSemitones, 0.0).coerceIn(
+                -MAX_BEND_SEMITONES, MAX_BEND_SEMITONES)
 
     /** Squares this held tone covers, start square included. */
     fun coveredSteps(note: NoteEvent): IntRange {
-        val first = floor(note.startStep).toInt()
-        val last = floor(note.startStep +
-            note.lengthSteps.coerceIn(MIN_LENGTH_STEPS, MAX_LENGTH_STEPS) -
+        val start = finiteOr(note.startStep, 0.0).coerceIn(0.0, 4096.0)
+        val first = floor(start).toInt()
+        val last = floor(start +
+            finiteOr(note.lengthSteps, MIN_LENGTH_STEPS)
+                .coerceIn(MIN_LENGTH_STEPS, MAX_LENGTH_STEPS) -
             0.0001).toInt()
         return first..maxOf(first, last)
     }
@@ -108,10 +113,25 @@ object HeldTone {
     /** Turn a plain block into a held tone (keeps pitch + tweaks). */
     fun makeHeld(note: NoteEvent, lengthSteps: Double = 16.0): NoteEvent {
         note.held = true
-        if (note.lengthSteps < 2.0) {
-            note.lengthSteps = lengthSteps.coerceIn(
+        val current = finiteOr(note.lengthSteps, 0.0)
+        if (current < 2.0) {
+            note.lengthSteps = finiteOr(lengthSteps, 16.0).coerceIn(
+                MIN_LENGTH_STEPS, MAX_LENGTH_STEPS)
+        } else {
+            note.lengthSteps = current.coerceIn(
                 MIN_LENGTH_STEPS, MAX_LENGTH_STEPS)
         }
+        // A corrupt bend/sustain/etc. is cleaned when Held turns on.
+        note.heldBendSemitones = finiteOr(note.heldBendSemitones, 0.0)
+            .coerceIn(-MAX_BEND_SEMITONES, MAX_BEND_SEMITONES)
+        note.heldSustain = finiteOr(note.heldSustain, 0.9f).coerceIn(0f, 1f)
+        note.heldAttackSec = finiteOr(note.heldAttackSec, 0.05)
+            .coerceIn(0.001, 4.0)
+        note.heldReleaseSec = finiteOr(note.heldReleaseSec, 0.4)
+            .coerceIn(0.01, 6.0)
+        note.heldVibrato = finiteOr(note.heldVibrato, 0f).coerceIn(0f, 1f)
+        note.heldVibratoRateHz = finiteOr(note.heldVibratoRateHz, 5.0)
+            .coerceIn(0.1, 12.0)
         return note
     }
 
@@ -124,7 +144,7 @@ object HeldTone {
     /** A fresh held tone for a row, at [step], row's normal pitch. */
     fun newFor(channel: Channel, step: Double = 0.0): NoteEvent {
         val note = NoteEvent(
-            startStep = step,
+            startStep = finiteOr(step, 0.0).coerceIn(0.0, 4096.0),
             lengthSteps = 16.0,
             midi = channel.instrument.defaultMidi,
             velocity = 0.9f
@@ -134,8 +154,10 @@ object HeldTone {
 
     /** Plain-words summary, e.g. for status lines and the panel. */
     fun describe(note: NoteEvent): String {
-        val squares = note.lengthSteps.toInt()
-        val bend = note.heldBendSemitones
+        val squares = finiteOr(note.lengthSteps, MIN_LENGTH_STEPS)
+            .coerceIn(MIN_LENGTH_STEPS, MAX_LENGTH_STEPS).toInt()
+        val bend = finiteOr(note.heldBendSemitones, 0.0)
+            .coerceIn(-MAX_BEND_SEMITONES, MAX_BEND_SEMITONES)
         val bendWords = when {
             bend > 0.05 -> "bending up ${trimNum(bend)} notes"
             bend < -0.05 -> "bending down ${trimNum(-bend)} notes"
@@ -167,14 +189,17 @@ class HeldTonePreset(
 ) {
     fun applyTo(note: NoteEvent) {
         note.held = true
-        note.lengthSteps = lengthSteps
-        note.heldBendSemitones = bendSemitones
+        note.lengthSteps = finiteOr(lengthSteps, 16.0).coerceIn(
+            HeldTone.MIN_LENGTH_STEPS, HeldTone.MAX_LENGTH_STEPS)
+        note.heldBendSemitones = finiteOr(bendSemitones, 0.0).coerceIn(
+            -HeldTone.MAX_BEND_SEMITONES, HeldTone.MAX_BEND_SEMITONES)
         note.heldBendShape = shape
-        note.heldSustain = sustain
-        note.heldAttackSec = attackSec
-        note.heldReleaseSec = releaseSec
-        note.heldVibrato = vibrato
-        note.heldVibratoRateHz = vibratoRateHz
+        note.heldSustain = finiteOr(sustain, 0.9f).coerceIn(0f, 1f)
+        note.heldAttackSec = finiteOr(attackSec, 0.05).coerceIn(0.001, 4.0)
+        note.heldReleaseSec = finiteOr(releaseSec, 0.4).coerceIn(0.01, 6.0)
+        note.heldVibrato = finiteOr(vibrato, 0f).coerceIn(0f, 1f)
+        note.heldVibratoRateHz = finiteOr(vibratoRateHz, 5.0)
+            .coerceIn(0.1, 12.0)
     }
 }
 

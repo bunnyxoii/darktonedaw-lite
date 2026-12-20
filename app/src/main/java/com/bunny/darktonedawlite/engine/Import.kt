@@ -42,7 +42,9 @@ object ImportLimits {
     }
 
     fun checkClipSeconds(seconds: Double, what: String = "That audio") {
-        require(seconds > 0.01) { "$what is too short or silent to use." }
+        require(seconds.isFinite() && seconds > 0.01) {
+            "$what is too short or silent to use."
+        }
         require(seconds <= MAX_CLIP_SECONDS) {
             "$what is ${seconds.roundToInt()} seconds long. Clips here can be up to " +
                 "${MAX_CLIP_SECONDS.roundToInt()} seconds (3 minutes) — trim it shorter first, " +
@@ -51,7 +53,9 @@ object ImportLimits {
     }
 
     fun checkSampleSeconds(seconds: Double) {
-        require(seconds > 0.01) { "That sound is too short or silent to use." }
+        require(seconds.isFinite() && seconds > 0.01) {
+            "That sound is too short or silent to use."
+        }
         require(seconds <= MAX_SAMPLE_SECONDS) {
             "That sound is ${seconds.roundToInt()} seconds long. One-shot sounds here can be " +
                 "up to ${MAX_SAMPLE_SECONDS.roundToInt()} seconds — use a shorter hit, " +
@@ -65,7 +69,9 @@ enum class ImportKind { AUDIO, MIDI, PROJECT_JSON, ZIP, UNKNOWN }
 object ImportDetect {
     /** What kind of file is this? Magic bytes first, then the name. */
     fun detect(bytes: ByteArray, fileName: String = ""): ImportKind {
-        if (bytes.isEmpty()) return ImportKind.UNKNOWN
+        // Empty bytes still fall through to the name, so an empty
+        // song.mp3 is an (unloadable) audio file, not "unknown"
+        // (cross-share, Dec 20). Loading refuses it plainly.
         fun ascii(o: Int, n: Int): String =
             if (bytes.size >= o + n) String(bytes, o, n, Charsets.US_ASCII) else ""
         val name = fileName.lowercase()
@@ -108,11 +114,20 @@ object AudioTools {
 
     /** Linear-interpolation resample of interleaved audio. */
     fun resample(samples: FloatArray, channels: Int, fromRate: Int, toRate: Int): FloatArray {
-        if (fromRate == toRate || samples.isEmpty()) return samples.copyOf()
         require(channels in 1..2) { "Only mono or stereo audio is supported." }
         require(fromRate in 4000..384000) { "That audio has a strange sample rate ($fromRate)." }
+        require(toRate in 4000..384000) { "That audio has a strange sample rate ($toRate)." }
+        if (samples.isEmpty()) return FloatArray(0)
+        if (fromRate == toRate) {
+            return FloatArray(samples.size) { cleanSample(samples[it]) }
+        }
         val inFrames = samples.size / channels
-        val outFrames = maxOf(1, (inFrames.toDouble() * toRate / fromRate).roundToInt())
+        val outFramesLong = maxOf(1L,
+            (inFrames.toDouble() * toRate / fromRate).roundToLong())
+        require(outFramesLong <= SAMPLE_RATE * 1800L) {
+            "That audio is too long to load here. Try a shorter piece."
+        }
+        val outFrames = outFramesLong.toInt()
         val out = FloatArray(outFrames * channels)
         val step = fromRate.toDouble() / toRate
         for (i in 0 until outFrames) {
@@ -121,8 +136,10 @@ object AudioTools {
             val i1 = minOf(i0 + 1, inFrames - 1)
             val frac = (pos - i0).toFloat()
             for (c in 0 until channels) {
-                val a = samples[i0 * channels + c]
-                val b = samples[i1 * channels + c]
+                val rawA = samples[i0 * channels + c]
+                val rawB = samples[i1 * channels + c]
+                val a = if (rawA.isFinite()) rawA else 0f
+                val b = if (rawB.isFinite()) rawB else 0f
                 out[i * channels + c] = a + (b - a) * frac
             }
         }
@@ -188,12 +205,19 @@ object AudioTools {
     fun renderClip(clip: AudioClip, stereo48k: FloatArray, bpm: Double): FloatArray {
         if (stereo48k.isEmpty()) return FloatArray(0)
         val totalFrames = stereo48k.size / 2
-        val startFrame = (clip.trimStartSec.coerceAtLeast(0.0) * SAMPLE_RATE).roundToInt()
-            .coerceIn(0, maxOf(0, totalFrames - 1))
-        val endFrame = if (clip.trimEndSec > clip.trimStartSec) {
-            (clip.trimEndSec * SAMPLE_RATE).roundToInt().coerceIn(startFrame + 1, totalFrames)
+        val trimStart = finiteOr(clip.trimStartSec, 0.0)
+            .coerceIn(0.0, 86400.0)
+        val trimEnd = finiteOr(clip.trimEndSec, 0.0)
+            .coerceIn(0.0, 86400.0)
+        val startFrame = (trimStart * SAMPLE_RATE).roundToLong()
+            .coerceIn(0L, maxOf(0, totalFrames - 1).toLong()).toInt()
+        val endFrame = if (trimEnd > trimStart) {
+            (trimEnd * SAMPLE_RATE).roundToLong()
+                .coerceIn((startFrame + 1).toLong(), totalFrames.toLong())
+                .toInt()
         } else totalFrames
         var piece = stereo48k.copyOfRange(startFrame * 2, endFrame * 2)
+        for (i in piece.indices) piece[i] = cleanSample(piece[i])
         if (clip.reversed) {
             val frames = piece.size / 2
             val rev = FloatArray(piece.size)
@@ -204,7 +228,7 @@ object AudioTools {
             piece = rev
         }
         // Time-stretch keeping pitch (granular, per side).
-        val stretch = clip.stretch.coerceIn(0.25, 4.0)
+        val stretch = finiteOr(clip.stretch, 1.0).coerceIn(0.25, 4.0)
         if (abs(stretch - 1.0) > 0.01) {
             val frames = piece.size / 2
             val left = FloatArray(frames) { piece[it * 2] }
@@ -217,7 +241,7 @@ object AudioTools {
         }
 
         // Speed: resample (faster = shorter + higher, like tape).
-        val speed = clip.speed.coerceIn(0.25, 4.0)
+        val speed = finiteOr(clip.speed, 1.0).coerceIn(0.25, 4.0)
         if (abs(speed - 1.0) > 0.001) {
             piece = resample(piece, 2, SAMPLE_RATE, (SAMPLE_RATE / speed).roundToInt())
             // resample() above already changed the frame count; the samples
@@ -225,7 +249,7 @@ object AudioTools {
         }
 
         // Pitch shift without changing length (granular, per side).
-        val semis = clip.pitchSemitones.coerceIn(-24.0, 24.0)
+        val semis = finiteOr(clip.pitchSemitones, 0.0).coerceIn(-24.0, 24.0)
         if (abs(semis) > 0.01) {
             val frames = piece.size / 2
             val left = PitchShifter(semis, SAMPLE_RATE)
@@ -243,15 +267,20 @@ object AudioTools {
             val frames = piece.size / 2
             val mono = FloatArray(frames)
             for (i in 0 until frames) mono[i] = (piece[i * 2] + piece[i * 2 + 1]) * 0.5f
-            piece = VocalChain.process(mono, SAMPLE_RATE, clip.preset, clip.params, bpm)
+            piece = VocalChain.process(mono, SAMPLE_RATE, clip.preset,
+                clip.params.sanitizedCopy(),
+                finiteOr(bpm, 140.0).coerceIn(30.0, 300.0))
         }
 
         // Loop repeats with a tiny crossfade-free join (2 ms fade each end
         // of every repeat kills clicks without smearing the beat).
         // User fades.
-        val fadeInFrames = (clip.fadeInSec.coerceAtLeast(0.0) * SAMPLE_RATE).toInt()
-        val fadeOutFrames = (clip.fadeOutSec.coerceAtLeast(0.0) * SAMPLE_RATE).toInt()
         val pieceFrames = piece.size / 2
+        fun fadeFrames(sec: Double): Int =
+            (finiteOr(sec, 0.0).coerceIn(0.0, 86400.0) * SAMPLE_RATE)
+                .coerceAtMost(pieceFrames.toDouble()).toInt()
+        val fadeInFrames = fadeFrames(clip.fadeInSec)
+        val fadeOutFrames = fadeFrames(clip.fadeOutSec)
         for (i in 0 until minOf(fadeInFrames, pieceFrames)) {
             val g = i.toFloat() / maxOf(1, fadeInFrames)
             piece[i * 2] *= g; piece[i * 2 + 1] *= g
@@ -261,7 +290,15 @@ object AudioTools {
             val j = pieceFrames - 1 - i
             piece[j * 2] *= g; piece[j * 2 + 1] *= g
         }
-        val repeats = clip.loopCount.coerceIn(1, 64)
+        // Repeats capped so the rendered clip can never try to
+        // allocate gigabytes (30 minutes of stereo at most).
+        val maxSamples = SAMPLE_RATE * 1800 * 2
+        var repeats = clip.loopCount.coerceIn(1, 64)
+        if (piece.isNotEmpty()) {
+            repeats = minOf(repeats,
+                maxOf(1, maxSamples / piece.size))
+        }
+        for (i in piece.indices) piece[i] = cleanSample(piece[i])
         if (repeats == 1) {
             applyEdgeFades(piece)
             return piece
@@ -305,8 +342,10 @@ object AudioTools {
                 val from = maxOf(1, pos - window)
                 val to = minOf(mono48k.size - 1, pos + window)
                 for (i in from..to) {
-                    if ((mono48k[i - 1] <= 0f && mono48k[i] > 0f) ||
-                        (mono48k[i - 1] >= 0f && mono48k[i] < 0f)
+                    val prev = cleanSample(mono48k[i - 1])
+                    val cur = cleanSample(mono48k[i])
+                    if ((prev <= 0f && cur > 0f) ||
+                        (prev >= 0f && cur < 0f)
                     ) {
                         val d = abs(i - pos)
                         if (d < bestDist) { bestDist = d; best = i }
@@ -415,8 +454,11 @@ object MidiImport {
         require(asciiAt(0, 4) == "MThd") {
             "That is not a MIDI file (no MIDI header). Export a .mid file from the other music maker and load that."
         }
-        val headerLen = u32(4).toInt()
-        require(headerLen >= 6 && bytes.size >= 8 + headerLen) { "That MIDI file is damaged (short header)." }
+        val headerLenLong = u32(4)
+        require(headerLenLong >= 6 && headerLenLong <= bytes.size - 8L) {
+            "That MIDI file is damaged (short header)."
+        }
+        val headerLen = headerLenLong.toInt()
         val format = u16(8)
         val trackCount = u16(10)
         val division = u16(12)
@@ -453,9 +495,9 @@ object MidiImport {
                 warnings.add("Skipped a damaged part of the MIDI file.")
                 break
             }
-            val trackLen = u32(pos + 4).toInt()
+            val trackLen = u32(pos + 4)
             var p = pos + 8
-            val end = minOf(bytes.size, p + trackLen)
+            val end = minOf(bytes.size.toLong(), p + trackLen).toInt()
             if (p + trackLen > bytes.size) warnings.add("The MIDI file ends early; loaded what was there.")
             var tick = 0L
             var runningStatus = 0
@@ -488,7 +530,9 @@ object MidiImport {
                 if (queue.isEmpty()) return
                 val (startTick, velocity) = queue.removeFirst()
                 val startStep = tickToStep(startTick)
-                val lengthSteps = maxOf(0.1, tickToStep(endTick) - startStep)
+                val lengthSteps = (tickToStep(endTick) - startStep)
+                    .let { if (it.isFinite()) it else 0.1 }
+                    .coerceIn(0.1, 4096.0)
                 val group = groups.getOrPut(fileTrack to channel) { Group(fileTrack, channel) }
                 group.notes.add(
                     NoteEvent(startStep, lengthSteps, pitch, (velocity / 127f).coerceIn(0.05f, 1f))
@@ -512,9 +556,10 @@ object MidiImport {
                     status == 0xFF -> {
                         if (p >= end) break
                         val type = bytes[p].toInt() and 0xFF; p++
-                        val len = readVlq().toInt()
+                        val len = readVlq()
                         val dataStart = p
-                        val safeLen = minOf(len, end - p)
+                        val safeLen = minOf(len, (end - p).toLong())
+                            .coerceAtLeast(0L).toInt()
                         when (type) {
                             0x51 -> if (safeLen >= 3) {
                                 val micros = ((bytes[p].toInt() and 0xFF) shl 16) or
@@ -533,11 +578,11 @@ object MidiImport {
                                 if (name.isNotEmpty()) trackNames[fileTrack] = name
                             }
                         }
-                        p += len
+                        p = minOf(end.toLong(), p + len).toInt()
                     }
                     status == 0xF0 || status == 0xF7 -> {
-                        val len = readVlq().toInt()
-                        p += len
+                        val len = readVlq()
+                        p = minOf(end.toLong(), p + len).toInt()
                     }
                     else -> {
                         val kind = status and 0xF0
@@ -549,6 +594,16 @@ object MidiImport {
                         p += dataBytes
                         when (kind) {
                             0x90 -> if (d2 > 0) {
+                                val openCount = open.values.sumOf { it.size }
+                                if (totalNotes + openCount >
+                                    ImportLimits.MAX_MIDI_NOTES) {
+                                    throw IllegalArgumentException(
+                                        "That MIDI file has more than " +
+                                            "${ImportLimits.MAX_MIDI_NOTES} notes — " +
+                                            "too many to load here. " +
+                                            "Export a shorter piece of it."
+                                    )
+                                }
                                 open.getOrPut(channel to d1) { ArrayDeque() }.addLast(tick to d2)
                             } else closeNote(channel, d1, tick)
                             0x80 -> closeNote(channel, d1, tick)
@@ -606,7 +661,10 @@ object MidiImport {
                     "DarkToneDAW Lite uses one tempo, so the first tempo (${bpm.roundToInt()} BPM) was used."
             )
         }
-        return MidiImportResult(format, bpm, tempoChanges, tracks, maxEndStep, warnings)
+        return MidiImportResult(format,
+            finiteOr(bpm, 120.0).coerceIn(10.0, 1000.0),
+            tempoChanges, tracks,
+            finiteOr(maxEndStep, 0.0).coerceAtLeast(0.0), warnings)
     }
 
     enum class Destination { SONG, NEW_PATTERNS, CURRENT_PATTERN }
@@ -628,7 +686,26 @@ object MidiImport {
         useFileTempo: Boolean = true,
         namePrefix: String = "MIDI"
     ): String {
-        if (useFileTempo) project.bpm = result.bpm.coerceIn(40.0, 240.0)
+        // Validate BEFORE changing the song: a corrupt/huge result
+        // refuses plainly and leaves the project exactly as it was
+        // (cross-share, Dec 20).
+        require(result.tracks.size <= 512) {
+            "That MIDI file has too many tracks to load here. " +
+                "Export a smaller piece of it. Nothing was loaded."
+        }
+        require(result.totalNotes <= ImportLimits.MAX_MIDI_NOTES) {
+            "That MIDI file has more than ${ImportLimits.MAX_MIDI_NOTES} " +
+                "notes — too many to load here. Nothing was loaded."
+        }
+        require(result.durationSteps.isFinite() &&
+            result.durationSteps <= 256.0 * 64.0) {
+            "That MIDI file is too long to load here (more than " +
+                "1024 bars). Export a shorter piece of it. " +
+                "Nothing was loaded."
+        }
+        if (useFileTempo && result.bpm.isFinite() && result.bpm > 0) {
+            project.bpm = result.bpm.coerceIn(40.0, 240.0)
+        }
 
         // Flatten to (instrument, note) with absolute steps.
         val placed = ArrayList<Pair<InstrumentId, NoteEvent>>()
@@ -640,6 +717,8 @@ object MidiImport {
                 continue
             }
             for (note in track.notes) {
+                if (!note.startStep.isFinite() || note.startStep < 0.0 ||
+                    note.startStep > 256.0 * 64.0) continue
                 val inst = if (track.index in splitDrums) drumInstrumentFor(note.midi)
                     else target!!
                 val midi = if (inst.isDrum) {
@@ -648,7 +727,11 @@ object MidiImport {
                         else -> 36
                     }
                 } else note.midi.coerceIn(0, 127)
-                placed.add(inst to NoteEvent(note.startStep, note.lengthSteps, midi, note.velocity))
+                placed.add(inst to NoteEvent(
+                    note.startStep,
+                    finiteOr(note.lengthSteps, 1.0).coerceIn(0.01, 4096.0),
+                    midi,
+                    finiteOr(note.velocity, 0.9f).coerceIn(0f, 2f)))
             }
         }
         require(placed.isNotEmpty()) { "No tracks were chosen, so nothing was loaded." }
@@ -674,11 +757,14 @@ object MidiImport {
                 // Chunk into 64-step (4-bar) patterns so long files keep
                 // every note and stay editable block by block.
                 val chunkSteps = 64.0
-                val chunks = maxOf(1, ceil(result.durationSteps / chunkSteps).toInt())
+                val chunks = maxOf(1,
+                    ceil(finiteOr(result.durationSteps, 0.0) / chunkSteps)
+                        .toInt()).coerceAtMost(256)
                 val firstNewIndex = project.patterns.size
                 for (chunk in 0 until chunks) {
                     val pattern = Pattern(
-                        if (chunks == 1) namePrefix else "$namePrefix ${chunk + 1}",
+                        if (chunks == 1) namePrefix.take(80)
+                        else "${namePrefix.take(80)} ${chunk + 1}",
                         64
                     )
                     val from = chunk * chunkSteps
@@ -717,7 +803,10 @@ object MidiImport {
     }
 
     private fun tempoNote(useFileTempo: Boolean, result: MidiImportResult): String =
-        if (useFileTempo) " at the file's tempo, ${result.bpm.roundToInt()} BPM" else ""
+        if (useFileTempo && result.bpm.isFinite() && result.bpm > 0) {
+            " at the file's tempo, " +
+                "${result.bpm.coerceIn(10.0, 1000.0).roundToInt()} BPM"
+        } else ""
 }
 
 // ---------------------------------------------------------------------------
@@ -744,27 +833,56 @@ object ZipImport {
         val warnings = ArrayList<String>()
         try {
             ZipInputStream(ByteArrayInputStream(bytes)).use { zip ->
+                var seenEntries = 0
                 var entry: ZipEntry? = zip.nextEntry
                 while (entry != null) {
-                    if (entries.size >= ImportLimits.MAX_ZIP_ENTRIES) {
+                    seenEntries++
+                    if (seenEntries > ImportLimits.MAX_ZIP_ENTRIES) {
                         warnings.add("The ZIP has a lot of files; only the first ${ImportLimits.MAX_ZIP_ENTRIES} were looked at.")
                         break
                     }
+                    // Plain name only: ../../evil.wav can never
+                    // escape into a folder (path stripped).
                     val plainName = entry.name.substringAfterLast('/').substringAfterLast('\\')
                     if (!entry.isDirectory && plainName.isNotEmpty() && !plainName.startsWith(".")) {
-                        val data = zip.readBytes()
-                        total += data.size
-                        if (total > ImportLimits.MAX_ZIP_TOTAL_BYTES) {
-                            throw IllegalArgumentException(
-                                "That ZIP unpacks to more than " +
-                                    "${ImportLimits.MAX_ZIP_TOTAL_BYTES / (1024 * 1024)} MB — too big to load here."
-                            )
+                        // Streamed with the cap checked as it goes,
+                        // so a zip bomb is refused before it has
+                        // unpacked into memory (cross-share).
+                        val buffer = ByteArrayOutputStream()
+                        val chunk = ByteArray(64 * 1024)
+                        while (true) {
+                            val read = zip.read(chunk)
+                            if (read < 0) break
+                            total += read
+                            if (total > ImportLimits.MAX_ZIP_TOTAL_BYTES) {
+                                throw IllegalArgumentException(
+                                    "That ZIP unpacks to more than " +
+                                        "${ImportLimits.MAX_ZIP_TOTAL_BYTES / (1024 * 1024)} MB — too big to load here."
+                                )
+                            }
+                            buffer.write(chunk, 0, read)
                         }
+                        val data = buffer.toByteArray()
                         val lower = plainName.lowercase()
                         when {
-                            lower == "project.json" || (lower.endsWith(".darktone.json") || lower.endsWith(".cryptwave.json")) -> {
-                                if (projectJson == null) {
-                                    projectJson = String(data, Charsets.UTF_8)
+                            lower.endsWith(".json") -> {
+                                // project.json, song.json, any name:
+                                // accepted when it really is one of
+                                // our project files.
+                                val text = String(data, Charsets.UTF_8)
+                                val looksLikeProject =
+                                    text.contains("darktonedaw-project") ||
+                                        text.contains("cryptwave-project") ||
+                                        text.contains("\"patterns\"")
+                                val loads = looksLikeProject && try {
+                                    ProjectIO.load(text); true
+                                } catch (e: Exception) { false }
+                                if (loads) {
+                                    if (projectJson == null) projectJson = text
+                                } else {
+                                    warnings.add(
+                                        "Skipped \"$plainName\" " +
+                                            "(not a DarkToneDAW Lite project file).")
                                 }
                             }
                             lower.endsWith(".wav") || lower.endsWith(".mp3") ||

@@ -29,6 +29,8 @@ object ResourceGuards {
      * the screen and the audio thread.
      */
     fun voiceCapForCpu(cpuPercent: Float): Int = when {
+        // Unknown load: shed voices rather than starve the phone.
+        !cpuPercent.isFinite() -> 20
         cpuPercent > 85f -> 20
         cpuPercent > 65f -> 28
         cpuPercent > 45f -> 34
@@ -48,11 +50,13 @@ object ResourceGuards {
         maxChars: Int = MAX_HISTORY_CHARS,
         maxCount: Int = MAX_HISTORY_COUNT
     ) {
-        while (undo.size > maxCount) undo.removeAt(0)
-        while (redo.size > maxCount) redo.removeAt(0)
+        val countCap = maxCount.coerceAtLeast(2)
+        val charsCap = maxChars.coerceAtLeast(0)
+        while (undo.size > countCap) undo.removeAt(0)
+        while (redo.size > countCap) redo.removeAt(0)
         fun total(): Long =
             undo.sumOf { it.length.toLong() } + redo.sumOf { it.length.toLong() }
-        while (total() > maxChars && redo.isNotEmpty()) redo.removeAt(0)
-        while (total() > maxChars && undo.size > 2) undo.removeAt(0)
+        while (total() > charsCap && redo.isNotEmpty()) redo.removeAt(0)
+        while (total() > charsCap && undo.size > 2) undo.removeAt(0)
     }
 }

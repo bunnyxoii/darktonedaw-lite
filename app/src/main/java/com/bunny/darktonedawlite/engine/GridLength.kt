@@ -27,7 +27,9 @@ object GridLength {
     val CHOICES: List<Int> = listOf(16, 32, 64)
 
     /** Bars of 4/4 in [steps] (16 steps = 1 bar). */
-    fun bars(steps: Int): Int = maxOf(1, (steps + STEPS_PER_BAR - 1) / STEPS_PER_BAR)
+    fun bars(steps: Int): Int =
+        maxOf(1, (steps.coerceIn(1, MAX_STEPS) + STEPS_PER_BAR - 1) /
+            STEPS_PER_BAR)
 
     /** Plain label, e.g. "32 steps (2 bars)" / Full whole song. */
     fun label(steps: Int): String {
@@ -55,11 +57,13 @@ object GridLength {
         songSteps: Int, furthestNoteStep: Int, bpm: Double = 120.0
     ): Int {
         val threeMinutes = ceil(
-            180.0 * bpm.coerceIn(30.0, 300.0) / 60.0 * 4.0
+            180.0 * finiteOr(bpm, 120.0).coerceIn(30.0, 300.0) / 60.0 * 4.0
         ).toInt()
-        val need = maxOf(128, threeMinutes, songSteps, furthestNoteStep + 17)
-        val rounded = ((need + STEPS_PER_BAR - 1) / STEPS_PER_BAR) * STEPS_PER_BAR
-        return rounded.coerceAtMost(MAX_STEPS)
+        val need = maxOf(128L, threeMinutes.toLong(),
+            songSteps.toLong(), furthestNoteStep.toLong() + 17)
+        val rounded = ((need + STEPS_PER_BAR - 1) / STEPS_PER_BAR) *
+            STEPS_PER_BAR
+        return rounded.coerceIn(128L, MAX_STEPS.toLong()).toInt()
     }
 
     /**
@@ -74,9 +78,10 @@ object GridLength {
         steps <= 64 -> 64
         // Full whole-song lengths are preserved (rounded to bars).
         else -> minOf(
-            MAX_STEPS,
-            ((steps + STEPS_PER_BAR - 1) / STEPS_PER_BAR) * STEPS_PER_BAR
-        )
+            MAX_STEPS.toLong(),
+            ((steps.toLong() + STEPS_PER_BAR - 1) / STEPS_PER_BAR) *
+                STEPS_PER_BAR
+        ).toInt()
     }
 
     /**
@@ -107,12 +112,15 @@ object GridLength {
 
     /** On-screen grid width at a fixed [cellWidth] per step. */
     fun widthUnits(steps: Int, cellWidth: Int): Int =
-        columnsShown(steps) * cellWidth
+        (columnsShown(steps).toLong() * cellWidth.coerceAtLeast(0))
+            .coerceAtMost(Int.MAX_VALUE.toLong()).toInt()
 
     fun vocalLoopSteps(patternSteps: Int, vocalExtentSteps: Double): Int {
         val grid = normalize(patternSteps)
         if (isFull(patternSteps)) return grid // whole song, no loop
-        if (vocalExtentSteps <= grid) return grid
-        return (ceil(vocalExtentSteps / grid) * grid).toInt()
+        val extent = finiteOr(vocalExtentSteps, 0.0)
+        if (extent <= grid) return grid
+        return (ceil(extent / grid) * grid)
+            .coerceAtMost((MAX_STEPS * 2).toDouble()).toInt()
     }
 }

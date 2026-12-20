@@ -109,8 +109,13 @@ object VocalClipEdit {
             project, clip, partStartSteps, partEndSteps, audioSeconds)
         val sps = secondsPerStep(project)
         val part = clip.copy()
-        part.trimStartSec = clip.trimStartSec + from * sps
-        part.trimEndSec = clip.trimStartSec + to * sps
+        val baseTrim = finiteOr(clip.trimStartSec, 0.0).coerceIn(0.0, 86400.0)
+        part.trimStartSec = (baseTrim + from * sps).coerceIn(0.0, 86400.0)
+        part.trimEndSec = (baseTrim + to * sps).coerceIn(0.0, 86400.0)
+        part.volume = finiteOr(part.volume, 0.9f).coerceIn(0f, 10f)
+        part.fadeInSec = finiteOr(part.fadeInSec, 0.0).coerceIn(0.0, 30.0)
+        part.fadeOutSec = finiteOr(part.fadeOutSec, 0.0).coerceIn(0.0, 30.0)
+        part.params = part.params.sanitizedCopy()
         part.durationSteps = to - from
         part.startBar = 0
         part.startStepOffset = 0.0
@@ -285,10 +290,11 @@ object VocalClipEdit {
         posSec: Double, durationSec: Double,
         fadeInSec: Double, fadeOutSec: Double
     ): Float {
-        if (durationSec <= 0.0) return 1f
+        if (!durationSec.isFinite() || durationSec <= 0.0) return 1f
+        val posSec = finiteOr(posSec, 0.0)
         var gain = 1.0
-        val fadeIn = fadeInSec.coerceIn(0.0, durationSec)
-        val fadeOut = fadeOutSec.coerceIn(0.0, durationSec)
+        val fadeIn = finiteOr(fadeInSec, 0.0).coerceIn(0.0, durationSec)
+        val fadeOut = finiteOr(fadeOutSec, 0.0).coerceIn(0.0, durationSec)
         if (fadeIn > 0.0 && posSec < fadeIn) {
             gain = min(gain, (posSec / fadeIn).coerceIn(0.0, 1.0))
         }
@@ -296,7 +302,7 @@ object VocalClipEdit {
         if (fadeOut > 0.0 && fromEnd < fadeOut) {
             gain = min(gain, (fromEnd / fadeOut).coerceIn(0.0, 1.0))
         }
-        return gain.toFloat()
+        return finiteOr(gain, 1.0).coerceIn(0.0, 1.0).toFloat()
     }
 
     // ---- Taking a part out -------------------------------------
@@ -404,6 +410,10 @@ object VocalClipEdit {
         if (project.vocalTracks.none { it.id == destTrackId }) {
             return fail("That vocal row is not in the song any " +
                 "more. Pick a vocal row first. Nothing was pasted.")
+        }
+        if (project.vocalClips.size >= 4096) {
+            return fail("That is 4096 voice clips — the most a song " +
+                "can hold. Nothing was pasted.")
         }
         if (!destStep.isFinite() || destStep < 0.0) {
             return fail("Paste needs a square in the song. " +
@@ -524,6 +534,10 @@ object VocalClipEdit {
         }
 
         val pasted = part.copy()
+        pasted.volume = finiteOr(pasted.volume, 0.9f).coerceIn(0f, 10f)
+        pasted.fadeInSec = finiteOr(pasted.fadeInSec, 0.0).coerceIn(0.0, 30.0)
+        pasted.fadeOutSec = finiteOr(pasted.fadeOutSec, 0.0).coerceIn(0.0, 30.0)
+        pasted.params = pasted.params.sanitizedCopy()
         pasted.trackId = destTrackId
         pasted.mute = false
         pasted.solo = false
@@ -572,7 +586,7 @@ object VocalClipEdit {
         val middle = piece(from, to, start + from)
         middle.ownEffects = true
         middle.preset = preset
-        middle.params = params.copy()
+        middle.params = params.sanitizedCopy()
         middle.effectStack.clear()
         middle.effectStack.addAll(VocalStack.copyOf(stack))
         pieces.add(middle)

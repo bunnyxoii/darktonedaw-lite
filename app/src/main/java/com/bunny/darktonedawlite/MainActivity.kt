@@ -357,7 +357,7 @@ class ExportFileProvider : ContentProvider() {
 class MainActivity : Activity() {
 
     companion object {
-        private const val VERSION = "3.28"
+        private const val VERSION = "3.29"
         private const val REQUEST_RECORD_AUDIO = 41
         private const val REQUEST_IMPORT_FILE = 42
         private const val REQUEST_CHOOSE_FOLDER = 43
@@ -1441,6 +1441,16 @@ class MainActivity : Activity() {
         if (currentTab == Tab.KEYS && tab != Tab.KEYS) {
             keyboardView?.releaseAll()
         }
+        // Leaving the DJ Decks finishes a DJ mix recording and
+        // saves it, exactly like tapping Stop — it never stays
+        // half-open to silently resume on the next visit. A
+        // project whole-mix recording is not touched by DJ trips.
+        if (currentTab == Tab.DJ && tab != Tab.DJ &&
+            ::player.isInitialized && player.mixCapturing &&
+            player.mixCaptureForDjDecks
+        ) {
+            saveDjMix(player.stopMixCapture())
+        }
         currentTab = tab
         // DJ Decks isolation: decks sound, project untouched,
         // everything else away. Leaving pauses the decks.
@@ -1952,7 +1962,7 @@ class MainActivity : Activity() {
     }
 
     private fun setLoopRegion(start: Int, end: Int) {
-        val maxStep = gridShownSteps()
+        val maxStep = gridShownSteps().coerceIn(1, 4096)
         val lo = start.coerceIn(0, maxStep - 1)
         val hi = end.coerceIn(lo + 1, maxStep)
         project.loopRegionStartStep = lo
@@ -1970,9 +1980,10 @@ class MainActivity : Activity() {
 
     /** Section Loop box: start/end numbers, Start / Stop / Remove. */
     private fun showSectionLoopDialog() {
-        val maxStep = gridShownSteps()
-        var start = project.loopRegionStartStep + 1
-        var end = project.loopRegionEndStep
+        val maxStep = gridShownSteps().coerceIn(1, 4096)
+        var start = (project.loopRegionStartStep.coerceIn(0, 4095) + 1)
+            .coerceIn(1, maxStep)
+        var end = project.loopRegionEndStep.coerceIn(1, maxStep)
         val dialog = Dialog(this)
         val column = LinearLayout(this)
         column.orientation = LinearLayout.VERTICAL
@@ -13630,6 +13641,27 @@ class MainActivity : Activity() {
         setStatus(message)
     }
 
+    /** Save a finished DJ mix recording to exports (Stop or Exit). */
+    private fun saveDjMix(mix: FloatArray) {
+        if (mix.isEmpty()) {
+            djSay("Nothing was recorded — play a deck first.")
+            return
+        }
+        Thread({
+            try {
+                val file = File(exportsDir(),
+                    "dj-mix-${System.currentTimeMillis() / 1000}.wav")
+                file.writeBytes(EngineBridge.writeWav(mix, 2))
+                handler.post {
+                    djSay("DJ mix saved to exports as ${file.name}. " +
+                        "Your song project is untouched.")
+                }
+            } catch (e: Exception) {
+                handler.post { djSay("Mix could not be saved: ${e.message}") }
+            }
+        }, "darktone-dj-mix").apply { isDaemon = true }.start()
+    }
+
     private fun buildDjTab(): View {
         val decks = player.djDecks
         val root = LinearLayout(this)
@@ -13648,23 +13680,7 @@ class MainActivity : Activity() {
             if (player.mixCapturing) {
                 val mix = player.stopMixCapture()
                 button.text = "● Record mix"
-                if (mix.isEmpty()) {
-                    djSay("Nothing was recorded — play a deck first.")
-                } else {
-                    Thread({
-                        try {
-                            val file = File(exportsDir(),
-                                "dj-mix-${System.currentTimeMillis() / 1000}.wav")
-                            file.writeBytes(EngineBridge.writeWav(mix, 2))
-                            handler.post {
-                                djSay("DJ mix saved to exports as ${file.name}. " +
-                                    "Your song project is untouched.")
-                            }
-                        } catch (e: Exception) {
-                            handler.post { djSay("Mix could not be saved: ${e.message}") }
-                        }
-                    }, "darktone-dj-mix").apply { isDaemon = true }.start()
-                }
+                saveDjMix(mix)
             } else {
                 player.startMixCapture()
                 button.text = "■ Stop mix recording"
@@ -14810,7 +14826,10 @@ class MainActivity : Activity() {
     }
 
     private fun safeFileName(name: String): String {
-        val cleaned = name.trim().replace(Regex("[^A-Za-z0-9 _-]"), "").trim()
+        // Capped so a very long song name can never make a file
+        // name the phone refuses; no trailing spaces or dots.
+        val cleaned = name.trim().replace(Regex("[^A-Za-z0-9 _-]"), "")
+            .trim().take(180).trimEnd(' ', '.')
         return if (cleaned.isEmpty()) "Untitled Song" else cleaned
     }
 
