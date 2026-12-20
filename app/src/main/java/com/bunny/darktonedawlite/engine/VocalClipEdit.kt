@@ -219,6 +219,18 @@ object VocalClipEdit {
             return fail("That would push the clip before the start " +
                 "of the song. Nothing was changed.")
         }
+        // Even with the recording length unknown (file not loaded
+        // yet), a trim must never grow/move the clip past the end
+        // of the grid — export renders the whole song, so an
+        // enormous clip would make an enormous export. Huge
+        // crop numbers that cancel out land here too.
+        if (!newDur.isFinite() || !newTrimStart.isFinite() ||
+            !newTrimEnd.isFinite() ||
+            newStart + newDur > GridLength.MAX_STEPS) {
+            return fail("That trim would push the clip past the " +
+                "end of the song (square ${GridLength.MAX_STEPS}). " +
+                "Trim less. Nothing was changed.")
+        }
         clip.trimStartSec = max(0.0, newTrimStart)
         clip.trimEndSec = newTrimEnd
         clip.durationSteps = newDur
@@ -403,8 +415,10 @@ object VocalClipEdit {
         // whose length is unknown).
         if (!part.durationSteps.isFinite() ||
             part.durationSteps <= 0.0 ||
-            (part.trimEndSec > 0.0 &&
-                part.trimEndSec <= part.trimStartSec)) {
+            !part.trimStartSec.isFinite() ||
+            !part.trimEndSec.isFinite() ||
+            part.trimStartSec < 0.0 ||
+            part.trimEndSec <= part.trimStartSec) {
             return fail("That copied part is empty. Copy a part " +
                 "first. Nothing was pasted.")
         }

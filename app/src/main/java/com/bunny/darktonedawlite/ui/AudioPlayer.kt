@@ -9,6 +9,7 @@ import com.bunny.darktonedawlite.engine.MixCapture
 import com.bunny.darktonedawlite.engine.PlayMode
 import com.bunny.darktonedawlite.engine.Pattern
 import com.bunny.darktonedawlite.engine.Project
+import com.bunny.darktonedawlite.engine.DjDecks
 import com.bunny.darktonedawlite.engine.RenderSession
 
 /**
@@ -70,6 +71,31 @@ class AudioPlayer(
     @Volatile
     var patternVocalTrackIdPlaying: Int? = null
         private set
+
+    /**
+     * DJ Decks: completely separate from the project — while DJ
+     * mode is on the decks are what sounds, the transport/project
+     * is untouched, and leaving DJ pauses the decks.
+     */
+    val djDecks = DjDecks()
+
+    @Volatile
+    var djActive: Boolean = false
+        private set
+
+    fun setDjActive(active: Boolean) {
+        synchronized(lock) {
+            if (active) {
+                playing = false
+                patternVocalsPlaying = false
+                patternVocalTrackIdPlaying = null
+                try { session.stopAllNotes() } catch (e: Exception) { }
+            } else {
+                djDecks.stopAll()
+            }
+            djActive = active
+        }
+    }
 
     /** Session-only playback overrides (never saved; see RenderSession). */
     val musicOverride: Boolean? get() = session.musicOverride
@@ -493,7 +519,9 @@ class AudioPlayer(
                 try {
                 synchronized(lock) {
                     val renderStart = System.nanoTime()
-                samples = if (playing) {
+                samples = if (djActive) {
+                        djDecks.renderBlock(BLOCK_FRAMES)
+                    } else if (playing) {
                         val rendered = session.renderBlock(BLOCK_FRAMES)
                         currentStep = session.playheadStep
                         if (session.patternFinished) {
@@ -542,7 +570,7 @@ class AudioPlayer(
                 }
                 // Record Whole Mix: tap exactly what is heard,
                 // only while the transport is playing.
-                if (playing && mixCapture.capturing) {
+                if ((playing || djActive) && mixCapture.capturing) {
                     mixCapture.addBlock(shorts)
                 }
                 // Blocking write paces the loop to real time.

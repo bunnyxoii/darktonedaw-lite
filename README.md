@@ -32,6 +32,13 @@ Tiny (about 1.4 MB), fast, offline, no account, no subscription, no ads. If your
 
 Nobody made a music maker for our music. So we did — and the lite edition is free for everybody.
 
+## New in v3.28 — DJ Decks + more voice fixes
+
+- **🎧 DJ Decks** (View menu → DJ Decks): two decks with your own audio — load your current song, your exports, vocals, samples, clips, recent files, or pick a file. Play/pause, CDJ-style cue, 4 hot cues per deck, seek, loop 1/2/4 beats or set your own loop, tempo 50–150%, pitch up/down 12 notes (vinyl-style — the speed follows the pitch), nudge, **Sync** to match the other deck's speed and beat, 3-band EQ, filter sweep (dark ↔ thin), volume per deck, crossfader, and a master with a limiter so it never clips harshly. The two turntables at the bottom spin while they play — **drag a record in a circle to scratch**. **● Record mix** captures your DJ mix and exports it as a WAV. DJ Decks never touches your song — load, scratch and sync all you like, your project stays exactly as it was.
+- **Safer voice clip numbers:** pasting an empty part (or one with nonsense trim numbers) now changes nothing and says so plainly; trim numbers that would stretch a clip past the whole grid are refused in plain words instead of making an enormous song.
+- **Vocal Music Match speed fit** now stretches blocks by the speed change that actually happened, so at the ends of the speed slider your chopped pieces still line up with the audio.
+- Installs over the old version and keeps your songs.
+
 ## New in v3.27 — voice-and-music fixes from end-to-end testing
 
 - **Taking a part out and closing the gap** now pulls every later clip on that row earlier by the right amount, including a layered clip that starts before the edited clip ends — it keeps its place against the rest of the row.
@@ -238,7 +245,7 @@ Playable WAV/M4A, and editable MIDI / stems ZIP / project file for other music m
 
 ## Download — newest version only
 
-**[⬇ Download DarkToneDAW Lite v3.27 (APK, about 1.4 MB)](https://github.com/bunnyxoii/darktonedaw-lite/releases/download/v3.27/DarkToneDAW-Lite-3.27.apk)**
+**[⬇ Download DarkToneDAW Lite v3.28 (APK, about 1.4 MB)](https://github.com/bunnyxoii/darktonedaw-lite/releases/download/v3.28/DarkToneDAW-Lite-3.28.apk)**
 
 v2.3.4: **Add as many channels/rows as you want — no limit** (＋ Add Channel and ⧉ Duplicate Chosen Row on the Pattern screen, ✕ Remove on every row; save/load/WAV/MIDI/stems keep every row). v2.3.3: **MIDI keyboard/controller support** — plug in USB or pair Bluetooth, tap **🎹 MIDI Keyboard** on Keys or Project → Information, tap Connect, then play/record the chosen row. v2.3.2 fix: grid always full size (all 64 squares shown, scroll sideways); 16/32/64 chooses where the music starts over. v2.3.1 fix: big **■ Stop Vocals** button everywhere vocals play (music keeps playing, vocals stop right away), and your **pattern/song only changes when you change it by hand** — recording, naming, playing or stopping vocals, switching tabs and rotating no longer touch it, with stronger autosave so work is not lost.
 
@@ -249,7 +256,7 @@ v2.2.1 fix: **Record Vocals Alone (NO music)** is now a big obvious button right
 v2.2: **Record My Keys** — pick a row, tap Record, play the keys, tap Done and that row of the chart fills in as blocks (no need to press Play first; Add on top or Replace the row, optional count-in, Light timing help by default, Undo Last Take). **Separate music + vocal tracks** — Play Both / Just Music / Just Vocals, any number of named vocal tracks layered over the music (each with volume, pan, effects, Mute/Solo, Play/Stop, timing nudge and speed % with pitch kept), big **● Record Vocals Alone (NO music)** / **● Record Over Music** and **Make Music Over Vocal**, Sync, and Export Mix / Export Stems right where you work. Everything from v2.1 stays: Keys piano always shows, pop-up Close/Size first, dismissible status, per-sound volume everywhere, and the screen stays exactly where you are working.
 
 1. Tap the download link above.
-2. Open the downloaded `DarkToneDAW-Lite-3.27.apk` file and tap **Install** (Android may ask you to allow installing from your browser/files app — that is normal for APK downloads).
+2. Open the downloaded `DarkToneDAW-Lite-3.28.apk` file and tap **Install** (Android may ask you to allow installing from your browser/files app — that is normal for APK downloads).
 3. Open **DarkToneDAW Lite** and make something dark. 🦇
 
 Android 7.0 (API 24) or newer. It installs alongside other music apps, keeps your songs when you update, and asks only for microphone permission when you record vocals or beatbox; MIDI keyboard support is optional and needs no extra permission for a USB keyboard or an already-paired Bluetooth MIDI keyboard. Older versions are removed on purpose — always download the newest one above. All versions: [Releases](https://github.com/bunnyxoii/darktonedaw-lite/releases).

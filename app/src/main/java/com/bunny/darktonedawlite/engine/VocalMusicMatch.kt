@@ -297,15 +297,25 @@ object VocalMusicMatch {
             val target = targetBars * spb.toDouble()
             val ratio = longest.durationSteps / target
             if (ratio in 0.88..1.14 && abs(ratio - 1.0) > 0.01) {
+                val speedBeforeFit = track.speed
                 track.speed = (track.speed * ratio)
                     .coerceIn(0.5, 1.5)
                 // Every block on the row plays at the new speed,
                 // so every block's grid length scales by the same
                 // ratio — shrinking only the longest would break
-                // the joins between chopped pieces.
-                for (clip in clips) {
-                    if (clip.durationSteps > 0) {
-                        clip.durationSteps /= ratio
+                // the joins between chopped pieces. Scale by the
+                // speed change that actually happened: near the
+                // 0.5/1.5 slider ends the fit is capped, and
+                // scaling by the full ratio would desync the
+                // blocks from the audio they show.
+                val effectiveRatio = if (speedBeforeFit > 0.0) {
+                    track.speed / speedBeforeFit
+                } else ratio
+                if (effectiveRatio > 0.0 && effectiveRatio != 1.0) {
+                    for (clip in clips) {
+                        if (clip.durationSteps > 0) {
+                            clip.durationSteps /= effectiveRatio
+                        }
                     }
                 }
             }
