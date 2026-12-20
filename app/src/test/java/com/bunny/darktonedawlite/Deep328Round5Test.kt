@@ -8,8 +8,8 @@ import kotlin.random.Random
 
 /**
  * Deep test round 5 for 3.28: another fresh combination — a
- * fast aggrotech song with screams/layers, DJ set swapping decks
- * mid-record, save/load/export/stems, and a 350-op storm with
+ * fast aggrotech song with screams/layers, whole-mix record,
+ * save/load/export/stems, and a 350-op storm with
  * yet another seed and op mix.
  */
 class Deep328Round5Test {
@@ -22,7 +22,7 @@ class Deep328Round5Test {
         }
 
     @Test
-    fun aggrotechSongScreamsLayersDjSwapMidRecord() {
+    fun aggrotechSongScreamsLayersWholeMixRecord() {
         val project = Project(name = "Deep328 Aggro", bpm = 168.0)
         project.patterns.clear()
         val loops = Loops.library()
@@ -67,34 +67,25 @@ class Deep328Round5Test {
             .all { it.isFinite() })
         assertTrue(Engine.renderMusicStem(project, audio)
             .all { it.isFinite() })
-        // DJ: song on A, scream on B, swap loads mid-record.
-        val decks = DjDecks()
-        decks.deckA.load(project.name, DjSourceKind.SONG, full, project.bpm)
-        decks.deckB.loadMono("scream.wav", DjSourceKind.VOCAL,
-            audio["scream.wav"]!!)
-        decks.deckB.bpm = 168.0
-        decks.deckA.play(); decks.deckB.play()
-        decks.deckB.syncTo(decks.deckA)
+        // Record the whole mix; halfway, capture the vocal stem
+        // instead (source swap mid-record must stay finite/safe).
+        val vocalStem = Engine.renderVocalStem(project, audio)
         val capture = MixCapture(SAMPLE_RATE)
-        capture.start(forDjDecks = true)
+        capture.start()
+        var at = 0
         repeat(160) { i ->
-            decks.crossfader = cos(i / 14.0).toFloat()
-            when (i) {
-                50 -> decks.deckB.loadMono("whisper.wav",
-                    DjSourceKind.VOCAL, audio["whisper.wav"]!!)
-                51 -> decks.deckB.play()
-                90 -> decks.deckA.loopBeats(2.0)
-                120 -> decks.deckA.exitLoop()
-                130 -> decks.deckB.scratch(0.5)
-                140 -> decks.deckB.scratch(null)
+            val source = if (i < 80) full else vocalStem
+            val block = FloatArray(4096 * 2) { k ->
+                if (source.isEmpty()) 0f else source[(at + k) % source.size]
             }
-            val block = decks.renderBlock(4096)
+            at += block.size
             assertTrue(block.all { it.isFinite() })
-            capture.addBlock(ShortArray(block.size) { j ->
-                (block[j].coerceIn(-1f, 1f) * 32767f).toInt().toShort()
-            })
+            if (capture.accepts(projectPlaying = true)) {
+                capture.addBlock(ShortArray(block.size) { k ->
+                    (block[k].coerceIn(-1f, 1f) * 32767f).toInt().toShort()
+                })
+            }
         }
-        decks.stopAll()
         val mix = capture.stopToStereoFloat()
         assertEquals(160 * 4096 * 2, mix.size)
         assertTrue(mix.all { it.isFinite() })
@@ -120,11 +111,6 @@ class Deep328Round5Test {
             VocalGridRows.setBlockStartStep(project, clip, i * 32.0)
             project.vocalClips.add(clip)
         }
-        val decks = DjDecks()
-        decks.deckA.load("storm5", DjSourceKind.SONG,
-            Engine.renderProject(project, audio), project.bpm)
-        decks.deckB.loadMono("take", DjSourceKind.VOCAL, audio["take.wav"]!!)
-        decks.deckA.play(); decks.deckB.play()
         val random = Random(555777)
         var landed = 0
         repeat(350) { i ->
@@ -164,18 +150,21 @@ class Deep328Round5Test {
                                 random.nextInt(3)]).ok) landed++
                 }
                 3 -> {
-                    val deck = decks.deck(random.nextInt(2))
-                    deck.eqLow = random.nextFloat() * 2 - 1
-                    deck.eqMid = random.nextFloat() * 2 - 1
-                    deck.eqHigh = random.nextFloat() * 2 - 1
-                    deck.filter = random.nextFloat() * 2 - 1
-                    deck.volume = random.nextFloat() * 1.5f
+                    val channel = project.patterns[
+                        random.nextInt(project.patterns.size)].channels[
+                        random.nextInt(8)]
+                    channel.eqLow = random.nextFloat() * 2 - 1
+                    channel.eqMid = random.nextFloat() * 2 - 1
+                    channel.eqHigh = random.nextFloat() * 2 - 1
+                    channel.cutoff = random.nextFloat()
+                    channel.volume = random.nextFloat() * 1.2f
                     landed++
                 }
                 4 -> {
-                    val deck = decks.deck(random.nextInt(2))
-                    deck.syncTo(decks.deck(1 - random.nextInt(2)))
-                    deck.hotCue(random.nextInt(4))
+                    val sel = TouchSelect.manualBySquares(
+                        "${random.nextInt(1, 64)}", "${random.nextInt(1, 64)}",
+                        "", "", 24, 128)
+                    assertTrue(sel.selection != null || sel.problem != null)
                     landed++
                 }
                 5 -> {
@@ -200,7 +189,8 @@ class Deep328Round5Test {
                     }
                 }
                 7 -> {
-                    val block = decks.renderBlock(8192)
+                    val block = Renderer.renderRange(project, 0.0,
+                        8192, audio)
                     assertTrue(block.all { it.isFinite() })
                     landed++
                 }
@@ -229,7 +219,6 @@ class Deep328Round5Test {
             }
         }
         assertTrue("storm5 landed $landed", landed > 200)
-        decks.stopAll()
         val json = ProjectIO.save(project)
         assertEquals(json, ProjectIO.save(ProjectIO.load(json)))
         assertTrue(Engine.renderProject(project, audio)

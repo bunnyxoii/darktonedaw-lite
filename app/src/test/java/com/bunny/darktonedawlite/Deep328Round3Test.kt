@@ -9,9 +9,8 @@ import kotlin.random.Random
 /**
  * Deep test round 3 for 3.28: exhaustive catalogue sweeps (every
  * vocal preset, instrument, loop, macro, held preset), a long
- * dense song turned into a recorded DJ set, fine DJ timing
- * (sync drift, loop wrap, hot cues while playing), and parser /
- * record-input garbage.
+ * dense song turned into a recorded whole mix, and parser /
+ * record-input garbage. (Adapted for 3.30: DJ Decks removed.)
  */
 class Deep328Round3Test {
 
@@ -150,7 +149,7 @@ class Deep328Round3Test {
     }
 
     @Test
-    fun longDenseSongIntoRecordedDjSet() {
+    fun longDenseSongIntoRecordedWholeMix() {
         // 64 bars, 6 patterns, vocals + clips + automation.
         val project = Project(name = "Deep328 Long", bpm = 152.0)
         project.patterns.clear()
@@ -188,121 +187,34 @@ class Deep328Round3Test {
         val songRender = Engine.renderProject(project, audio)
         assertTrue(songRender.all { it.isFinite() && abs(it) <= 1.001f })
         assertTrue(rmsOf(songRender) > 0.01)
-        // Onto the decks: song vs vocal, a whole recorded set.
-        val decks = DjDecks()
-        decks.deckA.load(project.name, DjSourceKind.SONG, songRender, project.bpm)
-        decks.deckB.loadMono("take.wav", DjSourceKind.VOCAL, audio["take.wav"]!!)
-        decks.deckB.bpm = 152.0
-        decks.deckA.play(); decks.deckB.play()
-        decks.deckB.syncTo(decks.deckA)
+        // Record the whole mix as it plays, block by block.
         val capture = MixCapture(SAMPLE_RATE)
-        capture.start(forDjDecks = true)
-        val random = Random(60606)
+        capture.start()
+        assertFalse(capture.accepts(projectPlaying = false))
         var blocks = 0
-        repeat(240) { i ->
-            decks.crossfader = sin(i / 18.0).toFloat()
-            when (i) {
-                40 -> decks.deckA.loopBeats(4.0)
-                90 -> decks.deckA.exitLoop()
-                110 -> decks.deckB.scratch(-1.5)
-                118 -> decks.deckB.scratch(1.0)
-                126 -> decks.deckB.scratch(null)
-                150 -> decks.deckA.hotCue(0)
-                170 -> decks.deckA.seekSeconds(20.0)
-                180 -> decks.deckA.hotCue(0)
-                200 -> { decks.deckB.eqLow = -1f; decks.deckA.filter = -0.6f }
-                220 -> { decks.deckB.eqLow = 0f; decks.deckA.filter = 0f }
+        var at = 0
+        repeat(240) {
+            val block = FloatArray(4096 * 2) { k ->
+                songRender[(at + k) % songRender.size]
             }
-            if (random.nextInt(20) == 0)
-                decks.deck(random.nextInt(2)).nudge(
-                    random.nextDouble(-0.02, 0.02))
-            val block = decks.renderBlock(4096)
+            at += block.size
             assertTrue(block.all { it.isFinite() })
-            if (capture.accepts(djActive = true, projectPlaying = false)) {
-                capture.addBlock(ShortArray(block.size) { j ->
-                    (block[j].coerceIn(-1f, 1f) * 32767f).toInt().toShort()
+            if (capture.accepts(projectPlaying = true)) {
+                capture.addBlock(ShortArray(block.size) { k ->
+                    (block[k].coerceIn(-1f, 1f) * 32767f).toInt().toShort()
                 })
                 blocks++
             }
         }
-        decks.stopAll()
         assertEquals(240, blocks)
         val mix = capture.stopToStereoFloat()
         assertEquals(240 * 4096 * 2, mix.size)
         assertTrue(mix.all { it.isFinite() })
-        assertTrue("recorded set non-silent", rmsOf(mix) > 0.01)
+        assertTrue("recorded whole mix non-silent", rmsOf(mix) > 0.01)
         val wavBack = WavIO.readFull(WavIO.write(mix))
         assertEquals(mix.size, wavBack.samples.size)
-        assertEquals("project untouched by the whole set",
+        assertEquals("project untouched by capture/export",
             json, ProjectIO.save(project))
-    }
-
-    @Test
-    fun djFineTimingSyncDriftLoopWrapHotCues() {
-        val decks = DjDecks()
-        decks.deckA.load("A", DjSourceKind.SONG, clicks(90.0, 128.0), 128.0)
-        decks.deckB.load("B", DjSourceKind.EXPORT, clicks(90.0, 124.0), 124.0)
-        decks.deckA.play(); decks.deckB.play()
-        decks.deckB.syncTo(decks.deckA)
-        assertEquals(128.0, decks.deckB.effectiveBpm, 0.1)
-        // 20 seconds together: beat phase stays locked.
-        decks.renderBlock(SAMPLE_RATE * 10)
-        decks.renderBlock(SAMPLE_RATE * 10)
-        val phaseA = (decks.deckA.positionSec * 128.0 / 60.0) % 1.0
-        // Position already advances at the synced rate; beats
-        // elapsed on B = position / its own beat length.
-        val phaseB = (decks.deckB.positionSec * 124.0 / 60.0) % 1.0
-        val drift = abs(phaseA - phaseB)
-        assertTrue("sync drift $drift beats", drift < 0.05 || drift > 0.95)
-        // Loop 8 beats at 128 = 3.75 s: wraps and keeps playing.
-        decks.deckA.seekSeconds(10.0)
-        decks.deckA.loopBeats(8.0)
-        assertTrue(decks.deckA.loopOn)
-        decks.renderBlock(SAMPLE_RATE * 11)
-        assertTrue(decks.deckA.positionSec in 10.0..13.76)
-        assertTrue(decks.deckA.playing)
-        decks.deckA.exitLoop()
-        // Hot cue while playing: jump and keep playing.
-        decks.deckA.seekSeconds(30.0)
-        decks.deckA.hotCue(1)
-        decks.deckA.seekSeconds(50.0)
-        assertTrue(decks.deckA.playing)
-        decks.deckA.hotCue(1)
-        assertEquals(30.0, decks.deckA.positionSec, 0.01)
-        assertTrue("still playing after hot cue", decks.deckA.playing)
-        decks.renderBlock(SAMPLE_RATE)
-        assertEquals(31.0, decks.deckA.positionSec, 0.03)
-        // Pitch + tempo combined rate exact.
-        decks.deckB.tempoRate = 1.2
-        decks.deckB.pitchSemitones = -12.0
-        assertEquals(0.6, decks.deckB.effectiveRate, 0.001)
-        decks.deckB.pitchSemitones = 12.0
-        assertEquals(2.4, decks.deckB.effectiveRate, 0.001)
-        decks.deckB.pitchSemitones = 0.0; decks.deckB.tempoRate = 1.0
-        // EQ all boosted + filter sweep sequence stays bounded.
-        decks.deckA.eqLow = 1f; decks.deckA.eqMid = 1f; decks.deckA.eqHigh = 1f
-        decks.deckA.volume = 1.5f; decks.masterVolume = 1.5f
-        for (f in listOf(-1f, -0.5f, 0f, 0.5f, 1f, 0f)) {
-            decks.deckA.filter = f
-            val block = decks.renderBlock(SAMPLE_RATE / 2)
-            assertTrue(block.all { it.isFinite() && abs(it) <= 1.001f })
-        }
-        // Eject the other deck mid-play: this deck unaffected.
-        decks.deckB.eject()
-        val posBefore = decks.deckA.positionSec
-        decks.renderBlock(SAMPLE_RATE)
-        assertTrue(decks.deckA.positionSec > posBefore + 0.9)
-        // Same track both decks, centre crossfader: louder, finite.
-        val same = stereo(8.0, 220.0)
-        decks.deckA.load("same", DjSourceKind.FILE, same)
-        decks.deckB.load("same", DjSourceKind.FILE, same)
-        decks.crossfader = 0f; decks.masterVolume = 0.9f
-        decks.deckA.volume = 0.9f; decks.deckB.volume = 0.9f
-        decks.deckA.eqLow = 0f; decks.deckA.eqMid = 0f; decks.deckA.eqHigh = 0f
-        decks.deckA.play(); decks.deckB.play()
-        val both = decks.renderBlock(SAMPLE_RATE)
-        assertTrue(both.all { it.isFinite() })
-        assertTrue(rmsOf(both) > 0.1)
     }
 
     @Test

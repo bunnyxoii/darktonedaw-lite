@@ -983,7 +983,7 @@ class RenderSession(
     /** Render one block of interleaved stereo and advance the playhead. */
     fun renderBlock(numSamplesIn: Int): FloatArray {
         // Never throw on the audio thread for a nonsense count.
-        // Capped at 60 seconds like the DJ decks (cross-share):
+        // Capped at 60 seconds (cross-share):
         // Int.MAX_VALUE used to overflow the buffer maths.
         val numSamples = numSamplesIn.coerceIn(0, SAMPLE_RATE * 60)
         if (numSamples <= 0) return FloatArray(0)

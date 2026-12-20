@@ -10,7 +10,7 @@ import kotlin.random.Random
  * Deep test round 2 for 3.28: different angles from round 1 —
  * corrupt/huge project files, WAV/MIDI/import abuse, render entry
  * points with nonsense arguments, grid clipboard / rows / studio
- * tools extremes, DJ capture separation + finer deck behaviour,
+ * tools extremes, whole-mix capture rules + render bounds,
  * and a slow 3/4 song with a different 400-op storm.
  */
 class Deep328Round2Test {
@@ -313,76 +313,39 @@ class Deep328Round2Test {
     }
 
     @Test
-    fun djCaptureSeparationAndFineBehaviour() {
-        // Record-mix separation: DJ recording only taps decks,
-        // project recording only taps the project.
-        val djCapture = MixCapture(SAMPLE_RATE)
-        djCapture.start(forDjDecks = true)
-        assertTrue(djCapture.accepts(djActive = true, projectPlaying = false))
-        assertFalse(djCapture.accepts(djActive = false, projectPlaying = true))
-        assertFalse(djCapture.accepts(djActive = false, projectPlaying = false))
-        val projectCapture = MixCapture(SAMPLE_RATE)
-        projectCapture.start()
-        assertTrue(projectCapture.accepts(djActive = false, projectPlaying = true))
-        assertFalse(projectCapture.accepts(djActive = true, projectPlaying = false))
-        assertFalse(projectCapture.accepts(djActive = true, projectPlaying = true))
-        assertFalse(projectCapture.accepts(djActive = false, projectPlaying = false))
-        // Crossfader curve monotonic, endpoints exact.
-        val decks = DjDecks()
-        var lastA = Float.MAX_VALUE
-        var lastB = -1f
-        for (i in 0..20) {
-            decks.crossfader = -1f + i * 0.1f
-            val (a, b) = decks.crossfadeGains()
-            assertTrue(a <= lastA + 0.001f)
-            assertTrue(b >= lastB - 0.001f)
-            assertEquals(1.0, (a * a + b * b).toDouble(), 0.01)
-            lastA = a; lastB = b
-        }
-        // Tiny loop at high BPM still loops, never sticks at end.
-        decks.deckA.load("A", DjSourceKind.SONG, stereo(16.0), 240.0)
-        decks.deckA.seekSeconds(4.0)
-        decks.deckA.loopBeats(0.25)
-        assertTrue(decks.deckA.loopOn)
-        decks.deckA.play()
-        val loopBlock = decks.renderBlock(SAMPLE_RATE * 3)
-        assertTrue(loopBlock.all { it.isFinite() })
-        assertTrue(decks.deckA.positionSec in 3.9..4.2)
-        assertTrue(decks.deckA.playing)
-        decks.deckA.exitLoop()
-        // Load while scratching: scratch cleared, paused at start.
-        decks.deckA.scratch(2.0)
-        decks.deckA.load("B-side", DjSourceKind.EXPORT, stereo(4.0, 330.0))
-        assertNull(decks.deckA.scratchRate)
-        assertFalse(decks.deckA.playing)
-        assertEquals(0.0, decks.deckA.positionSec, 0.001)
-        // Tempo extremes: position advances at the set rate.
-        decks.deckA.tempoRate = 0.5
-        decks.deckA.play()
-        decks.crossfader = -1f
-        decks.renderBlock(SAMPLE_RATE * 2)
-        assertEquals(1.0, decks.deckA.positionSec, 0.03)
-        decks.deckA.tempoRate = 1.5
-        decks.renderBlock(SAMPLE_RATE)
-        assertEquals(2.5, decks.deckA.positionSec, 0.03)
-        // Eject resets name/kind/loop/cues; deck reusable after.
-        decks.deckA.hotCue(0)
-        decks.deckA.loopBeats(2.0)
-        decks.deckA.eject()
-        assertEquals("", decks.deckA.trackName)
-        assertNull(decks.deckA.sourceKind)
-        assertFalse(decks.deckA.loopOn)
-        assertTrue(decks.deckA.hotCues.all { it < 0 })
-        decks.deckA.load("again", DjSourceKind.CLIP, stereo(2.0))
-        decks.deckA.play()
-        assertTrue(rmsOf(decks.renderBlock(SAMPLE_RATE / 2)) > 0.01)
-        // renderBlock nonsense counts bounded.
-        assertEquals(0, decks.renderBlock(0).size)
-        assertEquals(0, decks.renderBlock(-100).size)
-        val capped = decks.renderBlock(Int.MAX_VALUE)
-        assertTrue(capped.size <= SAMPLE_RATE * 60 * 2)
-        assertTrue(capped.all { it.isFinite() })
+    fun wholeMixCaptureRulesAndRenderBounds() {
+        // Record Whole Mix only taps while the project plays.
+        val capture = MixCapture(SAMPLE_RATE)
+        assertFalse(capture.accepts(projectPlaying = true))
+        capture.start()
+        assertTrue(capture.accepts(projectPlaying = true))
+        assertFalse(capture.accepts(projectPlaying = false))
+        capture.addBlock(ShortArray(2048) { 8000 })
+        assertEquals(1024, capture.frames)
+        val mix = capture.stopToStereoFloat()
+        assertEquals(2048, mix.size)
+        assertFalse(capture.capturing)
+        assertFalse(capture.accepts(projectPlaying = true))
+        // Corrupt capture bounds cannot allocate nonsense.
+        val odd = MixCapture(sampleRate = -5, maxFrames = -10)
+        odd.start()
+        odd.addBlock(ShortArray(100) { 1000 })
+        assertTrue(odd.stopToStereoFloat().size <= 100)
+        // RenderSession nonsense counts / seeks stay safe.
+        val (project, audio) = smallSong()
+        val session = RenderSession(project, audio)
+        assertEquals(0, session.renderBlock(0).size)
+        assertEquals(0, session.renderBlock(-100).size)
+        val block = session.renderBlock(4096)
+        assertTrue(block.all { it.isFinite() })
+        session.seekStep(Double.NaN)
+        assertTrue(session.playheadStep.isFinite())
+        assertTrue(session.renderBlock(4096).all { it.isFinite() })
+        session.seekStep(1e12)
+        assertTrue(session.playheadStep.isFinite())
+        assertTrue(session.renderBlock(4096).all { it.isFinite() })
     }
+
 
     @Test
     fun slowThreeFourSongDifferentStorm400() {
@@ -413,11 +376,6 @@ class Deep328Round2Test {
             VocalGridRows.setBlockStartStep(project, clip, i * 48.0)
             project.vocalClips.add(clip)
         }
-        val decks = DjDecks()
-        decks.deckA.load("waltz", DjSourceKind.SONG,
-            Engine.renderProject(project, audio), project.bpm)
-        decks.deckB.loadMono("take", DjSourceKind.VOCAL, audio["take.wav"]!!)
-        decks.deckA.play(); decks.deckB.play()
         val random = Random(31337)
         val undo = mutableListOf(ProjectIO.save(project))
         var landed = 0
@@ -456,15 +414,16 @@ class Deep328Round2Test {
                     }
                 }
                 3 -> {
-                    val deck = decks.deck(random.nextInt(2))
-                    when (random.nextInt(5)) {
-                        0 -> deck.seekSeconds(random.nextDouble(0.0, 30.0))
-                        1 -> deck.setCueAt(random.nextDouble(0.0, 30.0))
-                        2 -> deck.hotCue(random.nextInt(4))
-                        3 -> deck.nudge(random.nextDouble(-0.1, 0.1))
-                        else -> deck.clearHotCue(random.nextInt(4))
+                    val row = project.vocalTracks[
+                        random.nextInt(project.vocalTracks.size)]
+                    row.volume = random.nextFloat() * 1.2f
+                    row.pan = random.nextFloat() * 2 - 1
+                    if (VocalMusicMatch.apply(project, row, row.preset,
+                            row.params).applied) {
+                        landed++
+                        while (row.effectStack.size > 3)
+                            VocalStack.removeLayer(row.effectStack, 0)
                     }
-                    landed++
                 }
                 4 -> {
                     if (project.vocalClips.isNotEmpty()) {
@@ -495,7 +454,8 @@ class Deep328Round2Test {
                     landed++
                 }
                 8 -> {
-                    val block = decks.renderBlock(8192)
+                    val block = Renderer.renderRange(project, 0.0,
+                        8192, audio)
                     assertTrue(block.all { it.isFinite() })
                     landed++
                 }
@@ -520,7 +480,6 @@ class Deep328Round2Test {
             }
         }
         assertTrue("waltz storm landed $landed", landed > 250)
-        decks.stopAll()
         val json = ProjectIO.save(project)
         assertEquals(json, ProjectIO.save(ProjectIO.load(json)))
         val full = Engine.renderProject(project, audio)

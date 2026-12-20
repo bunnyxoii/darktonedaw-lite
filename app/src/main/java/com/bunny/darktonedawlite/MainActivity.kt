@@ -73,10 +73,6 @@ import com.bunny.darktonedawlite.engine.TouchSelect
 import com.bunny.darktonedawlite.engine.VocalGridRows
 import com.bunny.darktonedawlite.engine.VocalClipEdit
 import com.bunny.darktonedawlite.engine.DistortionType
-import com.bunny.darktonedawlite.engine.DjDeck
-import com.bunny.darktonedawlite.engine.DjLibrary
-import com.bunny.darktonedawlite.engine.DjLibraryEntry
-import com.bunny.darktonedawlite.engine.DjSourceKind
 import com.bunny.darktonedawlite.engine.InstrumentCategory
 import com.bunny.darktonedawlite.engine.InstrumentId
 import com.bunny.darktonedawlite.engine.ChannelRows
@@ -357,7 +353,7 @@ class ExportFileProvider : ContentProvider() {
 class MainActivity : Activity() {
 
     companion object {
-        private const val VERSION = "3.29"
+        private const val VERSION = "3.30"
         private const val REQUEST_RECORD_AUDIO = 41
         private const val REQUEST_IMPORT_FILE = 42
         private const val REQUEST_CHOOSE_FOLDER = 43
@@ -375,12 +371,11 @@ class MainActivity : Activity() {
         VOCAL("Vocals"),
         LOOPS("Loops"),
         MIXER("Mixer"),
-        DJ("DJ Decks"),
         MENU("Project")
     }
 
     // ---- Project / UI state ----
-    private enum class ImportPurpose { ANY, AUDIO_CLIP, VOCAL_AUDIO, SAMPLE, MIDI, PROJECT_OR_ZIP, DJ_A, DJ_B }
+    private enum class ImportPurpose { ANY, AUDIO_CLIP, VOCAL_AUDIO, SAMPLE, MIDI, PROJECT_OR_ZIP }
 
     private lateinit var project: Project
     private lateinit var player: AudioPlayer
@@ -589,14 +584,6 @@ class MainActivity : Activity() {
     private var recordStatusText: TextView? = null
     private lateinit var bpmRowView: LinearLayout
     private lateinit var statusRowView: LinearLayout
-    /** Everything that is not the working screen (menu/transport/
-     *  BPM/tabs): hidden on the DJ Decks tab so the decks have the
-     *  whole screen, restored on every other tab. */
-    private val chromeViews = mutableListOf<View>()
-    private var djStatusText: TextView? = null
-    private var djDeckInfo = arrayOfNulls<TextView>(2)
-    private var djPlatters = arrayOfNulls<View>(2)
-    private var djTickRunning = false
     private var statusDismissed = false
     // v2.1 scroll law: manual scroll only, never auto-jump. Every
     // scroll view registers under a stable key; positions are saved
@@ -1262,8 +1249,6 @@ class MainActivity : Activity() {
             )
         }
         root.addView(menuBar)
-        chromeViews.clear()
-        chromeViews.add(menuBar)
 
         // Transport row 1: Play/Stop, Pattern/Song mode, record-arm.
         playButton = btn("Play", 20f) { togglePlay() }
@@ -1287,7 +1272,6 @@ class MainActivity : Activity() {
             LinearLayout.LayoutParams(0, dp(64), 1f).apply { setMargins(dp(3), 0, dp(3), 0) }
         )
         root.addView(transportRow)
-        chromeViews.add(transportRow)
 
         // Transport row 2: BPM and pattern picker, reachable from everywhere.
         val bpmDown = btn("BPM −", 17f) { changeBpm(-1) }
@@ -1328,7 +1312,6 @@ class MainActivity : Activity() {
         })
         bpmRowView = bpmRow
         root.addView(bpmRow)
-        chromeViews.add(bpmRow)
 
         // Tab bar: one tap to every main area, including Loops.
         val tabsRow = LinearLayout(this)
@@ -1352,7 +1335,6 @@ class MainActivity : Activity() {
         tabsScroll.addView(tabsRow)
         preserveScroll(tabsScroll, "root:tabs")
         root.addView(tabsScroll)
-        chromeViews.add(tabsScroll)
 
         contentFrame = FrameLayout(this)
         contentFrame.background = screenBackground()
@@ -1441,33 +1423,11 @@ class MainActivity : Activity() {
         if (currentTab == Tab.KEYS && tab != Tab.KEYS) {
             keyboardView?.releaseAll()
         }
-        // Leaving the DJ Decks finishes a DJ mix recording and
-        // saves it, exactly like tapping Stop — it never stays
-        // half-open to silently resume on the next visit. A
-        // project whole-mix recording is not touched by DJ trips.
-        if (currentTab == Tab.DJ && tab != Tab.DJ &&
-            ::player.isInitialized && player.mixCapturing &&
-            player.mixCaptureForDjDecks
-        ) {
-            saveDjMix(player.stopMixCapture())
-        }
         currentTab = tab
-        // DJ Decks isolation: decks sound, project untouched,
-        // everything else away. Leaving pauses the decks.
-        if (::player.isInitialized) player.setDjActive(tab == Tab.DJ)
-        val djMode = tab == Tab.DJ
-        for (chrome in chromeViews) {
-            chrome.visibility = if (djMode) View.GONE else View.VISIBLE
-        }
         if (::statusRowView.isInitialized) {
-            statusRowView.visibility = when {
-                djMode -> View.GONE
-                keyboardPanelOpen || statusDismissed -> View.GONE
-                else -> View.VISIBLE
-            }
-        }
-        if (::keyboardPanel.isInitialized && djMode) {
-            keyboardPanel.visibility = View.GONE
+            statusRowView.visibility =
+                if (keyboardPanelOpen || statusDismissed) View.GONE
+                else View.VISIBLE
         }
         for ((eachTab, button) in tabButtons) {
             setButtonActive(button, eachTab == tab)
@@ -1494,7 +1454,6 @@ class MainActivity : Activity() {
             Tab.LOOPS -> buildLoopsTab()
             Tab.VOCAL -> buildVocalTab()
             Tab.MIXER -> buildMixerTab()
-            Tab.DJ -> buildDjTab()
             Tab.MENU -> buildMenuTab()
         }
         contentFrame.removeAllViews()
@@ -6254,17 +6213,17 @@ class MainActivity : Activity() {
             }
             "View" -> showChoice("View", listOf(
                 "Pattern (channel rack)", "Keys", "Piano Roll", "Playlist",
-                "Instruments", "Effects", "Vocals", "Loops", "Mixer", "DJ Decks", "Project",
+                "Instruments", "Effects", "Vocals", "Loops", "Mixer", "Project",
                 "Theme: ${DarkColors.themeName}", "Pop-up keyboard on/off"
             )) { index ->
                 when (index) {
-                    11 -> showChoice("Choose the look", DarkColors.THEMES) { themeIndex ->
+                    10 -> showChoice("Choose the look", DarkColors.THEMES) { themeIndex ->
                         DarkColors.applyTheme(DarkColors.THEMES[themeIndex])
                         savePreferences()
                         rebuildUi()
                         setStatus("Look changed to ${DarkColors.themeName}.")
                     }
-                    12 -> toggleKeyboardPanel()
+                    11 -> toggleKeyboardPanel()
                     else -> showTab(Tab.values()[index])
                 }
             }
@@ -13583,458 +13542,6 @@ class MainActivity : Activity() {
     // Mixer tab
     // =====================================================================
 
-    // =====================================================================
-    // DJ Decks: dedicated tab, everything else away. Decks play the
-    // user's own audio (song render/exports/vocals/samples/clips/
-    // recent/files) — free Android has no synth to play, and the
-    // project is never touched by anything here.
-    // =====================================================================
-
-    private fun djSlider(
-        name: String, initialPercent: Int,
-        formatValue: (Int) -> String, onChange: (Int) -> Unit
-    ): LinearLayout {
-        val layout = LinearLayout(this)
-        layout.orientation = LinearLayout.HORIZONTAL
-        layout.gravity = Gravity.CENTER_VERTICAL
-        layout.addView(label(name, 15f),
-            LinearLayout.LayoutParams(dp(74), ViewGroup.LayoutParams.WRAP_CONTENT))
-        val valueLabel = label(formatValue(initialPercent.coerceIn(0, 100)), 14f)
-        valueLabel.gravity = Gravity.END
-        val seek = SeekBar(this)
-        seek.max = 100
-        seek.progress = initialPercent.coerceIn(0, 100)
-        seek.minHeight = dp(48)
-        seek.progressTintList = ColorStateList.valueOf(DarkColors.ACCENT)
-        seek.thumbTintList = ColorStateList.valueOf(DarkColors.PURPLE_BRIGHT)
-        seek.progressBackgroundTintList =
-            ColorStateList.valueOf(DarkColors.ACCENT_SOFT)
-        seek.setPadding(dp(12), dp(12), dp(12), dp(12))
-        seek.setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
-            override fun onProgressChanged(seekBar: SeekBar?, progress: Int, fromUser: Boolean) {
-                valueLabel.text = formatValue(progress)
-                if (fromUser) onChange(progress)
-            }
-            override fun onStartTrackingTouch(seekBar: SeekBar?) {}
-            override fun onStopTrackingTouch(seekBar: SeekBar?) {}
-        })
-        layout.addView(seek, LinearLayout.LayoutParams(0, dp(48), 1f))
-        layout.addView(valueLabel,
-            LinearLayout.LayoutParams(dp(64), ViewGroup.LayoutParams.WRAP_CONTENT))
-        return layout
-    }
-
-    private fun djDeckInfoText(deck: DjDeck): String {
-        if (!deck.loaded) return "Deck ${deck.label}: empty — tap Load."
-        val bpmText = if (deck.effectiveBpm > 0)
-            " • ${"%.1f".format(deck.effectiveBpm)} BPM" else ""
-        val loopText = if (deck.loopOn) " • LOOP" else ""
-        val state = if (deck.playing) "▶" else "❚❚"
-        return "$state Deck ${deck.label}: ${deck.trackName} " +
-            "(${deck.sourceKind?.plainWords ?: ""}) " +
-            "${"%.1f".format(deck.positionSec)}s / " +
-            "${"%.1f".format(deck.durationSec)}s$bpmText$loopText"
-    }
-
-    private fun djSay(message: String) {
-        djStatusText?.text = message
-        setStatus(message)
-    }
-
-    /** Save a finished DJ mix recording to exports (Stop or Exit). */
-    private fun saveDjMix(mix: FloatArray) {
-        if (mix.isEmpty()) {
-            djSay("Nothing was recorded — play a deck first.")
-            return
-        }
-        Thread({
-            try {
-                val file = File(exportsDir(),
-                    "dj-mix-${System.currentTimeMillis() / 1000}.wav")
-                file.writeBytes(EngineBridge.writeWav(mix, 2))
-                handler.post {
-                    djSay("DJ mix saved to exports as ${file.name}. " +
-                        "Your song project is untouched.")
-                }
-            } catch (e: Exception) {
-                handler.post { djSay("Mix could not be saved: ${e.message}") }
-            }
-        }, "darktone-dj-mix").apply { isDaemon = true }.start()
-    }
-
-    private fun buildDjTab(): View {
-        val decks = player.djDecks
-        val root = LinearLayout(this)
-        root.orientation = LinearLayout.VERTICAL
-        root.background = screenBackground()
-        root.setPadding(dp(8), dp(8), dp(8), dp(8))
-
-        // Exit at the very top; everything else is away.
-        val exitButton = btn("✕ Exit DJ Decks", 18f) { showTab(Tab.PATTERN) }
-        exitButton.contentDescription = "Exit DJ Decks, back to your song"
-        val title = label("DJ Decks", 22f, bold = true)
-        title.gravity = Gravity.CENTER
-        val recordButton = btn(
-            if (player.mixCapturing) "■ Stop mix recording" else "● Record mix", 16f
-        ) { button ->
-            if (player.mixCapturing) {
-                val mix = player.stopMixCapture()
-                button.text = "● Record mix"
-                saveDjMix(mix)
-            } else {
-                player.startMixCapture()
-                button.text = "■ Stop mix recording"
-                djSay("Recording your DJ mix — tap again to save it to exports.")
-            }
-        }
-        root.addView(weightedButtonRow(60,
-            exitButton to 1.2f, title to 1f, recordButton to 1.2f))
-        val status = label(
-            "Your song project is untouched here. Load your own " +
-                "songs, vocals, samples, clips or exports onto the decks.",
-            15f)
-        status.setTextColor(DarkColors.MUTED)
-        djStatusText = status
-        root.addView(status)
-
-        // Controls at the top: one panel per deck.
-        val controlsRow = LinearLayout(this)
-        controlsRow.orientation = LinearLayout.HORIZONTAL
-        for (index in 0..1) {
-            controlsRow.addView(buildDjDeckPanel(index),
-                LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
-                    .apply { setMargins(dp(3), 0, dp(3), 0) })
-        }
-        val controlsScroll = ScrollView(this)
-        controlsScroll.addView(controlsRow)
-        preserveScroll(controlsScroll, "tab:DJ-controls")
-        root.addView(controlsScroll,
-            LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f))
-
-        // Crossfader + master between controls and turntables.
-        root.addView(djSlider("Crossfader",
-            ((decks.crossfader + 1f) * 50).toInt(),
-            { p -> when {
-                p < 45 -> "◀ A"; p > 55 -> "B ▶"; else -> "A+B"
-            } }) { p -> decks.crossfader = p / 50f - 1f })
-        root.addView(djSlider("Master",
-            (decks.masterVolume / 1.5f * 100).toInt(),
-            { p -> "${(p * 1.5).toInt()}%" }) { p ->
-            decks.masterVolume = p / 100f * 1.5f
-        })
-
-        // Two turntables at the bottom: drag a platter to scratch.
-        val plattersRow = LinearLayout(this)
-        plattersRow.orientation = LinearLayout.HORIZONTAL
-        for (index in 0..1) {
-            val platter = DjPlatterView(index)
-            djPlatters[index] = platter
-            plattersRow.addView(platter,
-                LinearLayout.LayoutParams(0, dp(250), 1f)
-                    .apply { setMargins(dp(4), dp(4), dp(4), dp(4)) })
-        }
-        root.addView(plattersRow)
-        startDjTick()
-        return root
-    }
-
-    private fun buildDjDeckPanel(index: Int): LinearLayout {
-        val decks = player.djDecks
-        val deck = decks.deck(index)
-        val other = decks.deck(1 - index)
-        val column = LinearLayout(this)
-        column.orientation = LinearLayout.VERTICAL
-        column.setPadding(dp(4), dp(4), dp(4), dp(4))
-        val info = label(djDeckInfoText(deck), 15f, bold = true)
-        djDeckInfo[index] = info
-        column.addView(info)
-        column.addView(weightedButtonRow(56,
-            btn("Load…", 16f) { showDjLoadMenu(index) } to 1f,
-            btn("Eject", 16f) {
-                deck.eject(); refreshContent()
-                djSay("Deck ${deck.label} emptied. Your song is untouched.")
-            } to 0.7f))
-        column.addView(weightedButtonRow(60,
-            btn(if (deck.playing) "❚❚ Pause" else "▶ Play", 17f) { button ->
-                if (deck.togglePlay() || deck.playing) {
-                    button.text = "❚❚ Pause"
-                } else {
-                    button.text = "▶ Play"
-                    if (!deck.loaded) djSay("Load a track on Deck ${deck.label} first.")
-                }
-                djDeckInfo[index]?.text = djDeckInfoText(deck)
-            } to 1f,
-            btn("Cue", 17f) {
-                deck.cue(); refreshContent()
-                djSay("Deck ${deck.label} cue at ${"%.1f".format(deck.positionSec)}s.")
-            } to 0.8f,
-            btn("Sync", 17f) {
-                djSay(deck.syncTo(other)); refreshContent()
-            } to 0.8f))
-        column.addView(weightedButtonRow(52,
-            btn("Loop 1", 15f) { deck.loopBeats(1.0); refreshContent() } to 1f,
-            btn("Loop 2", 15f) { deck.loopBeats(2.0); refreshContent() } to 1f,
-            btn("Loop 4", 15f) { deck.loopBeats(4.0); refreshContent() } to 1f,
-            btn("Loop off", 15f) { deck.exitLoop(); refreshContent() } to 1f))
-        column.addView(weightedButtonRow(52,
-            btn("Cue 1", 15f) { deck.hotCue(0); djSay("Deck ${deck.label} hot cue 1.") } to 1f,
-            btn("Cue 2", 15f) { deck.hotCue(1); djSay("Deck ${deck.label} hot cue 2.") } to 1f,
-            btn("Cue 3", 15f) { deck.hotCue(2); djSay("Deck ${deck.label} hot cue 3.") } to 1f,
-            btn("Cue 4", 15f) { deck.hotCue(3); djSay("Deck ${deck.label} hot cue 4.") } to 1f))
-        column.addView(weightedButtonRow(52,
-            btn("◀◀", 16f) { deck.seekSeconds(deck.positionSec - 10.0) } to 0.7f,
-            btn("BPM −", 15f) {
-                deck.bpm = (deck.bpm - 1.0).coerceAtLeast(0.0); refreshContent()
-            } to 1f,
-            btn("BPM +", 15f) {
-                deck.bpm = (if (deck.bpm > 0) deck.bpm else 119.0) + 1.0
-                refreshContent()
-            } to 1f,
-            btn("▶▶", 16f) { deck.seekSeconds(deck.positionSec + 10.0) } to 0.7f))
-        column.addView(djSlider("Tempo",
-            ((deck.tempoRate - 0.5) * 100).toInt(),
-            { p -> "${p + 50}%" }) { p -> deck.tempoRate = 0.5 + p / 100.0 })
-        column.addView(djSlider("Pitch",
-            ((deck.pitchSemitones + 12.0) / 24.0 * 100).toInt(),
-            { p -> "${(p * 24 / 100 - 12)} st" }) { p ->
-            deck.pitchSemitones = p / 100.0 * 24.0 - 12.0
-        })
-        column.addView(djSlider("Volume",
-            (deck.volume / 1.5f * 100).toInt(),
-            { p -> "${(p * 1.5).toInt()}%" }) { p ->
-            deck.volume = p / 100f * 1.5f
-        })
-        column.addView(djSlider("EQ low",
-            ((deck.eqLow + 1f) * 50).toInt(),
-            { p -> "${p * 2 - 100}" }) { p -> deck.eqLow = p / 50f - 1f })
-        column.addView(djSlider("EQ mid",
-            ((deck.eqMid + 1f) * 50).toInt(),
-            { p -> "${p * 2 - 100}" }) { p -> deck.eqMid = p / 50f - 1f })
-        column.addView(djSlider("EQ high",
-            ((deck.eqHigh + 1f) * 50).toInt(),
-            { p -> "${p * 2 - 100}" }) { p -> deck.eqHigh = p / 50f - 1f })
-        column.addView(djSlider("Filter",
-            ((deck.filter + 1f) * 50).toInt(),
-            { p -> when {
-                p < 45 -> "dark"; p > 55 -> "thin"; else -> "off"
-            } }) { p -> deck.filter = p / 50f - 1f })
-        return column
-    }
-
-    private fun startDjTick() {
-        if (djTickRunning) return
-        djTickRunning = true
-        handler.post(object : Runnable {
-            override fun run() {
-                if (currentTab != Tab.DJ) {
-                    djTickRunning = false
-                    return
-                }
-                for (index in 0..1) {
-                    djDeckInfo[index]?.text =
-                        djDeckInfoText(player.djDecks.deck(index))
-                    djPlatters[index]?.invalidate()
-                }
-                handler.postDelayed(this, 200)
-            }
-        })
-    }
-
-    /** Load menu: own song/exports/vocals/samples/clips/recent/file. */
-    private fun showDjLoadMenu(index: Int) {
-        val deck = player.djDecks.deck(index)
-        val labels = mutableListOf<String>()
-        val actions = mutableListOf<() -> Unit>()
-        labels.add("Your song \"${project.name}\" (rendered, project untouched)")
-        actions.add {
-            djSay("Rendering your song for Deck ${deck.label}…")
-            Thread({
-                try {
-                    loadMediaCache()
-                    val stereo = Engine.renderProject(
-                        project, vocalAudio, clipAudio, sampleAudio, bundledSamples)
-                    handler.post {
-                        val problem = deck.load(
-                            project.name, DjSourceKind.SONG, stereo, project.bpm)
-                        if (currentTab == Tab.DJ) refreshContent()
-                        djSay(problem ?: "Deck ${deck.label}: your song is on the " +
-                            "turntable. The project itself is untouched.")
-                    }
-                } catch (e: Exception) {
-                    handler.post { djSay("Song could not be rendered: ${e.message}") }
-                }
-            }, "darktone-dj-song").apply { isDaemon = true }.start()
-        }
-        val entries = mutableListOf<DjLibraryEntry>()
-        exportsDir().listFiles()?.filter {
-            it.isFile && it.name.lowercase().endsWith(".wav")
-        }?.forEach { entries.add(DjLibraryEntry(it.name, DjSourceKind.EXPORT, it.absolutePath)) }
-        vocalAudio.keys.forEach {
-            entries.add(DjLibraryEntry(it, DjSourceKind.VOCAL, it)) }
-        sampleAudio.keys.forEach {
-            entries.add(DjLibraryEntry(it, DjSourceKind.SAMPLE, it)) }
-        clipAudio.keys.forEach {
-            entries.add(DjLibraryEntry(it, DjSourceKind.CLIP, it)) }
-        saveLoadFolders.allRecents().filter { recent ->
-            val name = recent.label.lowercase()
-            listOf(".wav", ".mp3", ".m4a", ".ogg", ".flac").any { name.endsWith(it) }
-        }.forEach {
-            entries.add(DjLibraryEntry(it.label, DjSourceKind.RECENT, it.uri)) }
-        for (entry in DjLibrary.tidy(entries)) {
-            labels.add(DjLibrary.describe(entry))
-            actions.add { loadDjEntry(index, entry) }
-        }
-        labels.add("Pick a file from your phone…")
-        actions.add {
-            pickImportFile(if (index == 0) ImportPurpose.DJ_A else ImportPurpose.DJ_B)
-        }
-        showChoice("Load onto Deck ${deck.label}", labels) { picked ->
-            actions.getOrNull(picked)?.invoke()
-        }
-    }
-
-    private fun loadDjEntry(index: Int, entry: DjLibraryEntry) {
-        val deck = player.djDecks.deck(index)
-        when (entry.kind) {
-            DjSourceKind.VOCAL -> {
-                val mono = vocalAudio[entry.key]
-                val problem = if (mono == null) "That vocal is not loaded any more."
-                    else deck.loadMono(entry.name, entry.kind, mono)
-                if (currentTab == Tab.DJ) refreshContent()
-                djSay(problem ?: "Deck ${deck.label}: ${entry.name} loaded.")
-            }
-            DjSourceKind.SAMPLE -> {
-                val mono = sampleAudio[entry.key]
-                val problem = if (mono == null) "That sample is not loaded any more."
-                    else deck.loadMono(entry.name, entry.kind, mono)
-                if (currentTab == Tab.DJ) refreshContent()
-                djSay(problem ?: "Deck ${deck.label}: ${entry.name} loaded.")
-            }
-            DjSourceKind.CLIP -> {
-                val stereo = clipAudio[entry.key]
-                val problem = if (stereo == null) "That clip is not loaded any more."
-                    else deck.load(entry.name, entry.kind, stereo)
-                if (currentTab == Tab.DJ) refreshContent()
-                djSay(problem ?: "Deck ${deck.label}: ${entry.name} loaded.")
-            }
-            DjSourceKind.EXPORT -> {
-                djSay("Loading ${entry.name} onto Deck ${deck.label}…")
-                Thread({
-                    try {
-                        val stereo = AudioTools.decodeWavToStereo48k(
-                            File(entry.key).readBytes())
-                        handler.post {
-                            val problem = deck.load(entry.name, entry.kind, stereo)
-                            if (currentTab == Tab.DJ) refreshContent()
-                            djSay(problem ?: "Deck ${deck.label}: ${entry.name} loaded.")
-                        }
-                    } catch (e: Exception) {
-                        handler.post { djSay("That export could not be loaded: ${e.message}") }
-                    }
-                }, "darktone-dj-export").apply { isDaemon = true }.start()
-            }
-            DjSourceKind.RECENT -> {
-                importFromUri(Uri.parse(entry.key),
-                    if (index == 0) ImportPurpose.DJ_A else ImportPurpose.DJ_B)
-            }
-            else -> djSay("That cannot be loaded onto a deck.")
-        }
-    }
-
-    /** One turntable: spinning vinyl, drag in a circle to scratch. */
-    private inner class DjPlatterView(private val deckIndex: Int) : View(this@MainActivity) {
-        private val paint = Paint(Paint.ANTI_ALIAS_FLAG)
-        private var lastAngle = 0.0
-        private var lastTimeMs = 0L
-        private var touching = false
-
-        init {
-            contentDescription = "Turntable ${if (deckIndex == 0) "A" else "B"}. " +
-                "Drag in a circle to scratch."
-        }
-
-        override fun onDraw(canvas: Canvas) {
-            super.onDraw(canvas)
-            val deck = player.djDecks.deck(deckIndex)
-            val cx = width / 2f
-            val cy = height / 2f
-            val radius = minOf(width, height) / 2f - dp(6)
-            if (radius <= 0) return
-            paint.style = Paint.Style.FILL
-            paint.color = DarkColors.PANEL_DARK
-            canvas.drawCircle(cx, cy, radius, paint)
-            paint.style = Paint.Style.STROKE
-            paint.strokeWidth = dp(3).toFloat()
-            paint.color = if (deck.playing) DarkColors.PURPLE_BRIGHT else DarkColors.PURPLE
-            canvas.drawCircle(cx, cy, radius, paint)
-            paint.strokeWidth = dp(1).toFloat()
-            paint.color = DarkColors.ACCENT_SOFT
-            for (ring in 1..4) {
-                canvas.drawCircle(cx, cy, radius * (0.55f + ring * 0.1f), paint)
-            }
-            // Marker: one revolution = 1.8 s at normal speed (33 rpm).
-            val angle = deck.positionSec / 1.8 * 2.0 * Math.PI
-            val markerX = cx + (kotlin.math.cos(angle) * radius * 0.88).toFloat()
-            val markerY = cy + (kotlin.math.sin(angle) * radius * 0.88).toFloat()
-            paint.style = Paint.Style.FILL
-            paint.color = DarkColors.PLAYHEAD
-            canvas.drawCircle(markerX, markerY, dp(7).toFloat(), paint)
-            paint.color = DarkColors.PURPLE
-            canvas.drawCircle(cx, cy, radius * 0.34f, paint)
-            paint.color = DarkColors.TEXT
-            paint.textAlign = Paint.Align.CENTER
-            paint.textSize = dp(20).toFloat()
-            paint.typeface = Typeface.DEFAULT_BOLD
-            canvas.drawText(deck.label, cx, cy + dp(7), paint)
-            paint.textSize = dp(12).toFloat()
-            paint.typeface = Typeface.DEFAULT
-            val name = if (deck.loaded) deck.trackName else "empty"
-            canvas.drawText(name.take(22), cx, cy + radius * 0.52f, paint)
-        }
-
-        override fun onTouchEvent(event: MotionEvent): Boolean {
-            val deck = player.djDecks.deck(deckIndex)
-            val cx = width / 2.0
-            val cy = height / 2.0
-            val angle = kotlin.math.atan2(event.y - cy, event.x - cx)
-            when (event.actionMasked) {
-                MotionEvent.ACTION_DOWN -> {
-                    touching = true
-                    lastAngle = angle
-                    lastTimeMs = event.eventTime
-                    parent?.requestDisallowInterceptTouchEvent(true)
-                    if (deck.loaded) deck.scratch(0.0)
-                }
-                MotionEvent.ACTION_MOVE -> {
-                    if (!touching) return true
-                    var delta = angle - lastAngle
-                    while (delta > Math.PI) delta -= 2 * Math.PI
-                    while (delta < -Math.PI) delta += 2 * Math.PI
-                    val dt = (event.eventTime - lastTimeMs) / 1000.0
-                    if (dt > 0.001 && deck.loaded) {
-                        // 33 rpm = 3.49 rad/s at normal speed.
-                        deck.scratch((delta / dt) / 3.49)
-                    }
-                    lastAngle = angle
-                    lastTimeMs = event.eventTime
-                    invalidate()
-                }
-                MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
-                    touching = false
-                    deck.scratch(null)
-                    parent?.requestDisallowInterceptTouchEvent(false)
-                    performClick()
-                }
-            }
-            return true
-        }
-
-        override fun performClick(): Boolean {
-            super.performClick()
-            return true
-        }
-    }
-
     private fun buildMixerTab(): View {
         val views = mutableListOf<View>()
         views.add(label("Mixer — pattern \"${pattern.name}\"", 20f, bold = true))
@@ -15532,14 +15039,6 @@ class MainActivity : Activity() {
                 val clip = addImportedAsClip(displayName, stereo)
                 showClipEditor(clip)
             }
-            ImportPurpose.DJ_A, ImportPurpose.DJ_B -> {
-                val index = if (purpose == ImportPurpose.DJ_A) 0 else 1
-                val deck = player.djDecks.deck(index)
-                val problem = deck.load(displayName, DjSourceKind.FILE, stereo)
-                if (currentTab == Tab.DJ) refreshContent()
-                setStatus(problem ?: "Deck ${deck.label}: \"$displayName\" loaded. " +
-                    "Your song project is untouched.")
-            }
             else -> showAudioImportChoices(displayName, stereo, seconds)
         }
     }
@@ -16870,6 +16369,9 @@ class MainActivity : Activity() {
         column.addView(label("About DarkToneDAW Lite", 20f, bold = true))
         val text = label(
             "DarkToneDAW Lite (version $VERSION)\n\n" +
+                "New in 3.30: DJ Decks were removed from this free " +
+                "edition. Everything else is the same, and your songs " +
+                "load exactly as before.\n\n" +
                 "FREE DAW for Android — a music maker for goth, industrial and hellektro, " +
                 "designed for very low-performance phones: tiny, offline, no account, " +
                 "no subscription, no ads. Made to be easy to use: " +

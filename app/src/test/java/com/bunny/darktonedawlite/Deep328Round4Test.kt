@@ -8,8 +8,8 @@ import kotlin.random.Random
 
 /**
  * Deep test round 4 for 3.28: fresh combination — export WAV
- * decoded back onto a deck like the Load menu does, every deck
- * source kind in one set, a 6/8 song edited end-to-end (clip
+ * decoded back and checked, stems/MIDI, a 6/8 song edited
+ * end-to-end (clip
  * paste modes, delete-close-gap, own effects, match, pitcher,
  * bake, undo, stems, MIDI), and a different-seed 300-op storm.
  */
@@ -21,7 +21,7 @@ class Deep328Round4Test {
         }
 
     @Test
-    fun exportWavBackOntoDeckAndEveryKindSet() {
+    fun exportWavDecodeRoundTripAndStems() {
         val project = Project(name = "Deep328 Export", bpm = 136.0)
         val pattern = project.patterns[0]
         for (s in 0 until 32 step 4)
@@ -40,51 +40,25 @@ class Deep328Round4Test {
         VocalGridRows.setBlockStartStep(project, clip, 0.0)
         project.vocalClips.add(clip)
         val before = ProjectIO.save(project)
-        // Export WAV -> decode like the DJ Load menu -> deck A.
+        // Export WAV -> decode it back, like loading an export.
         val exported = Engine.renderProject(project, audio)
         val wavBytes = WavIO.write(exported)
         val decoded = AudioTools.decodeWavToStereo48k(wavBytes)
         assertTrue(decoded.isNotEmpty())
         assertTrue(decoded.all { it.isFinite() })
-        val decks = DjDecks()
-        assertNull(decks.deckA.load("dj-mix.wav", DjSourceKind.EXPORT,
-            decoded, project.bpm))
-        // Every other kind through the same set, both decks.
-        val kinds = listOf(
-            DjSourceKind.SONG to exported,
-            DjSourceKind.CLIP to exported.copyOf(SAMPLE_RATE * 4),
-            DjSourceKind.RECENT to decoded.copyOf(SAMPLE_RATE * 4),
-            DjSourceKind.FILE to decoded.copyOf(SAMPLE_RATE * 4))
-        decks.deckA.play()
-        for ((kind, samples) in kinds) {
-            assertNull(decks.deckB.load("kind", kind, samples, 136.0))
-            decks.deckB.play()
-            decks.deckB.syncTo(decks.deckA)
-            decks.crossfader = 0.5f
-            val block = decks.renderBlock(SAMPLE_RATE)
-            assertTrue("$kind finite", block.all { it.isFinite() })
-            assertTrue("$kind non-silent", rmsOf(block) > 0.005)
-        }
-        for (kind in listOf(DjSourceKind.VOCAL, DjSourceKind.SAMPLE)) {
-            assertNull(decks.deckB.loadMono("mono", kind, audio["take.wav"]!!))
-            decks.deckB.play()
-            val block = decks.renderBlock(SAMPLE_RATE / 2)
-            assertTrue(block.all { it.isFinite() })
-            assertTrue(rmsOf(block) > 0.005)
-        }
-        decks.stopAll()
-        assertFalse(decks.deckA.playing)
-        assertFalse(decks.deckB.playing)
+        assertTrue("decoded export non-silent", rmsOf(decoded) > 0.005)
+        assertTrue(Engine.renderMusicStem(project, audio)
+            .all { it.isFinite() })
+        assertTrue(Engine.renderVocalStem(project, audio)
+            .all { it.isFinite() })
+        val midi = MidiExport.exportSong(project)
+        assertTrue(MidiImport.parse(midi).tracks.isNotEmpty())
         assertEquals(before, ProjectIO.save(project))
-        // Empty song rendered onto a deck: loads, plays silence, safe.
+        // Empty song: renders silence, saves/loads, no crash.
         val emptyRender = Engine.renderProject(
             Project(name = "Empty", bpm = 120.0), emptyMap())
-        assertNull(decks.deckA.load("Empty", DjSourceKind.SONG, emptyRender))
-        assertTrue(decks.deckA.play())
-        val silent = decks.renderBlock(SAMPLE_RATE / 2)
-        assertTrue(silent.all { it.isFinite() })
+        assertTrue(emptyRender.all { it.isFinite() })
     }
-
     @Test
     fun sixEightSongEditedEndToEnd() {
         val project = Project(name = "Deep328 SixEight", bpm = 92.0)
@@ -185,7 +159,7 @@ class Deep328Round4Test {
     }
 
     @Test
-    fun differentSeedStorm300WithDj() {
+    fun differentSeedStorm300() {
         val project = Project(name = "Deep328 Storm4", bpm = 158.0)
         project.patterns.clear()
         val loops = Loops.library()
@@ -202,11 +176,6 @@ class Deep328Round4Test {
             VocalGridRows.setBlockStartStep(project, clip, i * 32.0)
             project.vocalClips.add(clip)
         }
-        val decks = DjDecks()
-        decks.deckA.load("storm", DjSourceKind.SONG,
-            Engine.renderProject(project, audio), project.bpm)
-        decks.deckB.loadMono("take", DjSourceKind.VOCAL, audio["take.wav"]!!)
-        decks.deckA.play(); decks.deckB.play()
         val random = Random(424242)
         var landed = 0
         repeat(300) { i ->
@@ -228,21 +197,19 @@ class Deep328Round4Test {
                             random.nextFloat() * 1.5f).ok) landed++
                 }
                 2 -> {
-                    val deck = decks.deck(random.nextInt(2))
-                    when (random.nextInt(5)) {
-                        0 -> deck.togglePlay()
-                        1 -> deck.cue()
-                        2 -> deck.loopBeats(
-                            listOf(1.0, 2.0, 4.0)[random.nextInt(3)])
-                        3 -> deck.scratch(if (random.nextBoolean())
-                            random.nextDouble(-2.0, 2.0) else null)
-                        else -> deck.seekFraction(random.nextDouble())
-                    }
-                    landed++
+                    val pattern = project.patterns[
+                        random.nextInt(project.patterns.size)]
+                    val state = StepInputState(
+                        channelIndex = random.nextInt(
+                            pattern.channels.size),
+                        step = random.nextInt(32))
+                    if (state.writeKey(pattern,
+                            36 + random.nextInt(48),
+                            random.nextFloat())) landed++
                 }
                 3 -> {
-                    decks.crossfader = random.nextFloat() * 2 - 1
-                    decks.masterVolume = random.nextFloat() * 1.5f
+                    project.masterVolume = random.nextFloat() * 1.2f
+                    project.swing = random.nextFloat() * 0.3f
                     landed++
                 }
                 4 -> {
@@ -279,7 +246,8 @@ class Deep328Round4Test {
                     landed++
                 }
                 else -> {
-                    val block = decks.renderBlock(4096)
+                    val block = Renderer.renderRange(project, 0.0,
+                        4096, audio)
                     assertTrue(block.all { it.isFinite() })
                     landed++
                 }
@@ -289,12 +257,9 @@ class Deep328Round4Test {
             if (i % 100 == 99) {
                 assertTrue(Renderer.renderRange(project, 0.0,
                     SAMPLE_RATE, audio).all { it.isFinite() })
-                for (deck in listOf(decks.deckA, decks.deckB))
-                    assertTrue(deck.positionFrames.isFinite())
             }
         }
         assertTrue("storm4 landed $landed", landed > 200)
-        decks.stopAll()
         val json = ProjectIO.save(project)
         assertEquals(json, ProjectIO.save(ProjectIO.load(json)))
         assertTrue(Engine.renderProject(project, audio)

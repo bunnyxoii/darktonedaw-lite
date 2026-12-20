@@ -31,30 +31,19 @@ class MixCapture(
     var capturing: Boolean = false
         private set
 
-    /**
-     * True when this recording was started on the DJ Decks.
-     * A DJ mix must only ever contain the decks, and a project
-     * whole-mix only the project: leaving the decks (or entering
-     * them) pauses capture instead of silently recording the
-     * other thing into the same file.
-     */
-    var forDjDecks: Boolean = false
-        private set
-
-    /** Should the audio loop tap this block into the recording? */
-    fun accepts(djActive: Boolean, projectPlaying: Boolean): Boolean =
-        capturing && if (forDjDecks) djActive
-            else projectPlaying && !djActive
+    /** Should the audio loop tap this block into the recording?
+     *  Only while the project itself is playing. */
+    fun accepts(projectPlaying: Boolean): Boolean =
+        capturing && projectPlaying
 
     val seconds: Int get() = if (sampleRate > 0) frames / sampleRate else 0
     val isFull: Boolean get() = frames >= maxFrames
 
-    fun start(forDjDecks: Boolean = false) {
+    fun start() {
         synchronized(chunks) {
             chunks.clear()
             frames = 0
             capturing = true
-            this.forDjDecks = forDjDecks
         }
     }
 

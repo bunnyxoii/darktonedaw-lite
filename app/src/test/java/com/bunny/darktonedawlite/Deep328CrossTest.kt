@@ -62,80 +62,24 @@ class Deep328CrossTest {
         return clip
     }
 
-    // ---- CryptWave 1/5/6: DJ exit scratch/bend, cue-at-end loop, BPM NaN ----
-
-    @Test
-    fun djExitClearsScratchAndCueAtEndLoops() {
-        val decks = DjDecks()
-        decks.deckA.load("A", DjSourceKind.SONG, stereo(8.0), 120.0)
-        decks.deckA.play()
-        decks.deckA.scratch(2.0)
-        decks.stopAll()
-        assertNull("scratch cleared on exit", decks.deckA.scratchRate)
-        assertFalse(decks.deckA.playing)
-        finite(decks.renderBlock(4096), "silent after exit")
-        assertEquals(0.0, rmsOf(decks.renderBlock(4096)), 0.0001)
-
-        // Cue at the exact end + loop on + play must wrap, not spin silent.
-        val d2 = DjDecks()
-        d2.deckA.load("A", DjSourceKind.SONG, stereo(4.0), 120.0)
-        d2.crossfader = -1f
-        assertTrue(d2.deckA.setLoop(0.0, 4.0))
-        d2.deckA.seekSeconds(4.0)
-        d2.deckA.cue() // paused: cue here, at the end
-        assertTrue(d2.deckA.play())
-        val out = d2.renderBlock(SAMPLE_RATE)
-        finite(out, "cue-at-end loop")
-        assertTrue("cue-at-end loop audible rms=${rmsOf(out)}", rmsOf(out) > 0.003)
-        assertTrue(d2.deckA.positionFrames.isFinite())
-
-        // Loop set at the very end (degenerate) then play: still audible.
-        val d3 = DjDecks()
-        d3.deckA.load("A", DjSourceKind.SONG, stereo(4.0), 120.0)
-        d3.crossfader = -1f
-        d3.deckA.seekSeconds(4.0)
-        d3.deckA.loopBeats(4.0)
-        assertTrue(d3.deckA.play())
-        val out3 = d3.renderBlock(SAMPLE_RATE)
-        finite(out3, "loop-at-end")
-        assertTrue("loop-at-end audible", rmsOf(out3) > 0.003)
-
-        // BPM estimate with NaN samples: finite or unknown, never NaN.
-        val spiked = stereo(8.0)
-        for (i in spiked.indices step 101) spiked[i] = Float.NaN
-        val est = DjDeck.estimateBpm(spiked)
-        assertTrue("estimate finite $est", est.isFinite())
-        val allNan = FloatArray(SAMPLE_RATE * 16) { Float.NaN }
-        assertTrue(DjDeck.estimateBpm(allNan).isFinite())
-        // NaN-BPM deck: effectiveBpm finite, sync refuses plainly.
-        decks.deckA.bpm = Double.NaN
-        assertTrue(decks.deckA.effectiveBpm.isFinite())
-        decks.deckB.load("B", DjSourceKind.SONG, stereo(4.0), 120.0)
-        val msg = decks.deckA.syncTo(decks.deckB)
-        assertTrue(msg.contains("not known"))
-        assertTrue(decks.deckA.positionFrames.isFinite())
-        // Nudge with NaN tempo heals instead of staying NaN.
-        decks.deckA.tempoRate = Double.NaN
-        assertTrue(decks.deckA.nudge(0.01).isFinite())
-    }
-
-    // ---- CryptWave 7: DJ record-mix exists / only decks / exit finishes ----
+    // ---- Record Whole Mix: only while the project plays ----
     // (UI wiring is compile-checked by assemble; engine capture rules here.)
 
     @Test
-    fun djRecordMixCaptureRules() {
+    fun wholeMixCaptureRules() {
         val capture = MixCapture(SAMPLE_RATE)
-        capture.start(forDjDecks = true)
-        assertTrue(capture.accepts(djActive = true, projectPlaying = false))
-        assertFalse(capture.accepts(djActive = false, projectPlaying = true))
+        assertFalse(capture.accepts(projectPlaying = true))
+        capture.start()
+        assertTrue(capture.accepts(projectPlaying = true))
+        assertFalse(capture.accepts(projectPlaying = false))
         capture.addBlock(ShortArray(2048) { 8000 })
         val mix = capture.stopToStereoFloat()
         assertEquals(2048, mix.size)
         assertFalse(capture.capturing)
-        // Project capture never takes decks.
-        capture.start(forDjDecks = false)
-        assertFalse(capture.accepts(djActive = true, projectPlaying = true))
-        assertTrue(capture.accepts(djActive = false, projectPlaying = true))
+        // Restarting clears the old capture.
+        capture.start()
+        assertEquals(0, capture.frames)
+        assertTrue(capture.accepts(projectPlaying = true))
         capture.stopToStereoFloat()
         // Corrupt capture bounds cannot allocate nonsense.
         val odd = MixCapture(sampleRate = -5, maxFrames = -10)
@@ -143,6 +87,7 @@ class Deep328CrossTest {
         odd.addBlock(ShortArray(100) { 1000 })
         assertTrue(odd.stopToStereoFloat().size <= 100)
     }
+
 
     // ---- CryptWave 8 / PC 2/17: paste + drag bounds ----
 
