@@ -395,8 +395,11 @@ class RenderSession(
     private val chorus = Chorus(SAMPLE_RATE)
     private val delay = TempoDelay(SAMPLE_RATE)
     private val reverb = SchroederReverb(SAMPLE_RATE).apply { roomSize = 0.85f; damping = 0.4f }
+    // Attack/release eased in the 3.31 glitch audit: 4/160 ms
+    // pumped audibly when a vocal entered (mix RMS dipped
+    // instead of rising); 10/250 ms measured clean.
     private val masterComp = Compressor(SAMPLE_RATE).apply {
-        thresholdDb = -12.0; ratio = 3.0; attackMs = 4.0; releaseMs = 160.0; makeupDb = 1.5
+        thresholdDb = -12.0; ratio = 3.0; attackMs = 10.0; releaseMs = 250.0; makeupDb = 1.5
     }
     private val limiter = Limiter(SAMPLE_RATE).apply { ceiling = 0.99f }
 
@@ -407,6 +410,104 @@ class RenderSession(
     private var chorusBus = FloatArray(0)
     private var duckBuf = FloatArray(0)
     private var duckEnv = 0f
+    // Polyphony gain (3.32): lots of voices/keys at once each
+    // at full volume summed far past full scale, so the master
+    // compressor + limiter crushed them into distortion. The
+    // mix now eases down smoothly as the sounding count grows
+    // (1/sqrt above 10, so normal songs are untouched) and
+    // eases back as notes end — clean and still loud.
+    private var polyGain = 1f
+    // Stolen voices finish their fade here (3.32): the voice
+    // cap stays a hard cap (tests + weak-device CPU), but a
+    // steal never clicks. Bounded, oldest tail dropped.
+    private val tailVoices = ArrayList<Voice>()
+    // Polyphony-gain timeline (3.32): target changes land at
+    // note-onset sample offsets, so live (1024) and export
+    // (4096) blocks render identically. Gain eases down in
+    // ~30 ms, back up in ~300 ms so muting/stopping never
+    // pumps the effect tail up.
+    private var polyEventOffsets = IntArray(256)
+    private var polyEventCounts = IntArray(256)
+    private var polyEventCount = 0
+    private var polyBaseEnds = IntArray(64)
+    private var polyBaseWeights = FloatArray(64)
+    private var polyBaseCount = 0
+    private var polyDensity = 0f
+    private fun polyTargetFor(sounding: Float): Float =
+        if (sounding <= 10f) 1f
+        else maxOf(0.3f, kotlin.math.sqrt(10f / sounding))
+    private fun polyBaseAdd(endOffset: Int, weight: Float) {
+        if (endOffset <= 0) return
+        if (polyBaseCount >= polyBaseEnds.size) {
+            polyBaseEnds = polyBaseEnds.copyOf(polyBaseEnds.size * 2)
+            polyBaseWeights = polyBaseWeights.copyOf(
+                polyBaseWeights.size * 2)
+        }
+        polyBaseEnds[polyBaseCount] = endOffset
+        polyBaseWeights[polyBaseCount] = weight
+        polyBaseCount++
+    }
+    // Onset-density timeline (3.32): each note onset adds to a
+    // density that decays with a ~0.35 s tail, so the estimate
+    // of "how much is sounding" depends only on musical time,
+    // never on the caller's block size (live 1024 and export
+    // 4096 render identically). Long vocal/clip/synth parts
+    // count by their exact end offset in the block.
+    private fun buildPolyEvents(numSamples: Int) {
+        polyEventCount = 0
+        polyBaseCount = 0
+        fun push(offset: Int, count: Int) {
+            if (count <= 0) return
+            if (polyEventCount >= polyEventOffsets.size) {
+                polyEventOffsets = polyEventOffsets.copyOf(
+                    polyEventOffsets.size * 2)
+                polyEventCounts = polyEventCounts.copyOf(
+                    polyEventCounts.size * 2)
+            }
+            polyEventOffsets[polyEventCount] = offset
+            polyEventCounts[polyEventCount] = count
+            polyEventCount++
+        }
+        var i = 0
+        while (i < scheduled.size) {
+            val offset = scheduled[i].offsetSamples
+                .coerceIn(0, numSamples)
+            var added = 0
+            while (i < scheduled.size &&
+                scheduled[i].offsetSamples.coerceIn(0, numSamples) == offset) {
+                if (!scheduled[i].duckOnly) added++
+                i++
+            }
+            push(offset, added)
+        }
+        for (live in pendingLive) {
+            push(live.startSampleOffset
+                .coerceIn(0, maxOf(0, numSamples - 1)), 1)
+        }
+        // Events must be in offset order for the master walk;
+        // scheduled already is, live keys are appended after.
+        var a = 1
+        while (a < polyEventCount) {
+            var b = a
+            while (b > 0 &&
+                polyEventOffsets[b] < polyEventOffsets[b - 1]) {
+                val to = polyEventOffsets[b]
+                polyEventOffsets[b] = polyEventOffsets[b - 1]
+                polyEventOffsets[b - 1] = to
+                val tc = polyEventCounts[b]
+                polyEventCounts[b] = polyEventCounts[b - 1]
+                polyEventCounts[b - 1] = tc
+                b--
+            }
+            a++
+        }
+        for (vp in vocalPlaybacks) polyBaseAdd(
+            vp.raw.size + vp.tail() - vp.posSamples, 1f)
+        for (cp in clipPlaybacks) polyBaseAdd(
+            cp.audio.size / 2 - cp.posSamples, 1f)
+    }
+    private val panTmp = FloatArray(2)
+    private var splitsBuf = IntArray(64)
 
     private val scheduled = ArrayList<ScheduledNote>()
     private val pendingLive = ArrayList<LiveNote>()
@@ -547,6 +648,7 @@ class RenderSession(
                 }
             }
             if (includeAudioClips && musicAudible()) for (clip in project.audioClips) {
+                if (!SampleRows.audible(project, clip)) continue
                 val clipStart = clip.startBar * project.stepsPerBar.coerceIn(4, 32) +
                     clip.startStepOffset +
                     TrackMix.offsetSteps(project.musicOffsetMs, project.bpm)
@@ -567,6 +669,9 @@ class RenderSession(
         seekStep(0.0)
         chorus.reset(); delay.reset(); reverb.reset()
         masterComp.reset(); limiter.reset()
+        polyGain = 1f
+        tailVoices.clear()
+        polyDensity = 0f
     }
 
     fun stopAllNotes() {
@@ -708,10 +813,31 @@ class RenderSession(
     private fun addVoice(voice: Voice) {
         val cap = voiceCap.coerceIn(1, MAX_VOICES)
         while (voices.size >= cap) {
-            // Steal the oldest voice that is not a held live note.
+            // Steal the QUIETEST voice that is not a held live
+            // note and fade it out (3.32). The old code removed
+            // the oldest voice instantly — a click/chop exactly
+            // when the grid got dense — and could cut a loud
+            // lead while a silent tail kept its slot. Only
+            // force-remove when fading voices pile past a small
+            // allowance, so CPU stays bounded on a weak phone.
             var victim: Voice? = null
-            for (v in voices) if (!v.isLiveHeld) { victim = v; break }
-            voices.remove(victim ?: voices[0])
+            var victimLevel = Float.MAX_VALUE
+            for (v in voices) {
+                if (v.isLiveHeld) continue
+                val level = v.stealLevel()
+                if (level < victimLevel) { victimLevel = level; victim = v }
+            }
+            if (victim == null) {
+                for (v in voices) {
+                    val level = v.stealLevel()
+                    if (level < victimLevel) { victimLevel = level; victim = v }
+                }
+            }
+            val chosen = victim ?: voices[0]
+            voices.remove(chosen)
+            chosen.releaseQuick()
+            if (tailVoices.size >= 8) tailVoices.removeAt(0)
+            tailVoices.add(chosen)
         }
         voices.add(voice)
     }
@@ -792,6 +918,7 @@ class RenderSession(
                 // Full: whole-song grid, plays through ONCE, no loop.
                 if (startStep < len) {
                     collectPatternNotes(pattern, 0.0, startStep, endStep, sps, offsetSteps, regionStartSegment)
+                    scheduleSampleRows(0.0, startStep, endStep, sps, offsetSteps)
                     if (patternVocals && includeVocalClips && vocalsAudible()) {
                         val fromBar = patternVocalFromBar()
                         if (fromBar != null) for (clip in project.vocalClips) {
@@ -833,12 +960,14 @@ class RenderSession(
                             addVocalPlayback(clip, raw, -offset, track)
                         }
                     }
+                    scheduleSampleRows(cycleStart, startStep, endStep, sps, offsetSteps)
                     cycleStart += loop
                 }
             } else {
                 var cycleStart = Math.floor(startStep / len) * len
                 while (cycleStart < endStep) {
                     collectPatternNotes(pattern, cycleStart, startStep, endStep, sps, offsetSteps, regionStartSegment)
+                    scheduleSampleRows(cycleStart, startStep, endStep, sps, offsetSteps)
                     cycleStart += len
                 }
             }
@@ -854,6 +983,7 @@ class RenderSession(
                 }
                 // Imported audio clip starts.
                 if (includeAudioClips && musicAudible()) for (clip in project.audioClips) {
+                if (!SampleRows.audible(project, clip)) continue
                     val clipStep = cycleStart + clip.startBar * project.stepsPerBar.coerceIn(4, 32) +
                         clip.startStepOffset +
                         TrackMix.offsetSteps(project.musicOffsetMs, project.bpm)
@@ -876,6 +1006,27 @@ class RenderSession(
                 }
                 if (!loopSong) break
                 cycleStart += songSteps
+            }
+        }
+    }
+
+    /** Sample-row blocks (3.31) start on their grid square in
+     *  Pattern mode too, like vocal blocks. Playlist clips
+     *  (rowId 0) do not play in Pattern mode, as before. */
+    private fun scheduleSampleRows(
+        cycleStart: Double, startStep: Double, endStep: Double,
+        sps: Double, offsetSteps: Double
+    ) {
+        if (!includeAudioClips || !musicAudible()) return
+        for (clip in project.audioClips) {
+            if (clip.rowId == 0) continue
+            if (!SampleRows.audible(project, clip)) continue
+            val clipStep = cycleStart + SampleRows.blockStartStep(project, clip)
+            if (clipStep >= startStep && clipStep < endStep) {
+                val audio = processedClip(clip) ?: continue
+                val offset = ((clipStep - startStep + offsetSteps) * sps)
+                    .roundToInt()
+                addClipPlayback(audio, -offset, clip)
             }
         }
     }
@@ -960,6 +1111,7 @@ class RenderSession(
             finiteOr(project.busLevels[channel.bus] ?: 1f, 1f)
                 .coerceIn(0f, 10f)
         } else 1f
+        if (project.automation.isEmpty() && busLevel == 1f) return channel
         val lanes = project.automation.filter { it.channelIndex == channelIndex }
         if (lanes.isEmpty() && busLevel == 1f) return channel
         val copy = channel.copy()
@@ -981,7 +1133,37 @@ class RenderSession(
     }
 
     /** Render one block of interleaved stereo and advance the playhead. */
-    fun renderBlock(numSamplesIn: Int): FloatArray {
+    /**
+     * Render one block of any size. Voices are rendered in
+     * segments split at note onsets and the loop boundary
+     * (3.31 glitch audit): before, existing voices rendered
+     * the whole block before new voices choked them, so
+     * retrigger/choke landed differently in live 1024-frame
+     * buffers than in 4096-frame export blocks (measured max
+     * sample difference 0.046). Segmenting makes every block
+     * size render the same audio, with no render-ahead delay
+     * on live slider moves.
+     */
+    fun renderBlock(numSamplesIn: Int): FloatArray =
+        renderBlockInternal(numSamplesIn, copyResult = true)
+
+    /**
+     * Render into a caller-owned buffer (3.32): the realtime
+     * player reuses one array instead of allocating a fresh
+     * block 47 times a second and feeding the GC mid-song.
+     * Returns frames rendered.
+     */
+    fun renderBlockInto(out: FloatArray, numSamplesIn: Int): Int {
+        val numSamples = numSamplesIn.coerceIn(0, SAMPLE_RATE * 60)
+        if (numSamples <= 0 || out.size < numSamples * 2) return 0
+        val view = renderBlockInternal(numSamples, copyResult = false)
+        view.copyInto(out, 0, 0, numSamples * 2)
+        return numSamples
+    }
+
+    private fun renderBlockInternal(
+        numSamplesIn: Int, copyResult: Boolean
+    ): FloatArray {
         // Never throw on the audio thread for a nonsense count.
         // Capped at 60 seconds (cross-share):
         // Int.MAX_VALUE used to overflow the buffer maths.
@@ -1007,6 +1189,7 @@ class RenderSession(
         val startStep = playheadStep
         val endStep = startStep + numSamples / sps
         schedule(startStep, endStep, sps)
+        buildPolyEvents(numSamples)
 
         // Sidechain duck envelope: kick onsets slam it, ~100 ms release.
         // (scheduled is sorted by offset, so a single pointer walk suffices.)
@@ -1042,77 +1225,122 @@ class RenderSession(
                 if (ss > 0) ss else null
             }
         }
+        // Inclusive end: the loop boundary can land exactly
+        // on a block edge; it must still release/retrigger
+        // there, not slip between blocks.
         val boundaryOffset: Int = if (boundaryStep != null &&
-            startStep < boundaryStep && boundaryStep < endStep) {
+            startStep < boundaryStep && boundaryStep <= endStep) {
             ((boundaryStep - startStep) * sps).roundToInt()
-                .coerceIn(1, numSamples - 1)
+                .coerceIn(1, numSamples)
         } else -1
 
-        // Existing voices render the whole block.
-        val iter = voices.iterator()
-        while (iter.hasNext()) {
-            val voice = iter.next()
-            if (boundaryOffset > 0 && voice.isHeldTone &&
-                !voice.isPreviewHeld) {
+        // Voices render in segments split at onsets + boundary,
+        // so choke/retrigger/release land at the exact sample
+        // whatever the caller's block size (see renderBlock).
+        fun renderVoicesSegment(from: Int, to: Int) {
+            if (to <= from) return
+            val iter = voices.iterator()
+            while (iter.hasNext()) {
+                val voice = iter.next()
                 voice.render(mixBuf, delayBus, reverbBus, chorusBus,
-                    0, boundaryOffset, duckBuf)
-                voice.releaseQuick()
-                voice.render(mixBuf, delayBus, reverbBus, chorusBus,
-                    boundaryOffset, numSamples - boundaryOffset, duckBuf)
-            } else {
-                voice.render(mixBuf, delayBus, reverbBus, chorusBus, 0, numSamples, duckBuf)
+                    from, to - from, duckBuf)
+                if (voice.finished) iter.remove()
             }
-            if (voice.finished) iter.remove()
+            val tailIter = tailVoices.iterator()
+            while (tailIter.hasNext()) {
+                val voice = tailIter.next()
+                voice.render(mixBuf, delayBus, reverbBus, chorusBus,
+                    from, to - from, duckBuf)
+                if (voice.finished) tailIter.remove()
+            }
         }
-
-        // New voices (sequenced + queued live) start at their sample offset.
-        for (s in scheduled) {
-            if (s.duckOnly) continue
-            val gate = (finiteOr(s.note.lengthSteps, 1.0)
-                .coerceIn(0.01, 4096.0) *
-                finiteOr(s.note.blockLength, 1.0).coerceIn(0.05, 8.0) * sps)
-                .roundToLong().coerceAtLeast(1)
-            val glideKey = glideKey(s.channelIndex, s.channel.instrument)
-            val voice = Voice.fromChannel(
-                automatedChannel(s.channel, s.channelIndex, startStep + s.offsetSamples / sps),
-                s.note.midi, s.note.velocity, gate,
-                sampleData = sampleFor(s.channel),
-                sampleOffsetSec = s.note.sampleOffsetSec,
-                note = s.note,
-                glideFromMidi = lastPitch[glideKey],
-                sampleRootOverride = sampleRootFor(s.channel),
-                heldSamplesPerStep = sps,
-                startAgeSamples = s.startAgeSamples,
-                heldChannelOverride = s.channel
-            )
-            lastPitch[glideKey] = s.note.midi.coerceIn(0, 127).toDouble()
-            chokeRetriggers(voice)
-            val offset = s.offsetSamples.coerceIn(0, numSamples - 1)
-            if (boundaryOffset > offset && voice.isHeldTone) {
-                voice.render(mixBuf, delayBus, reverbBus, chorusBus,
-                    offset, boundaryOffset - offset, duckBuf)
-                voice.releaseQuick()
-                voice.render(mixBuf, delayBus, reverbBus, chorusBus,
-                    boundaryOffset, numSamples - boundaryOffset, duckBuf)
-            } else {
-                voice.render(mixBuf, delayBus, reverbBus, chorusBus, offset, numSamples - offset, duckBuf)
+        fun releaseHeldAtBoundary() {
+            for (voice in voices) {
+                if (voice.isHeldTone && !voice.isPreviewHeld) {
+                    voice.releaseQuick()
+                }
             }
-            if (!voice.finished) addVoice(voice)
+        }
+        // Onset offsets in order, boundary included as a split.
+        // Reused array + sort (3.32): a sorted set allocated
+        // tree nodes on every audio block.
+        var splitCount = 0
+        fun addSplit(v: Int) {
+            if (splitCount >= splitsBuf.size) {
+                splitsBuf = splitsBuf.copyOf(splitsBuf.size * 2)
+            }
+            splitsBuf[splitCount++] = v
+        }
+        for (s in scheduled) {
+            if (!s.duckOnly) addSplit(
+                s.offsetSamples.coerceIn(0, numSamples))
         }
         for (live in pendingLive) {
-            val channel = channelFor(live.instrument)
-            val gate = if (live.held) Long.MAX_VALUE else (sps * 2).roundToLong()
-            val voice = Voice.fromChannel(
-                channel, live.midi, live.velocity, gate,
-                sampleData = sampleFor(channel),
-                sampleRootOverride = sampleRootFor(channel)
-            )
-            chokeRetriggers(voice)
-            val offset = live.startSampleOffset.coerceIn(0, numSamples - 1)
-            voice.render(mixBuf, delayBus, reverbBus, chorusBus, offset, numSamples - offset, duckBuf)
-            if (!voice.finished) addVoice(voice)
-            if (live.instrument.name.contains("KICK")) duckEnv = 1f
+            addSplit(live.startSampleOffset
+                .coerceIn(0, maxOf(0, numSamples - 1)))
         }
+        if (boundaryOffset in 1..numSamples) addSplit(boundaryOffset)
+        java.util.Arrays.sort(splitsBuf, 0, splitCount)
+        var segmentPos = 0
+        var prevSplit = -1
+        for (splitIndex in 0 until splitCount) {
+            val split = splitsBuf[splitIndex]
+            if (split == prevSplit) continue
+            prevSplit = split
+            renderVoicesSegment(segmentPos, split)
+            segmentPos = split
+            if (split == boundaryOffset) releaseHeldAtBoundary()
+            // New sequenced voices starting exactly here.
+            for (s in scheduled) {
+                if (s.duckOnly || split >= numSamples) continue
+                if (s.offsetSamples.coerceIn(0, numSamples) != split) {
+                    continue
+                }
+                val gate = (finiteOr(s.note.lengthSteps, 1.0)
+                    .coerceIn(0.01, 4096.0) *
+                    finiteOr(s.note.blockLength, 1.0)
+                        .coerceIn(0.05, 8.0) * sps)
+                    .roundToLong().coerceAtLeast(1)
+                val glideKey = glideKey(
+                    s.channelIndex, s.channel.instrument)
+                val voice = Voice.fromChannel(
+                    automatedChannel(s.channel, s.channelIndex,
+                        startStep + s.offsetSamples / sps),
+                    s.note.midi, s.note.velocity, gate,
+                    sampleData = sampleFor(s.channel),
+                    sampleOffsetSec = s.note.sampleOffsetSec,
+                    note = s.note,
+                    glideFromMidi = lastPitch[glideKey],
+                    sampleRootOverride = sampleRootFor(s.channel),
+                    heldSamplesPerStep = sps,
+                    startAgeSamples = s.startAgeSamples,
+                    heldChannelOverride = s.channel
+                )
+                lastPitch[glideKey] =
+                    s.note.midi.coerceIn(0, 127).toDouble()
+                chokeRetriggers(voice)
+                addVoice(voice)
+            }
+            // Queued live voices starting exactly here.
+            for (live in pendingLive) {
+                if (live.startSampleOffset.coerceIn(
+                        0, maxOf(0, numSamples - 1)) != split) continue
+                val channel = channelFor(live.instrument)
+                val gate = if (live.held) Long.MAX_VALUE
+                    else (sps * 2).roundToLong()
+                val voice = Voice.fromChannel(
+                    channel, live.midi, live.velocity, gate,
+                    sampleData = sampleFor(channel),
+                    sampleRootOverride = sampleRootFor(channel)
+                )
+                chokeRetriggers(voice)
+                addVoice(voice)
+                if (live.instrument.name.contains("KICK")) {
+                    duckEnv = 1f
+                }
+            }
+        }
+        renderVoicesSegment(segmentPos, numSamples)
         pendingLive.clear()
 
         // Vocal clip playback through the live processor: params and
@@ -1164,7 +1392,6 @@ class RenderSession(
                 val volume = finiteOr(vp.clip.volume, 0.9f)
                     .coerceIn(0f, 10f) *
                     finiteOr(vp.track?.volume ?: 1f, 1f).coerceIn(0f, 10f)
-                val panTmp = FloatArray(2)
                 Dsp.panGains(finiteOr(vp.track?.pan ?: 0f, 0f)
                     .coerceIn(-1f, 1f), panTmp)
                 val gainL = volume * panTmp[0] * 1.4142f
@@ -1212,8 +1439,9 @@ class RenderSession(
             val clip = cp.clip
             val totalSamples = cp.audio.size / 2
             val panTmp = FloatArray(2)
-            Dsp.panGains(finiteOr(clip.pan, 0f).coerceIn(-1f, 1f), panTmp)
-            val clipVolume = finiteOr(clip.volume, 0.9f).coerceIn(0f, 10f)
+            Dsp.panGains(SampleRows.combinedPan(project, clip), panTmp)
+            val clipVolume = finiteOr(clip.volume, 0.9f).coerceIn(0f, 10f) *
+                SampleRows.rowVolume(project, clip)
             val gainL = clipVolume * panTmp[0] * 1.4142f
             val gainR = clipVolume * panTmp[1] * 1.4142f
             val delaySend = finiteOr(clip.delaySend, 0f).coerceIn(0f, 1f)
@@ -1254,7 +1482,30 @@ class RenderSession(
         // the limiter always stays as a safety ceiling).
         val master = finiteOr(project.masterVolume, 0.9f)
             .coerceIn(0f, 1.5f)
-        for (i in 0 until numSamples * 2) mixBuf[i] *= master
+        // Polyphony gain (3.32, see state): stems bypass it so
+        // they still sum honestly.
+        val polyDown = 1f - exp(-1.0 / (0.03 * SAMPLE_RATE)).toFloat()
+        val polyUp = 1f - exp(-1.0 / (0.30 * SAMPLE_RATE)).toFloat()
+        val polyDecay = exp(-1.0 / (0.35 * SAMPLE_RATE)).toFloat()
+        var polyEventIdx = 0
+        for (i in 0 until numSamples) {
+            while (polyEventIdx < polyEventCount &&
+                polyEventOffsets[polyEventIdx] <= i) {
+                polyDensity += polyEventCounts[polyEventIdx]
+                polyEventIdx++
+            }
+            polyDensity *= polyDecay
+            var sounding = polyDensity
+            for (b in 0 until polyBaseCount) {
+                if (polyBaseEnds[b] > i) sounding += polyBaseWeights[b]
+            }
+            val polyTarget = polyTargetFor(sounding)
+            polyGain += (polyTarget - polyGain) *
+                if (polyTarget < polyGain) polyDown else polyUp
+            val g = master * if (bypassMaster) 1f else polyGain
+            mixBuf[i * 2] *= g
+            mixBuf[i * 2 + 1] *= g
+        }
         if (!bypassMaster) masterComp.process(mixBuf, 0, numSamples)
         limiter.process(mixBuf, 0, numSamples)
         // Last line of defence: one corrupt sample/knob can never
@@ -1306,7 +1557,7 @@ class RenderSession(
             if (songSteps > 0 && playheadStep >= songSteps) playheadStep %= songSteps
         }
 
-        return mixBuf.copyOf(numSamples * 2)
+        return if (copyResult) mixBuf.copyOf(numSamples * 2) else mixBuf
     }
 
     companion object {

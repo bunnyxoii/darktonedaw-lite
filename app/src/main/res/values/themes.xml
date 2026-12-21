@@ -2,7 +2,7 @@
 <resources>
     <!-- Plain platform theme, dark. No AppCompat / AndroidX needed.
          The UI itself is built in code with the black/purple/red palette. -->
-    <style name="Theme.DarkToneDAW" parent="android:Theme.Material.NoActionBar">
+    <style name="Theme.StaticBlackDAW" parent="android:Theme.Material.NoActionBar">
         <item name="android:windowBackground">#050208</item>
         <item name="android:colorAccent">#9D4EDD</item>
         <item name="android:statusBarColor">#050208</item>

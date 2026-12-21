@@ -48,10 +48,14 @@ class MixCapture(
     }
 
     /** Add one interleaved-stereo PCM16 block. Returns still-capturing. */
-    fun addBlock(interleavedStereo: ShortArray): Boolean {
+    fun addBlock(interleavedStereo: ShortArray): Boolean =
+        addBlock(interleavedStereo, interleavedStereo.size)
+
+    /** Add the first [count] samples of a reused block (3.32). */
+    fun addBlock(interleavedStereo: ShortArray, count: Int): Boolean {
         synchronized(chunks) {
             if (!capturing) return false
-            val blockFrames = interleavedStereo.size / 2
+            val blockFrames = minOf(count, interleavedStereo.size) / 2
             if (blockFrames <= 0) return capturing
             val room = maxFrames - frames
             if (room <= 0) {
@@ -59,7 +63,7 @@ class MixCapture(
                 return false
             }
             if (blockFrames <= room) {
-                chunks.add(interleavedStereo.copyOf())
+                chunks.add(interleavedStereo.copyOf(blockFrames * 2))
                 frames += blockFrames
             } else {
                 chunks.add(interleavedStereo.copyOf(room * 2))

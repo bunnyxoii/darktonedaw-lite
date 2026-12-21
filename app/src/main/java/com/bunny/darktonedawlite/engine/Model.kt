@@ -1,7 +1,7 @@
 package com.bunny.darktonedawlite.engine
 
 /**
- * DarkToneDAW Lite data model. Pure Kotlin, no Android imports.
+ * StaticBlack DAW Lite data model. Pure Kotlin, no Android imports.
  * All loops/patterns here are composed by us in code (clean-room).
  * Steps are 16th notes: 16 steps = 1 bar of 4/4.
  */
@@ -1093,13 +1093,19 @@ class AudioClip(
     var fadeOutSec: Double = 0.0,
     var reversed: Boolean = false,
     /** Time-stretch keeping pitch: 1 = normal, 2 = twice as long. */
-    var stretch: Double = 1.0
+    var stretch: Double = 1.0,
+    /** Sample row this block lives on (3.31); 0 = playlist clip,
+     *  exactly as before. A whole song/sample put on a sample row
+     *  in the grid keeps stereo and every clip edit above. */
+    @Volatile var rowId: Int = 0,
+    @Volatile var mute: Boolean = false,
+    @Volatile var solo: Boolean = false
 ) {
     fun copy(): AudioClip = AudioClip(
         fileName, displayName, startBar, startStepOffset, trimStartSec, trimEndSec,
         loopCount, volume, pan, pitchSemitones, speed, useVocalPreset, preset,
         params.copy(), delaySend, reverbSend, chorusSend, durationSec,
-        fadeInSec, fadeOutSec, reversed, stretch
+        fadeInSec, fadeOutSec, reversed, stretch, rowId, mute, solo
     )
 
     /** Seconds one play-through of the trimmed, speed-adjusted piece lasts. */
@@ -1113,6 +1119,21 @@ class AudioClip(
             finiteOr(stretch, 1.0).coerceIn(0.25, 4.0) *
             loopCount.coerceIn(1, 64)
     }
+}
+
+/** One sample row in the grid (3.31), like a vocal row: own
+ *  name, volume, pan and Mute/Solo. Its blocks are [AudioClip]s
+ *  with rowId = this id, so a whole imported song/sample keeps
+ *  stereo, trim, pitch, speed, fades and effect sends. */
+class SampleTrack(
+    var id: Int,
+    var name: String,
+    @Volatile var volume: Float = 0.9f,
+    @Volatile var pan: Float = 0f,
+    @Volatile var mute: Boolean = false,
+    @Volatile var solo: Boolean = false
+) {
+    fun copy(): SampleTrack = SampleTrack(id, name, volume, pan, mute, solo)
 }
 
 data class SectionLabel(var bar: Int, var name: String)
@@ -1185,6 +1206,8 @@ class Project(
     val busLevels: MutableMap<String, Float> = mutableMapOf(),
     /** Named vocal tracks layered over the music (at least one). */
     val vocalTracks: MutableList<VocalTrack> = mutableListOf(),
+    /** Sample rows in the grid (3.31). Empty in old songs. */
+    val sampleTracks: MutableList<SampleTrack> = mutableListOf(),
     // Music side vs Vocals side, separate Mute/Solo (v2.2). Volatile:
     // the audio thread reads them every block.
     @Volatile var musicMute: Boolean = false,
@@ -1441,7 +1464,7 @@ object DemoProject {
         val dark = lib[2].copy("Dark Electro 128")       // 32 steps = 2 bars
         val perc = lib[10].copy("Industrial Percussion")
         val p = Project(
-            name = "DarkToneDAW Lite Demo",
+            name = "StaticBlack DAW Lite Demo",
             bpm = 140.0,
             patterns = mutableListOf(hellektro, dark, perc),
             blocks = mutableListOf(

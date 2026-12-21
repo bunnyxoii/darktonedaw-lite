@@ -101,9 +101,9 @@ object ImportDetect {
     }
 
     fun plainUnsupported(fileName: String): String =
-        "DarkToneDAW Lite could not tell what \"$fileName\" is. It can load: " +
+        "StaticBlack DAW Lite could not tell what \"$fileName\" is. It can load: " +
             "audio (WAV, MP3, M4A, OGG, FLAC — whatever this phone can decode), " +
-            "MIDI files (.mid) from other music makers, DarkToneDAW Lite project files, " +
+            "MIDI files (.mid) from other music makers, StaticBlack DAW Lite project files, " +
             "and stems/project ZIP files. Files like WMA, AIFF, or another app's " +
             "own project format cannot be loaded directly — export WAV or MIDI " +
             "from that app first, then load that."
@@ -463,7 +463,7 @@ object MidiImport {
         val trackCount = u16(10)
         val division = u16(12)
         require(format in 0..1) {
-            "That MIDI file is format $format, which DarkToneDAW Lite cannot load. " +
+            "That MIDI file is format $format, which StaticBlack DAW Lite cannot load. " +
                 "Export it again as a normal format 0 or 1 MIDI file."
         }
         val smpte = division and 0x8000 != 0
@@ -658,7 +658,7 @@ object MidiImport {
         if (tempoChanges > 0) {
             warnings.add(
                 "The MIDI file changes tempo $tempoChanges time(s). " +
-                    "DarkToneDAW Lite uses one tempo, so the first tempo (${bpm.roundToInt()} BPM) was used."
+                    "StaticBlack DAW Lite uses one tempo, so the first tempo (${bpm.roundToInt()} BPM) was used."
             )
         }
         return MidiImportResult(format,
@@ -882,7 +882,7 @@ object ZipImport {
                                 } else {
                                     warnings.add(
                                         "Skipped \"$plainName\" " +
-                                            "(not a DarkToneDAW Lite project file).")
+                                            "(not a StaticBlack DAW Lite project file).")
                                 }
                             }
                             lower.endsWith(".wav") || lower.endsWith(".mp3") ||
@@ -905,7 +905,7 @@ object ZipImport {
         }
         require(projectJson != null || entries.isNotEmpty()) {
             "That ZIP has no project file or audio in it, so there is nothing to load. " +
-                "Stems zips and DarkToneDAW Lite project zips work."
+                "Stems zips and StaticBlack DAW Lite project zips work."
         }
         return ZipImportResult(projectJson, entries, warnings)
     }

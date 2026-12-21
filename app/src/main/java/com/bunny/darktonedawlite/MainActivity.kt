@@ -71,6 +71,8 @@ import com.bunny.darktonedawlite.engine.HeldTonePresets
 import com.bunny.darktonedawlite.engine.GridSelection
 import com.bunny.darktonedawlite.engine.TouchSelect
 import com.bunny.darktonedawlite.engine.VocalGridRows
+import com.bunny.darktonedawlite.engine.SampleRows
+import com.bunny.darktonedawlite.engine.SampleTrack
 import com.bunny.darktonedawlite.engine.VocalClipEdit
 import com.bunny.darktonedawlite.engine.DistortionType
 import com.bunny.darktonedawlite.engine.InstrumentCategory
@@ -157,7 +159,7 @@ import kotlin.math.sin
 import kotlin.math.roundToInt
 
 /**
- * DarkToneDAW Lite — a music maker for goth / industrial / hellektro.
+ * StaticBlack DAW Lite — a music maker for goth / industrial / hellektro.
  *
  * Plain Activity + programmatic Views, zero external dependencies.
  * Dark goth theme (black / purple / red), big readable text, big touch
@@ -353,11 +355,12 @@ class ExportFileProvider : ContentProvider() {
 class MainActivity : Activity() {
 
     companion object {
-        private const val VERSION = "3.30"
+        private const val VERSION = "3.32"
         private const val REQUEST_RECORD_AUDIO = 41
         private const val REQUEST_IMPORT_FILE = 42
         private const val REQUEST_CHOOSE_FOLDER = 43
         private const val REQUEST_SAVE_SONG_AS = 44
+        private const val REQUEST_SAVE_SAMPLE_AS = 45
         private const val SONG_BARS = 32
     }
 
@@ -375,7 +378,7 @@ class MainActivity : Activity() {
     }
 
     // ---- Project / UI state ----
-    private enum class ImportPurpose { ANY, AUDIO_CLIP, VOCAL_AUDIO, SAMPLE, MIDI, PROJECT_OR_ZIP }
+    private enum class ImportPurpose { ANY, AUDIO_CLIP, VOCAL_AUDIO, SAMPLE, SAMPLE_ROW, MIDI, PROJECT_OR_ZIP }
 
     private lateinit var project: Project
     private lateinit var player: AudioPlayer
@@ -387,6 +390,11 @@ class MainActivity : Activity() {
     private var saveLoadFolders = SaveLoadFolders()
     private var pendingFolderKind: SaveKind = SaveKind.SONGS
     private var pendingSampleChannelIndex: Int? = null
+    private var pendingSampleRowId: Int? = null
+    private var pendingSampleRowStep: Double = 0.0
+    private var pendingSaveSampleClip: AudioClip? = null
+    private var selectedSampleTrackId: Int = 1
+    private var selectedSampleBlock: AudioClip? = null
     private var pendingMicAction: (() -> Unit)? = null
     private var beatboxBars = 1
     private var beatboxStrength = 1f
@@ -693,7 +701,7 @@ class MainActivity : Activity() {
         startMidiInput()
         showTab(Tab.PATTERN)
         setStatus(
-            "Welcome to DarkToneDAW Lite — \"${project.name}\" is loaded. " +
+            "Welcome to StaticBlack DAW Lite — \"${project.name}\" is loaded. " +
                 "Tap Loops, Keys or Vocals to start. (✕ hides this message.)"
         )
         handleImportIntent(intent)
@@ -1236,7 +1244,7 @@ class MainActivity : Activity() {
         menuBar.orientation = LinearLayout.HORIZONTAL
         menuBar.setBackgroundColor(DarkColors.PANEL_DARK)
         menuBar.setPadding(dp(4), dp(2), dp(4), dp(2))
-        val titleLabel = label("DarkToneDAW Lite", 16f, bold = true)
+        val titleLabel = label("StaticBlack DAW Lite", 16f, bold = true)
         titleLabel.setTextColor(DarkColors.ACCENT)
         menuBar.addView(titleLabel)
         for (menuName in listOf("File", "Edit", "View", "Tools", "Help")) {
@@ -8343,6 +8351,110 @@ class MainActivity : Activity() {
                 LinearLayout.LayoutParams(dp(616), dp(60))
             )
         }
+
+        // Sample rows under the vocal rows (3.31): whole imported
+        // songs/samples on their own grid row, like vocal rows.
+        SampleRows.ensureDefaultRow(project)
+        for (track in project.sampleTracks) {
+            val gridRow = LinearLayout(this)
+            gridRow.orientation = LinearLayout.HORIZONTAL
+            gridRow.gravity = Gravity.CENTER_VERTICAL
+            if (track.id == selectedSampleTrackId) {
+                gridRow.setBackgroundColor(DarkColors.ACCENT_SOFT)
+            }
+            val blocks = SampleRows.blocksOnRow(project, track.id).size
+            val nameButton = btn(
+                (if (track.id == selectedSampleTrackId) "▶ " else "") +
+                    "🎧 ${track.name} ($blocks " +
+                    "${if (blocks == 1) "block" else "blocks"})",
+                16f
+            ) { showSampleRowAdjust(track) }
+            nameButton.gravity = Gravity.CENTER_VERTICAL or Gravity.START
+            nameButton.contentDescription =
+                "Sample row ${track.name} — tap for settings"
+            gridRow.addView(
+                nameButton,
+                LinearLayout.LayoutParams(dp(196), dp(56)).apply {
+                    setMargins(dp(2), dp(2), dp(2), dp(2))
+                }
+            )
+            val importButton = btn("🎧 Import", 15f) {
+                selectedSampleTrackId = track.id
+                pendingSampleRowId = track.id
+                pendingSampleRowStep = 0.0
+                pickImportFile(ImportPurpose.SAMPLE_ROW)
+            }
+            importButton.contentDescription =
+                "Import a song or sample onto sample row ${track.name}"
+            gridRow.addView(
+                importButton,
+                LinearLayout.LayoutParams(dp(110), dp(56)).apply {
+                    setMargins(dp(2), dp(2), dp(2), dp(2))
+                }
+            )
+            val volBox = LinearLayout(this)
+            volBox.orientation = LinearLayout.HORIZONTAL
+            volBox.gravity = Gravity.CENTER_VERTICAL
+            val volLabel = label("Vol", 15f, bold = true)
+            volLabel.setPadding(dp(4), dp(4), dp(2), dp(4))
+            volBox.addView(volLabel, LinearLayout.LayoutParams(dp(40), dp(56)))
+            val volValue = label("${(track.volume * 100).roundToInt()}%", 15f)
+            volValue.gravity = Gravity.CENTER
+            volValue.setPadding(dp(2), dp(4), dp(4), dp(4))
+            val volSeek = SeekBar(this)
+            volSeek.max = 100
+            volSeek.progress = (track.volume * 100).roundToInt()
+                .coerceIn(0, 100)
+            volSeek.contentDescription = "Volume for sample row ${track.name}"
+            volSeek.setPadding(dp(12), dp(14), dp(12), dp(14))
+            volSeek.setOnSeekBarChangeListener(
+                object : SeekBar.OnSeekBarChangeListener {
+                    override fun onProgressChanged(
+                        seekBar: SeekBar?, progress: Int, fromUser: Boolean
+                    ) {
+                        if (fromUser) {
+                            track.volume = progress / 100f
+                            volValue.text = "$progress%"
+                            scheduleAutosave()
+                        }
+                    }
+                    override fun onStartTrackingTouch(seekBar: SeekBar?) {
+                        seekBar?.parent
+                            ?.requestDisallowInterceptTouchEvent(true)
+                    }
+                    override fun onStopTrackingTouch(seekBar: SeekBar?) {}
+                })
+            volBox.addView(volSeek, LinearLayout.LayoutParams(0, dp(56), 1f))
+            volBox.addView(volValue, LinearLayout.LayoutParams(dp(52), dp(56)))
+            gridRow.addView(
+                volBox,
+                LinearLayout.LayoutParams(dp(190), dp(56)).apply {
+                    setMargins(dp(2), dp(2), dp(2), dp(2))
+                }
+            )
+            val removeButton = btn("✕ Remove", 15f) {
+                pushGridUndoSnapshot()
+                val kept = SampleRows.removeRow(project, track.id)
+                finishGridOp(
+                    "\"${track.name}\" row removed. Its $kept " +
+                        "${if (kept == 1) "block is" else "blocks are"} " +
+                        "kept as playlist clips — nothing was deleted. " +
+                        "Undo puts the row back.")
+            }
+            removeButton.contentDescription =
+                "Remove sample row ${track.name}"
+            styleButton(removeButton, DarkColors.RED_DARK, DarkColors.RED)
+            gridRow.addView(
+                removeButton,
+                LinearLayout.LayoutParams(dp(100), dp(56)).apply {
+                    setMargins(dp(2), dp(2), dp(2), dp(2))
+                }
+            )
+            controlsColumn.addView(
+                gridRow,
+                LinearLayout.LayoutParams(dp(616), dp(60))
+            )
+        }
         grid.addView(controlsColumn)
         val canvasGrid = StepGridView(this)
         canvasGrid.pattern = currentPattern
@@ -8352,6 +8464,7 @@ class MainActivity : Activity() {
         canvasGrid.selectedVocalRow = GridClipboard.rowOfVocalTrack(
             project, currentPattern, selectedVocalTrackId)
         canvasGrid.selectedBlock = selectedVocalBlock
+        canvasGrid.selectedSampleBlock = selectedSampleBlock
         canvasGrid.vocalAudioSeconds = vocalAudio.mapValues {
             it.value.size.toDouble() / AudioPlayer.SAMPLE_RATE
         }
@@ -8472,6 +8585,43 @@ class MainActivity : Activity() {
                 )
             }
         }
+        canvasGrid.onSampleBlockTap = { clip, _, _ ->
+            selectedSampleBlock = clip
+            selectedSampleTrackId = clip.rowId
+            refreshStepColors(lastPlayheadColumn)
+            showSampleBlockMenu(clip)
+        }
+        canvasGrid.onSampleEmptyTap = { row, step ->
+            val index = row - currentPattern.channels.size -
+                project.vocalTracks.size
+            val track = project.sampleTracks.getOrNull(index)
+            if (track != null) {
+                selectedSampleTrackId = track.id
+                pendingSampleRowId = track.id
+                pendingSampleRowStep = step.toDouble()
+                showChoice(
+                    "\"${track.name}\" — square ${step + 1}",
+                    listOf(
+                        "🎧 Import a song/sample onto this row here",
+                        "🎧 Sample row settings (volume, pan, mute, solo)",
+                        "＋ Add another sample row"
+                    )
+                ) { choice ->
+                    when (choice) {
+                        0 -> pickImportFile(ImportPurpose.SAMPLE_ROW)
+                        1 -> showSampleRowAdjust(track)
+                        else -> {
+                            pushGridUndoSnapshot()
+                            val added = SampleRows.addRow(project)
+                            selectedSampleTrackId = added.id
+                            finishGridOp(
+                                "\"${added.name}\" added under the " +
+                                    "sample rows. Undo puts it back.")
+                        }
+                    }
+                }
+            }
+        }
         canvasGrid.stepInputOn = stepInputOn
         canvasGrid.stepInput = stepInput
         canvasGrid.onToggle = { row, step -> toggleStep(row, step) }
@@ -8504,7 +8654,8 @@ class MainActivity : Activity() {
             LinearLayout.LayoutParams(
                 dp(shownSteps * 60),
                 dp(44 + (currentPattern.channels.size +
-                    project.vocalTracks.size) * 60)
+                    project.vocalTracks.size +
+                    project.sampleTracks.size) * 60)
             )
         )
         val gridScroll = HorizontalScrollView(this)
@@ -8884,7 +9035,7 @@ class MainActivity : Activity() {
             hint(
                 "Tap a loop to load it. It becomes a normal pattern you can edit — " +
                     "change any notes, and swap any channel's sound with \"Sound ▾\" " +
-                    "on the Pattern tab. All loops were composed for DarkToneDAW Lite."
+                    "on the Pattern tab. All loops were composed for StaticBlack DAW Lite."
             )
         )
         val loops = try {
@@ -12784,7 +12935,7 @@ class MainActivity : Activity() {
         column.addView(label("Recording your voice", 20f, bold = true))
         column.addView(
             label(
-                "DarkToneDAW Lite needs the microphone to record your vocal. " +
+                "StaticBlack DAW Lite needs the microphone to record your vocal. " +
                     "The recording stays on this phone, in the app's own folder. " +
                     "Nothing is sent anywhere.\n\n" +
                     "Use headphones so the music does not leak into the recording.\n\n" +
@@ -12841,7 +12992,7 @@ class MainActivity : Activity() {
             setStatus(
                 "Microphone was not allowed, so vocals cannot be recorded. " +
                     "You can allow it later in Android Settings, under Apps, " +
-                    "DarkToneDAW Lite, Permissions."
+                    "StaticBlack DAW Lite, Permissions."
             )
         }
     }
@@ -13723,9 +13874,9 @@ class MainActivity : Activity() {
         views.add(
             hint(
                 "Audio files (WAV, MP3, M4A, OGG, FLAC — whatever this phone can decode), " +
-                    "MIDI files from other music makers, DarkToneDAW Lite project/stems ZIPs, " +
+                    "MIDI files from other music makers, StaticBlack DAW Lite project/stems ZIPs, " +
                     "and one-shot sounds for channels. You can also open or share a file " +
-                    "to DarkToneDAW Lite from another app. " +
+                    "to StaticBlack DAW Lite from another app. " +
                     "Only load sounds you have the right to use — your own recordings, " +
                     "or files you bought or were given permission for."
             )
@@ -13887,7 +14038,7 @@ class MainActivity : Activity() {
         views.add(label("Information — MIDI keyboard/controller", 19f, bold = true))
         views.add(
             hint(
-                "A MIDI keyboard/controller controls DarkToneDAW Lite. " +
+                "A MIDI keyboard/controller controls StaticBlack DAW Lite. " +
                     "Plug in a USB MIDI keyboard, or pair a Bluetooth MIDI " +
                     "keyboard in Android Bluetooth settings first. Then tap " +
                     "MIDI Keyboard below or on the Keys tab and tap Connect. " +
@@ -13911,7 +14062,7 @@ class MainActivity : Activity() {
         views.add(hint("Violet Dark, Blood Red, Toxic Teal, Mono, Cathedral Gold or Ultraviolet. Remembered next time."))
         val aboutButton = btn("About and Licences", 18f) { showAbout() }
         views.add(aboutButton)
-        views.add(label("DarkToneDAW Lite — version $VERSION", 16f))
+        views.add(label("StaticBlack DAW Lite — version $VERSION", 16f))
 
         val reportButton = btn(
             "Email / report a problem: zoeflapjacks@gmail.com", 17f
@@ -14662,11 +14813,11 @@ class MainActivity : Activity() {
     }
 
     private fun reportProblem() {
-        val subject = Uri.encode("DarkToneDAW Lite problem report")
+        val subject = Uri.encode("StaticBlack DAW Lite problem report")
         val body = Uri.encode(
             "What happened:\n\n\n" +
                 "---\n" +
-                "DarkToneDAW Lite version $VERSION\n" +
+                "StaticBlack DAW Lite version $VERSION\n" +
                 "Android ${Build.VERSION.RELEASE} (API ${Build.VERSION.SDK_INT})\n" +
                 "Phone: ${Build.MANUFACTURER} ${Build.MODEL}\n"
         )
@@ -14776,7 +14927,7 @@ class MainActivity : Activity() {
             listOf(
                 "Load an audio file (WAV, MP3, M4A, OGG, FLAC)",
                 "Load a MIDI file from another music maker (.mid)",
-                "Load a DarkToneDAW Lite project or stems ZIP",
+                "Load a StaticBlack DAW Lite project or stems ZIP",
                 "Load a one-shot sound for a channel",
                 "Load audio as a vocal (with vocal presets)"
             )
@@ -14870,6 +15021,28 @@ class MainActivity : Activity() {
                 } catch (e: Exception) {
                     setStatus("The song could not be saved there: " +
                         "${e.message}. It is still autosaved in the app.")
+                }
+                return
+            }
+            REQUEST_SAVE_SAMPLE_AS -> {
+                val uri = data?.data
+                val clip = pendingSaveSampleClip
+                pendingSaveSampleClip = null
+                if (resultCode != RESULT_OK || uri == null || clip == null) {
+                    setStatus("Nothing was saved there — the sample " +
+                        "is still in the app and in your song.")
+                    return
+                }
+                try {
+                    val bytes = File(clipsDir(), clip.fileName).readBytes()
+                    contentResolver.openOutputStream(uri, "wt")
+                        ?.use { it.write(bytes) }
+                        ?: throw IllegalStateException("could not open it")
+                    setStatus("\"${clip.displayName}\" saved where " +
+                        "you picked (${displayNameFor(uri)}).")
+                } catch (e: Exception) {
+                    setStatus("The sample could not be saved there: " +
+                        "${e.message}. It is still in your song.")
                 }
                 return
             }
@@ -15039,6 +15212,8 @@ class MainActivity : Activity() {
                 val clip = addImportedAsClip(displayName, stereo)
                 showClipEditor(clip)
             }
+            ImportPurpose.SAMPLE_ROW ->
+                addImportedAsSampleRow(displayName, stereo)
             else -> showAudioImportChoices(displayName, stereo, seconds)
         }
     }
@@ -15079,6 +15254,11 @@ class MainActivity : Activity() {
             val clip = addImportedAsClip(displayName, stereo)
             showClipEditor(clip)
         }
+        choice("🎧 Put the whole song/sample on a Sample Row in the grid") {
+            pendingSampleRowId = selectedSampleTrackId
+            pendingSampleRowStep = 0.0
+            addImportedAsSampleRow(displayName, stereo)
+        }
         choice("Use it as a vocal (vocal presets)") {
             addImportedAsVocal(displayName, stereo)
         }
@@ -15103,6 +15283,218 @@ class MainActivity : Activity() {
             ViewGroup.LayoutParams.WRAP_CONTENT
         )
         dialog.show()
+    }
+
+
+    // ---- Sample rows (3.31) ----
+
+    private fun showSampleRowAdjust(track: SampleTrack) {
+        selectedSampleTrackId = track.id
+        val dialog = Dialog(this)
+        val column = LinearLayout(this)
+        column.orientation = LinearLayout.VERTICAL
+        column.background = screenBackground()
+        column.setPadding(dp(16), dp(16), dp(16), dp(16))
+        column.addView(label("🎧 Sample row — ${track.name}", 20f, bold = true))
+        column.addView(label(
+            "A whole imported song or sample lives on this row in " +
+                "the grid, like a vocal row. Tap a block on the grid " +
+                "to move, trim, copy or edit it. The music pattern " +
+                "only ever changes when you change it by hand.", 16f))
+        column.addView(sliderRow("Volume",
+            (track.volume * 100).roundToInt().coerceIn(0, 100),
+            { "$it%" }) { track.volume = it / 100f })
+        column.addView(sliderRow("Pan",
+            ((track.pan + 1f) * 50).roundToInt().coerceIn(0, 100),
+            { if (it == 50) "centre" else if (it < 50) "L${50 - it}" else "R${it - 50}" })
+            { track.pan = it / 50f - 1f })
+        fun rowButton(text: String, action: () -> Unit) {
+            val b = btn(text, 17f) { dialog.dismiss(); action() }
+            b.gravity = Gravity.CENTER_VERTICAL or Gravity.START
+            column.addView(b, LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, dp(60)).apply {
+                setMargins(0, dp(4), 0, dp(4)) })
+        }
+        rowButton("🎧 Import a song/sample onto this row") {
+            pendingSampleRowId = track.id
+            pendingSampleRowStep = 0.0
+            pickImportFile(ImportPurpose.SAMPLE_ROW)
+        }
+        rowButton(if (track.mute) "🔊 Unmute this row" else "🔇 Mute this row") {
+            pushGridUndoSnapshot(); track.mute = !track.mute
+            finishGridOp("\"${track.name}\" ${if (track.mute) "muted" else "unmuted"}. Undo puts it back.")
+        }
+        rowButton(if (track.solo) "Solo off" else "Solo this row only") {
+            pushGridUndoSnapshot(); track.solo = !track.solo
+            finishGridOp("\"${track.name}\" solo ${if (track.solo) "on — only solo sample rows play" else "off"}. Undo puts it back.")
+        }
+        rowButton("✏ Rename this row") {
+            showTextInput("Rename sample row", track.name, false) { name ->
+                val clean = name.trim()
+                if (clean.isNotEmpty()) {
+                    track.name = clean; scheduleAutosave(); refreshContent()
+                    setStatus("Sample row renamed to \"$clean\". Saved ✓")
+                }
+            }
+        }
+        rowButton("⧉ Duplicate this row with its blocks") {
+            pushGridUndoSnapshot()
+            val copy = SampleRows.duplicateRow(project, track.id, true)
+            if (copy != null) {
+                selectedSampleTrackId = copy.id
+                finishGridOp("\"${track.name}\" duplicated as \"${copy.name}\" with its blocks. Undo puts it back.")
+            }
+        }
+        rowButton("＋ Add another sample row") {
+            pushGridUndoSnapshot()
+            val added = SampleRows.addRow(project)
+            selectedSampleTrackId = added.id
+            finishGridOp("\"${added.name}\" added. Undo puts it back.")
+        }
+        rowButton("✕ Remove this row (blocks kept on playlist)") {
+            pushGridUndoSnapshot()
+            val kept = SampleRows.removeRow(project, track.id)
+            finishGridOp("\"${track.name}\" row removed. Its $kept " +
+                "${if (kept == 1) "block is" else "blocks are"} kept " +
+                "as playlist clips — nothing deleted. Undo puts it back.")
+        }
+        rowButton("Close") { refreshContent() }
+        val scroll = ScrollView(this); scroll.addView(column)
+        dialog.setContentView(scroll)
+        dialog.window?.setLayout(ViewGroup.LayoutParams.MATCH_PARENT,
+            ViewGroup.LayoutParams.WRAP_CONTENT)
+        dialog.show()
+    }
+
+    private fun showSampleBlockMenu(clip: AudioClip) {
+        val row = SampleRows.rowFor(project, clip)
+        val startStep = SampleRows.blockStartStep(project, clip)
+        val steps = SampleRows.blockDurationSteps(project, clip)
+        showChoice(
+            "🎧 \"${clip.displayName}\" on \"${row?.name ?: "playlist"}\" " +
+                "— square ${startStep.toInt() + 1}, " +
+                "${"%.1f".format(clip.playLengthSec())} seconds",
+            listOf(
+                "✂ Edit block (trim, volume, pan, pitch, speed, fades, effects)",
+                "◀ Move 1 square earlier",
+                "▶ Move 1 square later",
+                "◀◀ Move 1 bar earlier",
+                "▶▶ Move 1 bar later",
+                "Move to another sample row ▾",
+                "⧉ Copy block after itself",
+                "Trim end: 4 squares shorter",
+                "Trim end: 4 squares longer",
+                "Trim start: 4 squares later (sound stays in place)",
+                if (clip.mute) "🔊 Unmute block" else "🔇 Mute block",
+                if (clip.solo) "Block solo off" else "Solo this block on its row",
+                "💾 Save this sample file where I choose…",
+                "Take off the row (keep as playlist clip)",
+                "✕ Remove block (Undo puts it back)"
+            )
+        ) { choice ->
+            val spb = project.stepsPerBar.coerceIn(4, 32).toDouble()
+            fun moveTo(newRowId: Int, newStep: Double, what: String) {
+                pushGridUndoSnapshot()
+                if (SampleRows.moveBlock(project, clip, newRowId, newStep)) {
+                    selectedSampleBlock = clip
+                    finishGridOp("\"${clip.displayName}\" $what. Undo puts it back.")
+                } else setStatus("That block cannot go there — nothing moved.")
+            }
+            when (choice) {
+                0 -> showClipEditor(clip)
+                1 -> moveTo(clip.rowId, startStep - 1, "moved 1 square earlier")
+                2 -> moveTo(clip.rowId, startStep + 1, "moved 1 square later")
+                3 -> moveTo(clip.rowId, startStep - spb, "moved 1 bar earlier")
+                4 -> moveTo(clip.rowId, startStep + spb, "moved 1 bar later")
+                5 -> {
+                    val rows = SampleRows.ensureDefaultRow(project)
+                    showChoice("Move \"${clip.displayName}\" to which row?",
+                        rows.map { it.name }) { index ->
+                        moveTo(rows[index].id, startStep,
+                            "moved to \"${rows[index].name}\"")
+                    }
+                }
+                6 -> {
+                    pushGridUndoSnapshot()
+                    val copy = SampleRows.copyBlock(
+                        project, clip, clip.rowId, startStep + steps)
+                    if (copy != null) {
+                        selectedSampleBlock = copy
+                        finishGridOp("\"${clip.displayName}\" copied after itself. Undo puts it back.")
+                    }
+                }
+                7 -> {
+                    pushGridUndoSnapshot()
+                    if (SampleRows.trimBlockEnd(project, clip, steps - 4) > 0) {
+                        refreshPlayerMedia()
+                        finishGridOp("\"${clip.displayName}\" trimmed 4 squares shorter. The file itself is unchanged. Undo puts it back.")
+                    } else setStatus("That block is too short to trim more.")
+                }
+                8 -> {
+                    pushGridUndoSnapshot()
+                    if (SampleRows.trimBlockEnd(project, clip, steps + 4) > 0) {
+                        refreshPlayerMedia()
+                        finishGridOp("\"${clip.displayName}\" trimmed 4 squares longer (up to the whole file). Undo puts it back.")
+                    } else setStatus("That block cannot be made longer.")
+                }
+                9 -> {
+                    pushGridUndoSnapshot()
+                    if (SampleRows.trimBlockStart(project, clip, 4.0)) {
+                        refreshPlayerMedia()
+                        finishGridOp("\"${clip.displayName}\" start trimmed 4 squares later; the sound stays in place. Undo puts it back.")
+                    } else setStatus("That block is too short to trim its start more.")
+                }
+                10 -> {
+                    pushGridUndoSnapshot(); clip.mute = !clip.mute
+                    finishGridOp("\"${clip.displayName}\" ${if (clip.mute) "muted" else "unmuted"}. Undo puts it back.")
+                }
+                11 -> {
+                    pushGridUndoSnapshot(); clip.solo = !clip.solo
+                    finishGridOp("\"${clip.displayName}\" block solo ${if (clip.solo) "on" else "off"}. Undo puts it back.")
+                }
+                12 -> saveSampleWhereChoose(clip)
+                13 -> moveTo(0, startStep, "taken off the row, kept as a playlist clip")
+                14 -> {
+                    pushGridUndoSnapshot()
+                    SampleRows.removeBlock(project, clip)
+                    if (selectedSampleBlock === clip) selectedSampleBlock = null
+                    finishGridOp("\"${clip.displayName}\" block removed. Undo puts it back.")
+                }
+            }
+        }
+    }
+
+    /** Save the sample's audio file where the user picks (SAF). */
+    private fun saveSampleWhereChoose(clip: AudioClip) {
+        pendingSaveSampleClip = clip
+        val intent = Intent(Intent.ACTION_CREATE_DOCUMENT)
+        intent.addCategory(Intent.CATEGORY_OPENABLE)
+        intent.type = "audio/wav"
+        intent.putExtra(Intent.EXTRA_TITLE,
+            clip.displayName.ifBlank { "sample" } + ".wav")
+        try {
+            @Suppress("DEPRECATION")
+            startActivityForResult(intent, REQUEST_SAVE_SAMPLE_AS)
+        } catch (e: Exception) {
+            setStatus("No save picker opened on this phone: ${e.message}")
+        }
+    }
+
+    private fun addImportedAsSampleRow(displayName: String, stereo: FloatArray) {
+        pushGridUndoSnapshot()
+        val clip = addImportedAsClip(displayName, stereo)
+        val row = project.sampleTracks.firstOrNull {
+            it.id == pendingSampleRowId
+        } ?: SampleRows.ensureDefaultRow(project).first()
+        SampleRows.placeOnRow(project, clip, row.id, pendingSampleRowStep)
+        selectedSampleTrackId = row.id
+        selectedSampleBlock = clip
+        refreshPlayerMedia()
+        finishGridOp(
+            "\"${clip.displayName}\" is on sample row \"${row.name}\" " +
+                "at square ${pendingSampleRowStep.toInt() + 1} — the " +
+                "whole song/sample as one block. Tap it on the grid " +
+                "to move, trim, copy or edit it. Undo puts it back.")
     }
 
     private fun addImportedAsClip(displayName: String, stereo: FloatArray): AudioClip {
@@ -15302,7 +15694,7 @@ class MainActivity : Activity() {
             }
             showConfirm(
                 "Load project \"${loaded.name}\"?",
-                "This ZIP holds a whole DarkToneDAW Lite project with ${zip.media.size} audio " +
+                "This ZIP holds a whole StaticBlack DAW Lite project with ${zip.media.size} audio " +
                     "file(s). Loading it replaces the song you are working on. " +
                     "Save first if you want to keep it.$warnings",
                 "Yes, load it"
@@ -15428,7 +15820,7 @@ class MainActivity : Activity() {
             label(
                 "${result.totalNotes} notes, ${result.tracks.size} track(s), about $bars bar(s), " +
                     "tempo ${result.bpm.roundToInt()} BPM.\n" +
-                    "Choose which DarkToneDAW Lite sound plays each track. " +
+                    "Choose which StaticBlack DAW Lite sound plays each track. " +
                     "Drum tracks can split by drum note (kick/snare/hat/clap/pipe)." +
                     if (result.warnings.isEmpty()) ""
                     else "\n\n" + result.warnings.joinToString("\n"),
@@ -15897,7 +16289,7 @@ class MainActivity : Activity() {
         column.addView(label("Beatbox it", 22f, bold = true))
         column.addView(
             label(
-                "Make the beat with your mouth and DarkToneDAW Lite fills in the blocks.\n\n" +
+                "Make the beat with your mouth and StaticBlack DAW Lite fills in the blocks.\n\n" +
                     "Use headphones so the music does not leak into the microphone. " +
                     "Hold the phone close. Big separate sounds work best:\n" +
                     "• \"boom\" — low thump becomes Kick\n" +
@@ -16072,7 +16464,7 @@ class MainActivity : Activity() {
         column.addView(label("Using the microphone", 20f, bold = true))
         column.addView(
             label(
-                "DarkToneDAW Lite needs the microphone to hear $what. " +
+                "StaticBlack DAW Lite needs the microphone to hear $what. " +
                     "The recording stays on this phone. Nothing is sent anywhere.\n\n" +
                     "Use headphones so the music and clicks do not leak in.\n\n" +
                     "Next, Android will ask if the app may use the microphone. Tap Allow.",
@@ -16366,22 +16758,27 @@ class MainActivity : Activity() {
         column.orientation = LinearLayout.VERTICAL
         column.background = screenBackground()
         column.setPadding(dp(16), dp(16), dp(16), dp(16))
-        column.addView(label("About DarkToneDAW Lite", 20f, bold = true))
+        column.addView(label("About StaticBlack DAW Lite", 20f, bold = true))
         val text = label(
-            "DarkToneDAW Lite (version $VERSION)\n\n" +
-                "New in 3.30: DJ Decks were removed from this free " +
-                "edition. Everything else is the same, and your songs " +
-                "load exactly as before.\n\n" +
+            "StaticBlack DAW Lite (version $VERSION)\n\n" +
+                "New in 3.32: dense grids and lots of fast keys stay clean " +
+                "and smooth on weak phones, no distortion or chopping. " +
+                "Before that, 3.31: this free edition has a new name — " +
+                "StaticBlack DAW Lite (it was DarkToneDAW Lite). " +
+                "Same app, still the free grid/vocal edition. New: 🎧 Sample Rows in the grid — " +
+                "put a whole imported song/sample on its own row " +
+                "like a vocal row and move/trim/edit its block. " +
+                "Your songs load exactly as before.\n\n" +
                 "FREE DAW for Android — a music maker for goth, industrial and hellektro, " +
                 "designed for very low-performance phones: tiny, offline, no account, " +
                 "no subscription, no ads. Made to be easy to use: " +
                 "big buttons, plain words, and a drop-down menu for every choice.\n\n" +
                 "Everything in here was made for this app: all the instrument sounds are " +
                 "synthesised in code (no bundled samples, so it stays tiny), " +
-                "all loops were composed for DarkToneDAW Lite, " +
+                "all loops were composed for StaticBlack DAW Lite, " +
                 "and all effect and preset names are generic descriptions. " +
                 "No other music program's sounds, loops, presets, artwork or names are used.\n\n" +
-                "Licences: DarkToneDAW Lite is free and open source (MIT licence). " +
+                "Licences: StaticBlack DAW Lite is free and open source (MIT licence). " +
                 "The app uses only the Android platform itself — no outside libraries are " +
                 "bundled, so there are no third-party licence texts to include. " +
                 "Music you make with it is yours.\n\n" +

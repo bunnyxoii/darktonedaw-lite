@@ -122,6 +122,7 @@ class LiveVocalProcessor(
     private var flangerTime = 0.0
     private val phaserStages = Array(4) { Biquad(sampleRate) }
     private var phaserTime = 0.0
+    private var phaserSamples = 0L
     private val telephoneHp = Biquad(sampleRate).apply { setHighpass(500.0) }
     private val telephoneLp = Biquad(sampleRate).apply { setLowpass(3200.0) }
     private val whisperHp = Biquad(sampleRate).apply { setHighpass(4500.0) }
@@ -449,7 +450,7 @@ class LiveVocalProcessor(
                 x -= sibilant * reduction * 3.2f
                 x *= 1f - sDeEss * (deEssEnv * 6f).coerceIn(0f, 0.45f)
             }
-            if (abs(x) > 0.95f) x = (0.95f * tanh(x / 0.95f)).toFloat()
+            if (abs(x) > 0.95f) x = 0.95f * Dsp.fastTanh(x / 0.95f)
 
             // ---- pitch correction (estimate from recent audio, shift live) ----
             if (params.correctionStrength > 0.001f) {
@@ -667,7 +668,7 @@ class LiveVocalProcessor(
                 val idx = outOffset * 2 + i
                 val x = out[idx]
                 val wet = when (params.distortionType) {
-                    DistortionType.FUZZ -> tanh((x * (1f + a * 24f)).toDouble()).toFloat()
+                    DistortionType.FUZZ -> Dsp.fastTanh(x * (1f + a * 24f))
                     DistortionType.HARSH_CLIP -> (x * (1f + a * 14f)).coerceIn(-1f, 1f)
                     DistortionType.BITCRUSH -> {
                         val levels = 64f - a * 56f
@@ -677,7 +678,7 @@ class LiveVocalProcessor(
                         val y = x * (1f + a * 4f)
                         1f - abs(((y + 1f) % 4f + 4f) % 4f - 2f)
                     }
-                    DistortionType.TUBE -> tanh((x * (1f + a * 3f)).toDouble()).toFloat()
+                    DistortionType.TUBE -> Dsp.fastTanh(x * (1f + a * 3f))
                     else -> Dsp.drive(x, a * 0.85f)
                 }
                 out[idx] = x * (1f - a * 0.7f) + wet * a * 0.7f
@@ -695,13 +696,14 @@ class LiveVocalProcessor(
         }
         if (sPhaser > 0.001f) {
             for (i in 0 until count) {
-                if (i % 256 == 0) {
+                if (phaserSamples % 256L == 0L) {
                     val freq = 600.0 + 500.0 * sin(2 * PI * 0.35 * phaserTime)
                     for ((index, stage) in phaserStages.withIndex()) {
                         stage.setNotch(freq * (1.0 + index * 0.7), 2.5)
                     }
                 }
                 phaserTime += 1.0 / sampleRate
+                phaserSamples++
                 val idx = (outOffset + i) * 2
                 var v = (out[idx] + out[idx + 1]) * 0.5f
                 for (stage in phaserStages) v = stage.process(v)

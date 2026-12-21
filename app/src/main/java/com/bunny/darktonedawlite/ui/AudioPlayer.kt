@@ -38,6 +38,7 @@ class AudioPlayer(
     companion object {
         const val SAMPLE_RATE = 48000
         private const val BLOCK_FRAMES = 1024
+        private const val MAX_BLOCK_FRAMES = 4096
     }
 
     @Volatile
@@ -463,7 +464,10 @@ class AudioPlayer(
                 AudioFormat.CHANNEL_OUT_STEREO,
                 AudioFormat.ENCODING_PCM_16BIT
             )
-            val bufferBytes = maxOf(minBuffer, BLOCK_FRAMES * 2 * 2 * 2)
+            // Cushion for the biggest adaptive block (3.32):
+            // growing the block under load must never starve
+            // the track into a glitch.
+            val bufferBytes = maxOf(minBuffer, MAX_BLOCK_FRAMES * 2 * 2 * 2)
             val builder = AudioTrack.Builder()
                 .setAudioAttributes(
                     AudioAttributes.Builder()
@@ -487,15 +491,24 @@ class AudioPlayer(
             track = localTrack
             localTrack.play()
 
-            val shorts = ShortArray(BLOCK_FRAMES * 2)
+            // Adaptive block size (3.32): start at 1024 frames;
+            // if rendering keeps eating most of the realtime
+            // budget on a weak phone, grow the block (a little
+            // more latency, no chopping) and shrink back when
+            // there is headroom. Buffers are reused, never
+            // allocated per block.
+            val shorts = ShortArray(MAX_BLOCK_FRAMES * 2)
+            val samples = FloatArray(MAX_BLOCK_FRAMES * 2)
+            var blockFrames = BLOCK_FRAMES
             var renderFailures = 0
+            var hotBlocks = 0
+            var coolBlocks = 0
             while (running) {
-                var samples: FloatArray
                 try {
                 synchronized(lock) {
                     val renderStart = System.nanoTime()
-                samples = if (playing) {
-                        val rendered = session.renderBlock(BLOCK_FRAMES)
+                    if (playing) {
+                        session.renderBlockInto(samples, blockFrames)
                         currentStep = session.playheadStep
                         if (session.patternFinished) {
                             // Full whole-song grid: played through, stop.
@@ -503,20 +516,38 @@ class AudioPlayer(
                             patternVocalsPlaying = false
                             patternVocalTrackIdPlaying = null
                         }
-                        rendered
                     } else {
-                        liveSession.renderBlock(BLOCK_FRAMES)
+                        liveSession.renderBlockInto(samples, blockFrames)
                     }
                 val renderMs = (System.nanoTime() - renderStart) / 1_000_000.0
-                val blockMs = BLOCK_FRAMES * 1000.0 / SAMPLE_RATE
+                val blockMs = blockFrames * 1000.0 / SAMPLE_RATE
                 val instant = (renderMs / blockMs * 100.0).toFloat()
-                cpuPercent = cpuPercent * 0.92f + instant * 0.08f
-                // Resource guard (v2.3.9): when rendering eats
-                // too much of the phone, shed simultaneous voices
-                // (40 -> 34/28/20) instead of starving the screen
-                // and audio thread in a dense chorus.
+                // React fast to over-budget blocks (3.32: the
+                // old slow average let a dense chorus chop for
+                // seconds before voices shed), recover slowly.
+                cpuPercent = if (instant > cpuPercent) {
+                    cpuPercent * 0.5f + instant * 0.5f
+                } else {
+                    cpuPercent * 0.95f + instant * 0.05f
+                }
+                // Resource guard: when rendering eats too much
+                // of the phone, shed simultaneous voices
+                // (40 -> 34/28/20) instead of starving the
+                // screen and audio thread in a dense chorus.
                 session.setVoiceCapForCpu(cpuPercent)
                 liveSession.setVoiceCapForCpu(cpuPercent)
+                if (cpuPercent > 72f && blockFrames < MAX_BLOCK_FRAMES) {
+                    if (++hotBlocks >= 24) {
+                        blockFrames = minOf(MAX_BLOCK_FRAMES, blockFrames * 2)
+                        hotBlocks = 0; coolBlocks = 0
+                    }
+                } else hotBlocks = 0
+                if (cpuPercent < 22f && blockFrames > BLOCK_FRAMES) {
+                    if (++coolBlocks >= 480) {
+                        blockFrames = maxOf(BLOCK_FRAMES, blockFrames / 2)
+                        coolBlocks = 0
+                    }
+                } else coolBlocks = 0
                 }
                 renderFailures = 0
                 } catch (t: Throwable) {
@@ -525,7 +556,7 @@ class AudioPlayer(
                     // Play silence for this block and keep going;
                     // only give up after many failures in a row.
                     renderFailures++
-                    samples = FloatArray(BLOCK_FRAMES * 2)
+                    samples.fill(0f, 0, blockFrames * 2)
                     if (renderFailures > 100) {
                         playing = false
                         patternVocalsPlaying = false
@@ -533,21 +564,18 @@ class AudioPlayer(
                         renderFailures = 0
                     }
                 }
-                val count = minOf(shorts.size, samples.size)
+                val count = blockFrames * 2
                 for (i in 0 until count) {
                     val v = samples[i].coerceIn(-1f, 1f)
                     shorts[i] = (v * 32767f).toInt().toShort()
                 }
-                for (i in count until shorts.size) {
-                    shorts[i] = 0
-                }
                 // Record Whole Mix: tap exactly what is heard,
                 // only while the transport is playing.
                 if (mixCapture.accepts(playing)) {
-                    mixCapture.addBlock(shorts)
+                    mixCapture.addBlock(shorts, count)
                 }
                 // Blocking write paces the loop to real time.
-                val written = localTrack.write(shorts, 0, shorts.size)
+                val written = localTrack.write(shorts, 0, count)
                 if (written < 0 && !running) break
             }
         } catch (t: Throwable) {

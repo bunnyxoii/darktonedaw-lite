@@ -8,7 +8,7 @@ import kotlin.math.sin
 import kotlin.math.tanh
 
 /**
- * Plugin-style tools, lightweight synth-only form (DarkToneDAW Lite v2.3).
+ * Plugin-style tools, lightweight synth-only form (StaticBlack DAW Lite v2.3).
  *
  * Every effect here is generic DSP written by us: ring modulation, comb
  * resonance, formant-style band shaping, de-essing, gating, stutter,

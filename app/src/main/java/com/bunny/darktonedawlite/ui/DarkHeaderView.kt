@@ -12,7 +12,7 @@ import android.view.View
 import kotlin.math.sin
 
 /**
- * DarkToneDAW Lite header art, drawn by us in code: a crescent moon over a
+ * StaticBlack DAW Lite header art, drawn by us in code: a crescent moon over a
  * glowing waveform in a dark crypt arch. No third-party art.
  */
 class DarkHeaderView(context: Context) : View(context) {
@@ -106,7 +106,7 @@ class DarkHeaderView(context: Context) : View(context) {
         paint.textSize = h * 0.30f
         paint.isFakeBoldText = true
         paint.setShadowLayer(18f, 0f, 0f, DarkColors.ACCENT)
-        canvas.drawText("DarkToneDAW Lite", w * 0.045f, h * 0.42f, paint)
+        canvas.drawText("StaticBlack DAW Lite", w * 0.045f, h * 0.42f, paint)
         paint.textSize = h * 0.19f
         paint.color = DarkColors.ACCENT
         canvas.drawText("STUDIO", w * 0.05f, h * 0.66f, paint)

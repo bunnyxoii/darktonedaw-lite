@@ -12,7 +12,7 @@
     <application
         android:label="@string/app_name"
         android:icon="@mipmap/ic_launcher"
-        android:theme="@style/Theme.DarkToneDAW"
+        android:theme="@style/Theme.StaticBlackDAW"
         android:allowBackup="true"
         android:largeHeap="true"
         android:supportsRtl="true">
@@ -28,8 +28,8 @@
             </intent-filter>
 
             <!-- Open-with: load audio / MIDI / project / stems files from
-                 other apps straight into DarkToneDAW Lite. -->
-            <intent-filter android:label="Load into DarkToneDAW Lite">
+                 other apps straight into StaticBlack DAW Lite. -->
+            <intent-filter android:label="Load into StaticBlack DAW Lite">
                 <action android:name="android.intent.action.VIEW" />
                 <category android:name="android.intent.category.DEFAULT" />
                 <category android:name="android.intent.category.BROWSABLE" />
@@ -42,8 +42,8 @@
                 <data android:mimeType="application/json" />
             </intent-filter>
 
-            <!-- Share-to: send a file to DarkToneDAW Lite from another app. -->
-            <intent-filter android:label="Load into DarkToneDAW Lite">
+            <!-- Share-to: send a file to StaticBlack DAW Lite from another app. -->
+            <intent-filter android:label="Load into StaticBlack DAW Lite">
                 <action android:name="android.intent.action.SEND" />
                 <category android:name="android.intent.category.DEFAULT" />
                 <data android:mimeType="audio/*" />

@@ -56,7 +56,7 @@ object AudioDecoder {
 
     private fun plainFail(displayName: String, e: Exception): String =
         "This phone could not decode \"$displayName\" (${e.message ?: "unknown error"}). " +
-            "DarkToneDAW Lite can load WAV, MP3, M4A, OGG and FLAC when the phone has a decoder " +
+            "StaticBlack DAW Lite can load WAV, MP3, M4A, OGG and FLAC when the phone has a decoder " +
             "for them. WMA, AIFF and some other formats cannot be loaded directly — " +
             "export WAV or MP3 from the other app first, then load that."
 

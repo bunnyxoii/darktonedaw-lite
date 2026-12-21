@@ -23,6 +23,8 @@ import com.bunny.darktonedawlite.engine.StepInputMode
 import com.bunny.darktonedawlite.engine.StepInputState
 import com.bunny.darktonedawlite.engine.VocalClip
 import com.bunny.darktonedawlite.engine.VocalGridRows
+import com.bunny.darktonedawlite.engine.AudioClip
+import com.bunny.darktonedawlite.engine.SampleRows
 import kotlin.math.floor
 
 /**
@@ -84,6 +86,10 @@ class StepGridView(context: Context) : View(context) {
     var loopRegionEnd: Int = -1
     var onVocalBlockTap: ((clip: VocalClip, row: Int, step: Int) -> Unit)? = null
     var onVocalEmptyTap: ((row: Int, step: Int) -> Unit)? = null
+    // ---- Sample rows under the vocal rows (3.31) ----
+    var selectedSampleBlock: AudioClip? = null
+    var onSampleBlockTap: ((clip: AudioClip, row: Int, step: Int) -> Unit)? = null
+    var onSampleEmptyTap: ((row: Int, step: Int) -> Unit)? = null
 
     // ---- Highlight / copy / paste (v2.3.5) ----
     /** Dragging a finger highlights a rectangle instead of tapping. */
@@ -148,9 +154,10 @@ class StepGridView(context: Context) : View(context) {
     private val dragging: Boolean
         get() = dragClip != null || dragNote != null || dragSel != null
 
-    /** Music rows + vocal rows. */
+    /** Music rows + vocal rows + sample rows. */
     fun totalRows(): Int =
-        (pattern?.channels?.size ?: 0) + (project?.vocalTracks?.size ?: 0)
+        (pattern?.channels?.size ?: 0) + (project?.vocalTracks?.size ?: 0) +
+            (project?.sampleTracks?.size ?: 0)
 
     private val density = resources.displayMetrics.density
     private fun dp(v: Int): Float = v * density
@@ -230,6 +237,19 @@ class StepGridView(context: Context) : View(context) {
             return
         }
         val proj = project ?: return
+        val vocalCount = proj.vocalTracks.size
+        if (row >= musicRows + vocalCount) {
+            val sTrack = proj.sampleTracks.getOrNull(
+                row - musicRows - vocalCount) ?: return
+            val sClip = SampleRows.blocksOnRow(proj, sTrack.id).firstOrNull {
+                val start = SampleRows.blockStartStep(proj, it)
+                val dur = SampleRows.blockDurationSteps(proj, it)
+                step.toDouble() >= floor(start) && step.toDouble() < start + dur
+            }
+            if (sClip != null) onSampleBlockTap?.invoke(sClip, row, step)
+            else onSampleEmptyTap?.invoke(row, step)
+            return
+        }
         val track = proj.vocalTracks.getOrNull(row - musicRows) ?: return
         val clip = VocalGridRows.blocksOnRow(proj, track.id).firstOrNull {
             val start = VocalGridRows.blockStartStep(proj, it)
@@ -727,6 +747,7 @@ class StepGridView(context: Context) : View(context) {
         if (lastRow >= firstRow) drawMusicRows(
             canvas, pat, firstStep, lastStep, firstRow, lastRow)
         drawVocalRows(canvas, pat, firstStep, lastStep, clip)
+        drawSampleRows(canvas, pat, firstStep, lastStep, clip)
         drawSelection(canvas)
         drawDragGhost(canvas)
     }
@@ -924,6 +945,83 @@ class StepGridView(context: Context) : View(context) {
                     } else name
                     canvas.drawText(
                         "🎤 $shown", left + dp(8),
+                        top + cellPx / 2f + dp(5), text)
+                }
+                text.textAlign = Paint.Align.CENTER
+            }
+        }
+    }
+
+    /** Sample rows under the vocal rows (3.31): whole imported
+     *  songs/samples as blocks spanning their squares. */
+    private fun drawSampleRows(
+        canvas: Canvas, pat: Pattern,
+        firstStep: Int, lastStep: Int, clip: android.graphics.Rect
+    ) {
+        val proj = project ?: return
+        val baseRow = pat.channels.size + proj.vocalTracks.size
+        val loop = pat.lengthSteps
+        for ((index, track) in proj.sampleTracks.withIndex()) {
+            val row = baseRow + index
+            val top = headerPx + row * cellPx
+            if (top + cellPx < clip.top || top > clip.bottom) continue
+            for (step in firstStep..lastStep) {
+                val beyond = step >= loop
+                fill.color = when {
+                    step == playheadColumn -> 0xFF0E3A3A.toInt()
+                    beyond -> 0xFF081414.toInt()
+                    step % 4 == 0 -> 0xFF0E2A2A.toInt()
+                    else -> DarkColors.PANEL_DARK
+                }
+                val left = step * cellPx + dp(2)
+                rect.set(left, top + dp(2), left + dp(56), top + dp(58))
+                canvas.drawRoundRect(rect, dp(8), dp(8), fill)
+                stroke.color = when {
+                    step == loop -> DarkColors.RED
+                    step == playheadColumn -> DarkColors.PLAYHEAD
+                    else -> 0xFF1F6E6E.toInt()
+                }
+                canvas.drawRoundRect(rect, dp(8), dp(8), stroke)
+            }
+            for (block in SampleRows.blocksOnRow(proj, track.id)) {
+                val start = SampleRows.blockStartStep(proj, block)
+                val duration = SampleRows.blockDurationSteps(proj, block)
+                if (start + duration < firstStep || start > lastStep + 1) {
+                    continue
+                }
+                val left = (start * cellPx).toFloat() + dp(2)
+                val right = ((start + duration) * cellPx).toFloat() - dp(2)
+                rect.set(left, top + dp(6), maxOf(right, left + dp(20)),
+                    top + dp(54))
+                fill.color = when {
+                    block.mute -> 0xFF3A3A44.toInt()
+                    track.mute -> 0xFF2A4A4A.toInt()
+                    else -> 0xFF0E7C7B.toInt()
+                }
+                canvas.drawRoundRect(rect, dp(10), dp(10), fill)
+                stroke.color = if (block === selectedSampleBlock) {
+                    0xFFFFD54F.toInt()
+                } else {
+                    0xFF35D4C5.toInt()
+                }
+                stroke.strokeWidth = if (block === selectedSampleBlock) {
+                    dp(4)
+                } else {
+                    dp(2)
+                }
+                canvas.drawRoundRect(rect, dp(10), dp(10), stroke)
+                stroke.strokeWidth = dp(2)
+                text.textSize = dp(14)
+                text.color = DarkColors.TEXT
+                text.textAlign = Paint.Align.LEFT
+                val maxChars = ((rect.width() - dp(12)) / dp(8)).toInt()
+                if (maxChars >= 3) {
+                    val name = block.displayName
+                    val shown = if (name.length > maxChars) {
+                        name.take(maxChars - 1) + "…"
+                    } else name
+                    canvas.drawText(
+                        "🎧 $shown", left + dp(8),
                         top + cellPx / 2f + dp(5), text)
                 }
                 text.textAlign = Paint.Align.CENTER

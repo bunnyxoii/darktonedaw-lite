@@ -1,20 +1,20 @@
-# DarkToneDAW Lite — Free DAW for Android
+# StaticBlack DAW Lite — Free DAW for Android
 
-## ⬇️ [Downloads — click here to download](https://github.com/bunnyxoii/darktonedaw-lite/releases/latest)
+## ⬇️ [Downloads — click here to download](https://github.com/bunnyxoii/staticblack-daw/releases/latest)
 
-> **⬇️ [Downloads](https://github.com/bunnyxoii/darktonedaw-lite/releases/latest) — get the newest free version here.**
+> **⬇️ [Downloads](https://github.com/bunnyxoii/staticblack-daw/releases/latest) — get the newest free version here.**
 
 **Check back here often — new updates, fixes, and releases land frequently.**
 
-![DarkToneDAW Lite Record My Keys — pick a row, play, row fills in (v2.2)](screenshots/mockup-record-my-keys.png)
+![StaticBlack DAW Lite Record My Keys — pick a row, play, row fills in (v2.2)](screenshots/mockup-record-my-keys.png)
 
-![DarkToneDAW Lite vocal live adjust](screenshots/mockup-vocal-live-adjust.png)
+![StaticBlack DAW Lite vocal live adjust](screenshots/mockup-vocal-live-adjust.png)
 
-![DarkToneDAW Lite keys page](screenshots/mockup-keys-page.png)
+![StaticBlack DAW Lite keys page](screenshots/mockup-keys-page.png)
 
-![DarkToneDAW Lite 109 instruments](screenshots/mockup-instruments-91.png)
+![StaticBlack DAW Lite 109 instruments](screenshots/mockup-instruments-91.png)
 
-🦇 I made a FREE music maker app for Android — DarkToneDAW Lite 🦇
+🦇 I made a FREE music maker app for Android — StaticBlack DAW Lite 🦇
 
 Made specifically for.... Goth, industrial, witch house, hellektro, aggrotech, EBM, dark electro, emo, metal, hyperpop — block step sequencer, piano roll, wide pop-up keys, make a beat and it fills in the blocks, pitch-cluster monster vocal presets, editable loops, load your own sounds and MIDI, export your songs. Vocal tools.
 
@@ -26,11 +26,27 @@ Make something dark with it and tell me what you think! 🖤
 
 **Free DAW for Android — a free music maker and free beat maker for goth, industrial, witch house, hellektro, aggrotech, EBM, dark electro and emo metal, designed for very low-performance phones.** Held Tone drones that pulse and bend, deep sub holds and chopped vocals in reverb make it great for witch house and industrial.
 
-Looking for a free FL Studio alternative on Android? DarkToneDAW Lite gives you the block step sequencer, piano roll, playlist, wide pop-up keys and vocal effects workflow — free, tiny and offline. (Not affiliated with Image-Line or FL Studio; name used only for comparison.)
+Looking for a free FL Studio alternative on Android? StaticBlack DAW Lite gives you the block step sequencer, piano roll, playlist, wide pop-up keys and vocal effects workflow — free, tiny and offline. (Not affiliated with Image-Line or FL Studio; name used only for comparison.)
 
-Tiny (about 1.4 MB), fast, offline, no account, no subscription, no ads. If your phone is old, weak, or nearly full, DarkToneDAW Lite is made for you. All sounds are synthesised in code (no sample packs), so the whole studio fits in about 1.4 megabytes and runs happily on low-end hardware.
+Tiny (about 1.4 MB), fast, offline, no account, no subscription, no ads. If your phone is old, weak, or nearly full, StaticBlack DAW Lite is made for you. All sounds are synthesised in code (no sample packs), so the whole studio fits in about 1.4 megabytes and runs happily on low-end hardware.
 
 Nobody made a music maker for our music. So we did — and the lite edition is free for everybody.
+
+## New in v3.32 — dense grids stay clean on weak phones
+- **Play lots of keys fast and fill the grid:** the mix eases
+  down cleanly as more sounds play at once instead of crushing
+  into distortion, the quietest voices fade first instead of
+  cutting with a chop, and the audio buffer eases bigger on a
+  struggling phone instead of glitching. Normal songs sound
+  the same as before.
+- Installs over the old version and keeps your songs.
+
+## New in v3.31 — new name: StaticBlack DAW Lite
+
+- **New name, same app:** DarkToneDAW Lite is now **StaticBlack DAW Lite**. It installs over the old version (same app underneath), so your songs stay exactly where they are.
+- **Sample rows in the grid:** import a whole song or sample and put it on its own 🎧 Sample Row under the vocal rows, like a vocal row — one long block you can move, copy, trim, mute/solo, and edit (volume, pan, pitch, speed, fades, effects). Import from where you choose, save the sample file back out where you choose, and Undo puts any change back. Your pattern only ever changes when you change it by hand, and old songs open exactly as before.
+- Still no DJ Decks and no synth studio in this free edition — those stay in the paid editions. Renumbered to 3.31 so all four apps carry the same version number and nobody gets confused.
+- Installs over the old version and keeps your songs.
 
 ## New in v3.30 — DJ Decks removed from the free edition
 
@@ -111,7 +127,7 @@ Nobody made a music maker for our music. So we did — and the lite edition is f
 
 ## New in v3.20 — long sessions and complex long songs stay smooth
 
-- **Version renumbered to v3.20** so DarkToneDAW Lite shares the same version number as the other DarkTone/CryptWave/DarkFamiliar DAWs. Same app, same songs — it installs over the old version and keeps everything.
+- **Version renumbered to v3.20** so StaticBlack DAW Lite shares the same version number as the other DarkTone/CryptWave/DarkFamiliar DAWs. Same app, same songs — it installs over the old version and keeps everything.
 
 - **Resource guards for long sessions:** swapping instruments and changing sounds per block and across the whole grid, over and over, no longer piles up memory. Repeated same-note hits (metal chugs, fast bass, drums) fade the old hit instead of stacking; if a dense chorus makes the phone work hard, the oldest voices shed gracefully instead of freezing the app; undo history and sound caches are capped by size; autosave writes in the background and skips unchanged songs; vocals/clips/samples from songs you left are freed (files stay on disk). Complex long songs — many sections, many rows, held tones, vocals — were stress-tested start to finish, and their save files are smaller too. Your pattern, sounds and songs are unchanged; it installs over the old version and keeps everything.
 
@@ -137,7 +153,7 @@ Three vocal lines (Vocals 1/2/3, add more) sit right under the music rows on the
 
 ## New in v2.3.3 — play it with a MIDI keyboard/controller
 
-- **A MIDI keyboard/controller controls DarkToneDAW Lite.** Plug in a USB MIDI keyboard, or pair a Bluetooth MIDI keyboard in Android Bluetooth settings first. In the app, tap **🎹 MIDI Keyboard** on the Keys tab (or Project → Information) and tap **Connect**.
+- **A MIDI keyboard/controller controls StaticBlack DAW Lite.** Plug in a USB MIDI keyboard, or pair a Bluetooth MIDI keyboard in Android Bluetooth settings first. In the app, tap **🎹 MIDI Keyboard** on the Keys tab (or Project → Information) and tap **Connect**.
 - Your MIDI notes play the chosen row with velocity, the sustain pedal works, and **Record My Keys records your MIDI playing** into the row chart just like the touch keys. **MIDI Learn** can give one knob/slider the master-volume job and remembers it.
 - No MIDI keyboard? Nothing changes — the app still installs and works on low-performance phones exactly as before.
 
@@ -242,7 +258,7 @@ Playable WAV/M4A, and editable MIDI / stems ZIP / project file for other music m
 - **MIDI keyboard/controller support** — USB or Bluetooth MIDI plays the chosen row, sustain pedal works, MIDI Learn assigns a master-volume knob, and Record My Keys records MIDI playing into the chart. Connect from **🎹 MIDI Keyboard** on Keys or Project → Information.
 - **Wide pop-up keyboard** — 1/3, 1/2 or full screen, key-width and number-of-keys adjustments, scale-lock, record your playing live into the pattern. Your working screen shrinks and stays visible above the keys, like the Android typing keyboard. Works in portrait and landscape.
 - **Separate music + vocal tracks (v2.2)** — Music and Vocals each have Mute/Solo: Play Both, Just Music, or Just Vocals. Any number of named vocal tracks layer over the music, each with its own volume, pan, effects, Mute/Solo, Play/Stop, timing nudge (ms/beats) and speed % with pitch kept; Sync aligns everything to the bar. On the Pattern/grid screen, big **▶ Play Vocals (with grid music)** plays the vocals and the grid music together from the start and loops them evenly (the grid repeats under longer vocals, both restart together; tap **■ Stop Vocals + Grid Music** to stop) — no need to place the pattern in the Playlist first. Two big obvious choices — **● Record Vocals Alone (NO music)** (anything playing stops first, silent by default, optional alone count-in/metronome clicks) and **● Record Over Music** (count-in, music and your other vocal tracks play while you sing a new take onto the chosen track) — it lands in the song by itself, adjust after, comp takes with Use This Take or Layer All Takes, keep them in My Vocals (Load All puts every saved vocal in at once, each on its own track, all playing together). The other way too: **Make Music Over Vocal** records keys or beatbox, or taps blocks, while the vocal plays. Export Mix (whole song WAV) and Export Stems (Music, each vocal track by name, each music row — one ZIP, all starting together) are right on the Vocals, Playlist and Mixer tabs.
-- **Beatbox It** — make the beat with your mouth (boom = kick, ka = snare, tss = hat) and DarkToneDAW Lite fills in the blocks. Swap each row's sound, layer takes on top, mute/solo/undo per layer.
+- **Beatbox It** — make the beat with your mouth (boom = kick, ka = snare, tss = hat) and StaticBlack DAW Lite fills in the blocks. Swap each row's sound, layer takes on top, mute/solo/undo per layer.
 - **109 synthesized instruments** — huge Dark Industrial / Hellektro section (46 pre-shaped sounds) plus drums, bass, leads, pads, plucks, keys, guitar-ish and FX. All synth, no bundled samples, so it stays tiny.
 - **Shape Sound** — main sound per row (7 distortion kinds, pitch, tone, length, volume, pan and more), per-block tweaks with ★ markers, carry a whole sound or one setting and paint it onto other blocks, save your own sounds.
 - **Automation, mixer, mastering** — finger-drawn automation lanes, EQ + compressor per channel, buses, mastering presets (Club Loud / Streaming / Raw) with limiter, swing/humanize, chord stamp, arpeggiator, ghost notes, sections, time signatures, templates, guided tour, themes.
@@ -256,7 +272,7 @@ Playable WAV/M4A, and editable MIDI / stems ZIP / project file for other music m
 
 ## Download — newest version only
 
-**[⬇ Download DarkToneDAW Lite v3.30 (APK, about 1.4 MB)](https://github.com/bunnyxoii/darktonedaw-lite/releases/download/v3.30/DarkToneDAW-Lite-3.30.apk)**
+**[⬇ Download StaticBlack DAW Lite v3.32 (APK, about 1.4 MB)](https://github.com/bunnyxoii/staticblack-daw/releases/download/v3.32/StaticBlackDAW-Lite-3.32.apk)**
 
 v2.3.4: **Add as many channels/rows as you want — no limit** (＋ Add Channel and ⧉ Duplicate Chosen Row on the Pattern screen, ✕ Remove on every row; save/load/WAV/MIDI/stems keep every row). v2.3.3: **MIDI keyboard/controller support** — plug in USB or pair Bluetooth, tap **🎹 MIDI Keyboard** on Keys or Project → Information, tap Connect, then play/record the chosen row. v2.3.2 fix: grid always full size (all 64 squares shown, scroll sideways); 16/32/64 chooses where the music starts over. v2.3.1 fix: big **■ Stop Vocals** button everywhere vocals play (music keeps playing, vocals stop right away), and your **pattern/song only changes when you change it by hand** — recording, naming, playing or stopping vocals, switching tabs and rotating no longer touch it, with stronger autosave so work is not lost.
 
@@ -267,10 +283,10 @@ v2.2.1 fix: **Record Vocals Alone (NO music)** is now a big obvious button right
 v2.2: **Record My Keys** — pick a row, tap Record, play the keys, tap Done and that row of the chart fills in as blocks (no need to press Play first; Add on top or Replace the row, optional count-in, Light timing help by default, Undo Last Take). **Separate music + vocal tracks** — Play Both / Just Music / Just Vocals, any number of named vocal tracks layered over the music (each with volume, pan, effects, Mute/Solo, Play/Stop, timing nudge and speed % with pitch kept), big **● Record Vocals Alone (NO music)** / **● Record Over Music** and **Make Music Over Vocal**, Sync, and Export Mix / Export Stems right where you work. Everything from v2.1 stays: Keys piano always shows, pop-up Close/Size first, dismissible status, per-sound volume everywhere, and the screen stays exactly where you are working.
 
 1. Tap the download link above.
-2. Open the downloaded `DarkToneDAW-Lite-3.30.apk` file and tap **Install** (Android may ask you to allow installing from your browser/files app — that is normal for APK downloads).
-3. Open **DarkToneDAW Lite** and make something dark. 🦇
+2. Open the downloaded `StaticBlackDAW-Lite-3.32.apk` file and tap **Install** (Android may ask you to allow installing from your browser/files app — that is normal for APK downloads).
+3. Open **StaticBlack DAW Lite** and make something dark. 🦇
 
-Android 7.0 (API 24) or newer. It installs alongside other music apps, keeps your songs when you update, and asks only for microphone permission when you record vocals or beatbox; MIDI keyboard support is optional and needs no extra permission for a USB keyboard or an already-paired Bluetooth MIDI keyboard. Older versions are removed on purpose — always download the newest one above. All versions: [Releases](https://github.com/bunnyxoii/darktonedaw-lite/releases).
+Android 7.0 (API 24) or newer. It installs alongside other music apps, keeps your songs when you update, and asks only for microphone permission when you record vocals or beatbox; MIDI keyboard support is optional and needs no extra permission for a USB keyboard or an already-paired Bluetooth MIDI keyboard. Older versions are removed on purpose — always download the newest one above. All versions: [Releases](https://github.com/bunnyxoii/staticblack-daw/releases).
 
 ## Honest notes
 
@@ -284,7 +300,7 @@ Email **zoeflapjacks@gmail.com** (there is a report button in the app's Project 
 
 ## Donate
 
-DarkToneDAW Lite is free. If it helps you make music and you want to support it: Cash App **$Zoeflapjacks** (also at the very bottom of the app's Project tab). No pop-ups, no nagging. You can find me Bunny Xoii on Facebook
+StaticBlack DAW Lite is free. If it helps you make music and you want to support it: Cash App **$Zoeflapjacks** (also at the very bottom of the app's Project tab). No pop-ups, no nagging. You can find me Bunny Xoii on Facebook
 
 ## Licence
 

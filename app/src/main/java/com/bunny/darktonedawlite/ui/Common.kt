@@ -8,7 +8,7 @@ import com.bunny.darktonedawlite.engine.Project
 import com.bunny.darktonedawlite.engine.VocalPreset
 
 /**
- * DarkToneDAW Lite visual identity: dark goth/industrial, glassy panels, glowing
+ * StaticBlack DAW Lite visual identity: dark goth/industrial, glassy panels, glowing
  * accents. Four themes, chosen in the Project tab and remembered.
  * All colours are ours; no third-party icon packs or assets.
  */

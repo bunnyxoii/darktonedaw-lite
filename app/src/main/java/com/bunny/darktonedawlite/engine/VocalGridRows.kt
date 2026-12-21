@@ -769,6 +769,8 @@ object GridClipboard {
         project.userVocalPresets.addAll(before.userVocalPresets)
         project.audioClips.clear()
         project.audioClips.addAll(before.audioClips)
+        project.sampleTracks.clear()
+        project.sampleTracks.addAll(before.sampleTracks)
         project.beatboxLayers.clear()
         project.beatboxLayers.addAll(before.beatboxLayers)
         project.userSoundPresets.clear()

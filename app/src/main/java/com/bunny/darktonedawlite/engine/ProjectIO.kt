@@ -230,6 +230,16 @@ object ProjectIO {
                 .append(", \"basePreset\": ").append(jsonString(u.basePreset.name))
                 .append(", \"params\": ").append(paramsJson(u.params)).append("}")
         }
+        sb.append("],\n  \"sampleTracks\": [")
+        for ((si, s) in project.sampleTracks.withIndex()) {
+            if (si > 0) sb.append(", ")
+            sb.append("{\"id\": ").append(s.id)
+                .append(", \"name\": ").append(jsonString(s.name))
+                .append(", \"volume\": ").append(f(s.volume, 0.9f, 0f, 10f))
+                .append(", \"pan\": ").append(f(s.pan, 0f, -1f, 1f))
+                .append(", \"mute\": ").append(s.mute)
+                .append(", \"solo\": ").append(s.solo).append("}")
+        }
         sb.append("],\n  \"audioClips\": [")
         for ((ai, a) in project.audioClips.withIndex()) {
             if (ai > 0) sb.append(", ")
@@ -258,7 +268,10 @@ object ProjectIO {
                 .append(", \"fadeIn\": ").append(d(a.fadeInSec, 0.0, 0.0, 86400.0))
                 .append(", \"fadeOut\": ").append(d(a.fadeOutSec, 0.0, 0.0, 86400.0))
                 .append(", \"reversed\": ").append(a.reversed)
-                .append(", \"stretch\": ").append(d(a.stretch, 1.0, 0.25, 4.0)).append("}")
+                .append(", \"stretch\": ").append(d(a.stretch, 1.0, 0.25, 4.0))
+                .append(", \"rowId\": ").append(a.rowId)
+                .append(", \"mute\": ").append(a.mute)
+                .append(", \"solo\": ").append(a.solo).append("}")
         }
         sb.append("],\n  \"beatboxLayers\": [")
         for ((li, layer) in project.beatboxLayers.withIndex()) {
@@ -497,6 +510,7 @@ object ProjectIO {
         cap("vocalClips", 4096)
         cap("userVocalPresets", 1024)
         cap("audioClips", 4096)
+        cap("sampleTracks", 512)
         cap("beatboxLayers", 1024)
         cap("userSoundPresets", 1024)
         if ((root["busLevels"] as? Map<*, *>)?.size?.let { it > 1024 } == true) {
@@ -786,6 +800,21 @@ object ProjectIO {
                 )
             )
         }
+        for (sAny in root.list("sampleTracks")) {
+            val s = sAny as? Map<*, *> ?: continue
+            val id = s.dbl("id", 0.0).toInt()
+            if (id == 0 || project.sampleTracks.any { it.id == id }) continue
+            project.sampleTracks.add(
+                SampleTrack(
+                    id = id,
+                    name = s.str("name", "Samples"),
+                    volume = s.dbl("volume", 0.9).toFloat().coerceIn(0f, 10f),
+                    pan = s.dbl("pan", 0.0).toFloat().coerceIn(-1f, 1f),
+                    mute = s.bool("mute", false),
+                    solo = s.bool("solo", false)
+                )
+            )
+        }
         for (aAny in root.list("audioClips")) {
             val a = aAny as? Map<*, *> ?: continue
             val preset = try {
@@ -821,7 +850,13 @@ object ProjectIO {
                     fadeInSec = a.dbl("fadeIn", 0.0).coerceIn(0.0, 86400.0),
                     fadeOutSec = a.dbl("fadeOut", 0.0).coerceIn(0.0, 86400.0),
                     reversed = a.bool("reversed", false),
-                    stretch = a.dbl("stretch", 1.0).coerceIn(0.25, 4.0)
+                    stretch = a.dbl("stretch", 1.0).coerceIn(0.25, 4.0),
+                    // 3.31 sample rows; old songs: rowId 0 playlist.
+                    rowId = a.dbl("rowId", 0.0).toInt().let { rid ->
+                        if (project.sampleTracks.any { it.id == rid }) rid else 0
+                    },
+                    mute = a.bool("mute", false),
+                    solo = a.bool("solo", false)
                 )
             )
         }

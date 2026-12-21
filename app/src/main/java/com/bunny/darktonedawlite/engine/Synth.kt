@@ -353,6 +353,17 @@ class Voice(
         if (releasedAt < 0) releasedAt = age
     }
 
+    /**
+     * How audible this voice is right now, for smooth voice
+     * stealing (3.32): the quietest voice fades out first.
+     */
+    fun stealLevel(): Float {
+        var level = envLevel * velocity
+        if (releasedAt >= 0) level *= 0.25f
+        if (finished) level = 0f
+        return level
+    }
+
     /** Fast smooth fade (loop boundary): no click, no double tone. */
     fun releaseQuick() {
         releaseCoeff = exp(-1.0 / (0.03 * rateS)).toFloat()
@@ -474,7 +485,9 @@ class Voice(
     }
 
     private fun sine(i: Int): Float {
-        val v = sin(2.0 * PI * phases[i]).toFloat()
+        // Table sine (3.32): Math.sin per oscillator per sample
+        // was a top dense-song cost on a weak phone.
+        val v = Dsp.sinPhase(phases[i])
         phases[i] += phaseInc[i]
         if (phases[i] >= 1.0) phases[i] -= 1.0
         return v
@@ -662,7 +675,7 @@ class Voice(
                 val mod = sine(3) * 2.4f * modEnv + sine(4) * 1.1f * modEnv
                 modEnv *= tweak.modDecay
                 if (isHeldTone && modEnv < 0.45f) modEnv = 0.45f
-                val v = sin(2.0 * PI * phases[5] + mod).toFloat()
+                val v = Dsp.sinPhase(phases[5] + mod / (2.0 * PI))
                 phases[5] += phaseInc[5]
                 if (phases[5] >= 1.0) phases[5] -= 1.0
                 Dsp.drive(v * env, driveAmt * 0.6f)
@@ -671,7 +684,7 @@ class Voice(
                 val mod = sine(3) * 1.8f * modEnv + sine(6) * 0.7f * modEnv
                 modEnv *= tweak.modDecay
                 if (isHeldTone && modEnv < 0.4f) modEnv = 0.4f
-                val v = sin(2.0 * PI * phases[7] + mod).toFloat() +
+                val v = Dsp.sinPhase(phases[7] + mod / (2.0 * PI)) +
                     sine(5) * 0.18f * modEnv
                 phases[7] += phaseInc[7]
                 if (phases[7] >= 1.0) phases[7] -= 1.0
@@ -684,7 +697,7 @@ class Voice(
                     Wave.FM -> {
                         val mod = sine(2) * (1.5f + 3.5f * env) * modEnv
                         modEnv *= 0.99990f
-                        sin(2.0 * PI * phases[0] + mod).toFloat() * 0.85f +
+                        Dsp.sinPhase(phases[0] + mod / (2.0 * PI)) * 0.85f +
                             sine(1) * tweak.subMix
                     }
                     Wave.RESE -> (saw(3) + saw(4)) * 0.5f + sine(1) * tweak.subMix
@@ -866,11 +879,11 @@ class Voice(
             DistortionType.GRIT -> Dsp.drive(x, a * 0.85f)
             DistortionType.CRUNCH -> {
                 val g = 1f + a * 14f
-                tanh((x * g + 0.12f * a).toDouble()).toFloat() * (0.72f + 0.28f * a)
+                Dsp.fastTanh(x * g + 0.12f * a) * (0.72f + 0.28f * a)
             }
             DistortionType.FUZZ -> {
                 val g = 1f + a * 30f
-                val y = tanh((x * g).toDouble()).toFloat()
+                val y = Dsp.fastTanh(x * g)
                 // Slight gate/sag so fuzz feels torn, not just loud.
                 y * (0.65f + 0.35f * abs(x).coerceIn(0f, 1f))
             }
@@ -886,7 +899,7 @@ class Voice(
             DistortionType.TUBE -> {
                 // Warm asymmetric soft saturation with a low-end lift feel.
                 val g = 1f + a * 4f
-                val y = tanh((x * g + 0.18f * a * x * abs(x)).toDouble()).toFloat()
+                val y = Dsp.fastTanh(x * g + 0.18f * a * x * abs(x))
                 y * (0.8f + 0.2f * a) + 0.12f * a * x
             }
             DistortionType.HARSH_CLIP -> {
@@ -942,7 +955,7 @@ class Voice(
             recipe == Recipe.GUITAR
         for (i in 0 until frames) {
             val env = envelope()
-            if (filterEnv && i % 64 == 0) {
+            if (filterEnv && age % 64L == 0L) {
                 filter.setLowpass(cutoffHz(180.0, 6500.0) * (0.30 + 0.70 * env), 2.2 * resonanceQ)
             }
             if (heldNote != null && age % 128L == 0L) updateHeld()
