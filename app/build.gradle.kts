@@ -1,10 +1,10 @@
 plugins { id("com.android.application"); id("org.jetbrains.kotlin.android") }
 android {
-    namespace = "com.bunny.darktonedawlite"
+    namespace = "com.bunny.cryptwave"
     compileSdk = 34
     defaultConfig {
-        applicationId = "com.bunny.darktonedawlite"
-        minSdk = 24; targetSdk = 34; versionCode = 29; versionName = "3.32"
+        applicationId = "com.bunny.cryptwave"
+        minSdk = 24; targetSdk = 34; versionCode = 44; versionName = "3.39x"
     }
     buildTypes { debug { isMinifyEnabled = false }; release { isMinifyEnabled = false } }
     compileOptions { sourceCompatibility = JavaVersion.VERSION_17; targetCompatibility = JavaVersion.VERSION_17 }

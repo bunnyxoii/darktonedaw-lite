@@ -11,7 +11,7 @@
 
     <application
         android:label="@string/app_name"
-        android:icon="@mipmap/ic_launcher"
+        android:icon="@mipmap/ic_launcher" android:roundIcon="@mipmap/ic_launcher_round"
         android:theme="@style/Theme.StaticBlackDAW"
         android:allowBackup="true"
         android:largeHeap="true"
@@ -28,8 +28,8 @@
             </intent-filter>
 
             <!-- Open-with: load audio / MIDI / project / stems files from
-                 other apps straight into StaticBlack DAW Lite. -->
-            <intent-filter android:label="Load into StaticBlack DAW Lite">
+                 other apps straight into StaticBlack DAW. -->
+            <intent-filter android:label="Load into StaticBlackDAW">
                 <action android:name="android.intent.action.VIEW" />
                 <category android:name="android.intent.category.DEFAULT" />
                 <category android:name="android.intent.category.BROWSABLE" />
@@ -42,8 +42,8 @@
                 <data android:mimeType="application/json" />
             </intent-filter>
 
-            <!-- Share-to: send a file to StaticBlack DAW Lite from another app. -->
-            <intent-filter android:label="Load into StaticBlack DAW Lite">
+            <!-- Share-to: send a file to StaticBlack DAW from another app. -->
+            <intent-filter android:label="Load into StaticBlackDAW">
                 <action android:name="android.intent.action.SEND" />
                 <category android:name="android.intent.category.DEFAULT" />
                 <data android:mimeType="audio/*" />
@@ -60,7 +60,7 @@
              apps the user picks in the share sheet. -->
         <provider
             android:name=".ExportFileProvider"
-            android:authorities="com.bunny.darktonedawlite.exports"
+            android:authorities="com.bunny.cryptwave.exports"
             android:exported="false"
             android:grantUriPermissions="true" />
 

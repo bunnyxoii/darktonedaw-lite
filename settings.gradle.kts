@@ -1,8 +1,5 @@
 pluginManagement {
     repositories {
-        // Local repo first: this sandbox's proxy cannot serve Gradle,
-        // and every plugin/dependency needed is already vendored here.
-        maven { url = uri("file:///home/hatch/workspace/sentin-ai-app/local-repo") }
         google(); mavenCentral(); gradlePluginPortal()
     }
     resolutionStrategy { eachPlugin {
@@ -13,7 +10,7 @@ pluginManagement {
 }
 dependencyResolutionManagement {
     repositoriesMode.set(RepositoriesMode.FAIL_ON_PROJECT_REPOS)
-    repositories { maven { url = uri("file:///home/hatch/workspace/sentin-ai-app/local-repo") }; google(); mavenCentral() }
+    repositories { google(); mavenCentral() }
 }
-rootProject.name = "DarkToneDAWLite"
+rootProject.name = "StaticBlackDAW"
 include(":app")
